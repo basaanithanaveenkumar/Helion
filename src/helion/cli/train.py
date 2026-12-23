@@ -7,11 +7,14 @@ from pathlib import Path
 import yaml
 from loguru import logger
 
+import helion.nn.blocks  # noqa: F401
+import helion.nn.layers  # noqa: F401
 import helion.nn.models.llm  # noqa: F401
 from helion.core.builder import _StrictSafeLoader, build_from_config
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.nodes.graph_module import GraphModule
 from helion.core.nodes.recipe_runner import RecipeRunner
+from helion.core.nodes.sequential_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.data.datasets.packed_token_dataset import PackedTokenDataset
 from helion.data.loaders.pretrain_loader import PretrainLoader
@@ -36,6 +39,10 @@ def _load_model_from_yaml(path: str | Path) -> object:
     data = yaml.load(yaml_path.read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
     if not isinstance(data, dict):
         raise ConfigSchemaError(f"Model config {yaml_path} must be a YAML mapping.")
+    if SequentialModelExpander.is_sequential_model(data):
+        block_defs = RecipeRunner().load_block_defs()
+        model_name, expanded, merged = SequentialModelExpander().expand(data, block_defs)
+        return GraphModule(expanded, level="model", node_path=model_name, block_defs=merged)
     if "nodes" in data:
         block_defs = RecipeRunner().load_block_defs()
         return GraphModule(data, level="model", node_path=yaml_path.stem, block_defs=block_defs)

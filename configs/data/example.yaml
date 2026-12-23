@@ -1,0 +1,24 @@
+# ==============================================================================
+# EXAMPLE DATA CONFIG — configs/data/example.yaml
+# ==============================================================================
+# Declares offline packed token cache directories for training and held-out
+# validation, the dataloader settings, and the mixture config used to build them.
+# Always keep train and validation splits strictly disjoint.
+
+mixture: configs/data/mixes/pretrain.yaml
+
+train:
+  cache_dir: data/cache/tokens/train
+  loader:
+    type: pretrain_loader
+    batch_size: 4
+    shuffle: true
+    drop_last: true
+
+validation:
+  cache_dir: data/cache/tokens/val
+  loader:
+    type: pretrain_loader
+    batch_size: 4
+    shuffle: false
+    drop_last: false

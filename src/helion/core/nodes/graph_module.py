@@ -15,7 +15,7 @@ from helion.core.ports.port_spec import PortSpec
 from helion.core.ports.port_validator import PortValidator
 from helion.core.registry import BLOCKS, LAYERS, MODELS
 
-_RESERVED = {"type", "inputs", "repeat", "share_weights", "use_gradient_checkpointing"}
+_RESERVED = {"type", "inputs", "repeat", "share_weights", "use_gradient_checkpointing", "collect"}
 
 
 class GraphModule(nn.Module):
@@ -96,7 +96,7 @@ class GraphModule(nn.Module):
             moe_mod.update_router_bias(load, rate)  # type: ignore[operator]
 
     def _resolve_val(self, ref: str, env: dict[str, Any]) -> Any:
-        return env[ref] if "." not in ref else env[ref]
+        return env[ref]
 
     def _store_outputs(self, node_name: str, mod: nn.Module, raw: Any, env: dict[str, Any]) -> None:
         out_ports: tuple[PortSpec, ...] = tuple(getattr(mod, "output_ports", ()))
@@ -145,11 +145,17 @@ class GraphModule(nn.Module):
         call_kw = {p: self._resolve_val(r, env) for p, r in cfg.get("inputs", {}).items()}
         use_ckpt = bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
         if isinstance(child, nn.ModuleList):
+            collect_ports = list(cfg.get("collect", []) or [])
+            collected: dict[str, list[Tensor]] = {p: [] for p in collect_ports}
             for idx, sub in enumerate(child):
                 do_ckpt = use_ckpt and (idx % self.checkpoint_every_n_layers == 0)
                 raw = self._call_mod(sub, call_kw, do_ckpt)
                 self._store_outputs(name, sub, raw, env)
+                for port in collect_ports:
+                    collected[port].append(env[f"{name}.{port}"])
                 call_kw = {k: env.get(f"{name}.{k}", v) for k, v in call_kw.items()}
+            for port, vals in collected.items():
+                env[f"{name}.{port}"] = torch.stack(vals, dim=0)
         else:
             raw = self._call_mod(child, call_kw, use_ckpt)
             self._store_outputs(name, child, raw, env)

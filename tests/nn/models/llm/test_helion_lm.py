@@ -8,6 +8,7 @@ import torch
 import yaml
 
 from helion.core.builder import build_from_config
+from helion.core.nodes.sequential_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.nn.models.llm.helion_lm import HelionLM
 
@@ -125,19 +126,19 @@ def test_registry_build_and_v4_pro_moe_yaml_schema() -> None:
     smoke_out = smoke_model(torch.randint(0, 544, (2, 12)))
     assert smoke_out["logits"].shape == (2, 12, 544)
 
-    v4_cfg = yaml.safe_load(
+    v4_raw = yaml.safe_load(
         (CONFIGS_DIR / "models" / "deepseek_v4_pro_moe.yaml").read_text(encoding="utf-8")
     )
-    moe_blk = yaml.safe_load(
-        (CONFIGS_DIR / "blocks" / "moe_decoder_block.yaml").read_text(encoding="utf-8")
-    )
-    assert v4_cfg["direct_layers"] == ["embedding"]
+    assert SequentialModelExpander.is_sequential_model(v4_raw)
+    _, v4_cfg, merged = SequentialModelExpander().expand(v4_raw)
     assert v4_cfg["nodes"]["dense_layers"]["repeat"] == 3
     assert v4_cfg["nodes"]["moe_layers"]["repeat"] == 29
+    assert v4_cfg["nodes"]["moe_layers"]["collect"] == ["aux_loss"]
     assert v4_cfg["nodes"]["mtp_head"]["num_offsets"] == 4
-    assert moe_blk["nodes"]["block"]["num_routed_experts"] == 384
-    assert moe_blk["nodes"]["block"]["top_k"] == 6
-    assert moe_blk["nodes"]["block"]["num_shared_experts"] == 1
+    moe_ffn = merged["moe_layer"]["nodes"]["ffn_3"]
+    assert moe_ffn["num_routed_experts"] == 384
+    assert moe_ffn["top_k"] == 6
+    assert moe_ffn["num_shared_experts"] == 1
 
 
 def test_gradient_checkpointing_matches_outputs_and_gradients() -> None:

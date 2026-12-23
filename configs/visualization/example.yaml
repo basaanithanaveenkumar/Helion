@@ -1,0 +1,13 @@
+# ==============================================================================
+# EXAMPLE VISUALIZATION CONFIG — configs/visualization/example.yaml
+# ==============================================================================
+# Selects registered visualizers (VISUALIZERS) rendered on checkpoints/eval.
+# Per AGENTS.md: run visualizations on the dataset/modality actually trained on.
+
+visualizers:
+  - type: training_curves_plot     # Loss / val loss curves -> plots/training_curves.png
+    enabled: true
+  - type: gradient_flow_plot       # Per-layer gradient norms -> plots/gradient_flow.png
+    enabled: true
+  - type: attention_map_plot       # Causal attention heatmap -> plots/attention_map.png
+    enabled: true

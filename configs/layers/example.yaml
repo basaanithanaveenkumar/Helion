@@ -1,0 +1,37 @@
+# ==============================================================================
+# EXAMPLE LAYER CONFIG — configs/layers/example.yaml
+# ==============================================================================
+# A layer is a LEAF node: one registered class from LAYERS, containing no child
+# nodes. Copy this file, rename it to <your_layer>.yaml, and adjust parameters.
+#
+# Available registered layer types (src/helion/nn/layers/):
+#   - rms_norm                    (dim, eps)
+#   - l2_norm                     (eps)
+#   - add                         ()
+#   - token_embedding             (vocab_size, model_dim)
+#   - rotary_embedding            (head_dim, max_seq_len, base)
+#   - sinusoidal_encoding         (model_dim, max_seq_len, base)
+#   - grouped_query_attention     (model_dim, num_heads, num_kv_heads, use_qk_norm, use_rope, ...)
+#   - multi_head_latent_attention (model_dim, num_heads, ...)
+#   - sliding_window_attention    (model_dim, num_heads, num_kv_heads, window_size, ...)
+#   - swiglu                      (model_dim, hidden_dim, use_bias)
+#   - top_k_router                (model_dim, num_experts, top_k)
+#   - input_injection             (model_dim, mode: add|linear|gated, use_bias)
+#   - loop_step_embedding         (max_loops, model_dim)
+#   - halting_gate                (model_dim, bias_init)
+
+# Required: registered class name in LAYERS.
+type: grouped_query_attention
+
+# Layer-specific hyperparameters (validated by the layer's __init__).
+model_dim: 4096          # Hidden width D; must be divisible by num_heads.
+num_heads: 32            # Query heads H_q.
+num_kv_heads: 8          # Key/value heads H_kv; must divide num_heads.
+dropout: 0.0             # Attention dropout (0.0 typical for large-scale pretraining).
+is_causal: true          # Enforce autoregressive causal masking.
+use_bias: false          # Unbiased projections (modern LLM default).
+use_qk_norm: true        # RMSNorm on Q and K before dot product (prevents logit spikes).
+use_rope: true           # Apply Rotary Position Embedding (default).
+max_seq_len: 4096        # Maximum cached sequence length for RoPE.
+rope_base: 10000.0       # Base frequency theta for RoPE.
+logit_softcap: null      # Optional tanh softcap (e.g., 30.0) or null to disable.

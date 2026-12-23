@@ -4,11 +4,8 @@ from typing import Any
 
 import pytest
 
-import helion.nn.blocks.decoder.decoder_block  # noqa: F401
-import helion.nn.blocks.heads.causal_lm_head  # noqa: F401
-import helion.nn.blocks.heads.mtp_head  # noqa: F401
-import helion.nn.layers.embedding.token_embedding  # noqa: F401
-import helion.nn.layers.normalization.rms_norm  # noqa: F401
+import helion.nn.blocks  # noqa: F401
+import helion.nn.layers  # noqa: F401
 import helion.nn.models.llm.helion_lm  # noqa: F401
 from helion.core.errors import (
     ConfigSchemaError,
@@ -25,6 +22,7 @@ from helion.core.errors import (
 )
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.nodes.recipe_runner import RecipeRunner
+from helion.core.nodes.sequential_expander import SequentialModelExpander
 from helion.core.registry import Registry
 
 _FLT_3D = {"shape": ["B", "T", "D"], "dtype": "floating"}
@@ -115,6 +113,12 @@ _INVALID_GRAPH_CASES: list[tuple[dict[str, Any], str, str, type[Exception], str]
          "outputs": {"tokens": _FLT_3D}},
         "block", "blk_out", OutputContractError, "blk_out",
     ),
+    (
+        {"inputs": {"x": {"shape": ["B", 32], "dtype": "floating"}},
+         "nodes": {"blk": {"type": "fixed_32_block", "repeat": 1, "collect": ["y"],
+                           "inputs": {"x": "x"}}}},
+        "model", "mdl_col_rep1", ConfigSchemaError, "mdl_col_rep1.blk",
+    ),
 ]
 
 
@@ -155,12 +159,20 @@ def test_graph_validator_validates_deepseek_v4_pro_moe_with_block_defs() -> None
     """Requirement: §9.3 & §9.6 — validates configs/blocks/*.yaml and deepseek_v4_pro_moe.yaml."""
     runner = RecipeRunner()
     block_defs = runner.load_block_defs()
-    assert {"dense_decoder_block", "moe_decoder_block"}.issubset(block_defs.keys())
+    assert {"dense_decoder_block", "moe_decoder_block", "example"}.issubset(block_defs.keys())
 
     validator = GraphValidator(block_defs)
-    for blk_name, blk_spec in block_defs.items():
-        assert validator.validate(blk_spec, level="block", node_path=blk_name) == ["block"]
+    for blk_name in ("dense_decoder_block", "moe_decoder_block"):
+        assert validator.validate(block_defs[blk_name], level="block", node_path=blk_name) == [
+            "block"
+        ]
+    assert validator.validate(block_defs["example"], level="block", node_path="example") == [
+        "attn_norm",
+        "self_attn",
+        "residual",
+    ]
 
-    v4_spec = runner.load_yaml("configs/models/deepseek_v4_pro_moe.yaml")
-    order = validator.validate(v4_spec, level="model", node_path="deepseek_v4_pro_moe")
-    assert order == ["embedding", "dense_layers", "moe_layers", "lm_head", "mtp_head"]
+    v4_raw = runner.load_yaml("configs/models/deepseek_v4_pro_moe.yaml")
+    model_name, v4_spec, merged = SequentialModelExpander().expand(v4_raw, block_defs)
+    order = GraphValidator(merged).validate(v4_spec, level="model", node_path=model_name)
+    assert order == ["embed", "dense_layers", "moe_layers", "norm", "lm_head", "mtp_head"]

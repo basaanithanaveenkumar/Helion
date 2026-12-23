@@ -1,0 +1,18 @@
+# ==============================================================================
+# EXAMPLE DATASET CONFIG — configs/data/datasets/example.yaml
+# ==============================================================================
+# Registers one dataset source matching strict `DatasetSpec` fields.
+# Commercial-use rule (AGENTS.md): ONLY use permissively licensed datasets
+# (MIT, Apache-2.0, BSD, CC0, 0BSD, ODC-By with explicit policy review).
+# Never use CC BY-NC, GPL/AGPL, or gated commercial-restricted data.
+
+type: hf_text                     # Registered in DATASETS: hf_text | local_text
+name: example_dataset             # Unique dataset identifier in manifests.
+hf_repo: HuggingFaceTB/cosmopedia # Hugging Face dataset repository ID.
+subset: web_samples_v2            # Dataset subset / config name.
+split: train                      # Dataset split to stream.
+text_field: text                  # Column containing raw UTF-8 text.
+domain: english                   # Domain tag: english | code | math
+license: apache-2.0               # Checked against configs/data/license_policy.yaml.
+requires_attribution: false       # True if license requires attribution in NOTICE.md.
+filters: {}                       # Optional per-record filters (e.g. min_score).

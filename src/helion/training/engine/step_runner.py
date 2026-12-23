@@ -66,14 +66,16 @@ class StepRunner:
                 mtp_offsets = mtp_res["per_offset_loss"]
                 total_loss = total_loss + mtp_res["loss"]
             aux_moe = out.get("aux_losses", {}).get("moe_balance")
+            aux_moe = out["aux_loss"].sum() if (aux_moe is None and "aux_loss" in out) else aux_moe
+            if aux_moe is not None and "core_aux_loss" in out:
+                aux_moe = aux_moe + out["core_aux_loss"]
             if aux_moe is not None and self.config.moe_aux_coeff > 0.0:
                 total_loss = total_loss + self.moe_loss(aux_moe)["loss"]
             if self.config.z_loss_coeff > 0.0:
                 total_loss = total_loss + self.z_loss(logits)["loss"]
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
                 total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
-            scaled = total_loss / float(self.config.grad_accum_steps)
-        self.scaler.scale(scaled).backward()
+        self.scaler.scale(total_loss / float(self.config.grad_accum_steps)).backward()
         preds = logits.detach().argmax(dim=-1)
         n_err = int(((preds != labels) & (valid > 0)).sum().item())
         return {

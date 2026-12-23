@@ -10,6 +10,7 @@ import yaml
 from helion.core.builder import build_from_config
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.nodes.recipe_runner import RecipeRunner
+from helion.core.nodes.sequential_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.losses.composite.weighted_sum import WeightedSum
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
@@ -189,10 +190,9 @@ def test_held_out_helion_lm_full_objective_step_causality_and_yaml_configs() -> 
     smoke = build_from_config(smoke_cfg, registry=MODELS)
     assert isinstance(smoke, HelionLM)
 
-    v4_cfg = yaml.safe_load(
-        (MODELS_CFG_DIR / "deepseek_v4_pro_moe.yaml").read_text(encoding="utf-8")
+    v4_raw = yaml.safe_load((MODELS_CFG_DIR / "deepseek_v4_pro_moe.yaml").read_text("utf-8"))
+    m_name, v4_cfg, merged = SequentialModelExpander().expand(
+        v4_raw, RecipeRunner().load_block_defs()
     )
-    order = GraphValidator(RecipeRunner().load_block_defs()).validate(
-        v4_cfg, level="model", node_path="deepseek_v4_pro_moe"
-    )
-    assert order == ["embedding", "dense_layers", "moe_layers", "lm_head", "mtp_head"]
+    order = GraphValidator(merged).validate(v4_cfg, level="model", node_path=m_name)
+    assert order == ["embed", "dense_layers", "moe_layers", "norm", "lm_head", "mtp_head"]

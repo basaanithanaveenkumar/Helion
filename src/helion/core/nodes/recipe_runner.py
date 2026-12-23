@@ -10,6 +10,7 @@ from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.errors.cycle_error import CycleError
 from helion.core.nodes.graph_validator import GraphValidator
+from helion.core.nodes.sequential_expander import SequentialModelExpander
 
 _ALLOWED_RECIPE_KEYS = {
     "pipeline", "logging", "output_root", "seed", "stages", "evaluation", "visualization",
@@ -82,6 +83,8 @@ class RecipeRunner:
 
     def validate_recipe(self, recipe: dict[str, Any]) -> None:
         """Run Section 9.6 load/build checks across all stages before stage 1 executes."""
+        import helion.nn.blocks  # noqa: F401
+        import helion.nn.layers  # noqa: F401
         block_defs = self.load_block_defs()
         validator = GraphValidator(block_defs)
         for stage_name, stage_cfg in recipe.get("stages", {}).items():
@@ -89,7 +92,12 @@ class RecipeRunner:
                 raise ConfigSchemaError(f"Stage '{stage_name}' must be a mapping.")
             if "model" in stage_cfg:
                 model_cfg = self.resolve_section("models", str(stage_cfg["model"]))
-                if "nodes" in model_cfg:
+                if SequentialModelExpander.is_sequential_model(model_cfg):
+                    m_name, exp_spec, merged = SequentialModelExpander().expand(
+                        model_cfg, block_defs
+                    )
+                    GraphValidator(merged).validate(exp_spec, level="model", node_path=m_name)
+                elif "nodes" in model_cfg:
                     validator.validate(model_cfg, level="model", node_path=str(stage_cfg["model"]))
 
     def resolve_section(self, folder: str, name_or_path: str) -> dict[str, Any]:

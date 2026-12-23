@@ -52,3 +52,15 @@ def test_invalid_mtp_head_args_raise_value_error(
     """Spec §5 (M3 MtpHead): invalid dimensions or num_offsets < 1 raises ValueError."""
     with pytest.raises(ValueError):
         MtpHead(model_dim=model_dim, vocab_size=vocab_size, num_offsets=num_offsets)
+
+
+def test_mtp_head_use_norm_false_skips_internal_shared_rms_norm() -> None:
+    """Spec §9.3: use_norm=False sets shared_norm=None to avoid double RMSNorm after OutputNorm."""
+    torch.manual_seed(482)
+    head = MtpHead(model_dim=16, vocab_size=32, num_offsets=2, use_norm=False)
+    assert head.shared_norm is None
+
+    hidden = torch.randn(2, 4, 16)
+    out = head(hidden)
+    assert torch.equal(out[1], head.unembeds[0](head.trunks[0](hidden)))
+    torch.testing.assert_close(head(2.0 * hidden)[2], 2.0 * out[2], atol=1e-6, rtol=1e-6)

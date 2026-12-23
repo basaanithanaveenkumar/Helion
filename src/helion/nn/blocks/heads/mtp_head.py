@@ -22,8 +22,9 @@ class MtpHead(nn.Module):
         model_dim: int,
         vocab_size: int,
         num_offsets: int = 4,
+        use_norm: bool = True,
     ) -> None:
-        """Validate ``num_offsets >= 1`` and initialize shared final RMSNorm + parallel heads."""
+        """Validate ``num_offsets >= 1`` and build optional shared RMSNorm + parallel heads."""
         super().__init__()
         if model_dim <= 0:
             raise ValueError(f"model_dim must be positive, got {model_dim}.")
@@ -34,7 +35,7 @@ class MtpHead(nn.Module):
         self.model_dim = model_dim
         self.vocab_size = vocab_size
         self.num_offsets = num_offsets
-        self.shared_norm = RMSNorm(model_dim)
+        self.shared_norm: RMSNorm | None = RMSNorm(model_dim) if use_norm else None
         self.trunks = nn.ModuleList(
             [nn.Linear(model_dim, model_dim, bias=False) for _ in range(num_offsets)]
         )
@@ -44,8 +45,10 @@ class MtpHead(nn.Module):
 
     def forward(self, hidden_states: Tensor) -> dict[int, Tensor]:
         """Return ``{offset: logits (B, T, vocab_size)}`` for offsets ``1..num_offsets``."""
-        # Step 1: apply shared final RMSNorm.
-        normed = self.shared_norm(hidden_states)  # (B, T, model_dim)
+        # Step 1: apply shared RMSNorm unless already normalized by upstream OutputNorm.
+        normed = (
+            self.shared_norm(hidden_states) if self.shared_norm is not None else hidden_states
+        )  # (B, T, D)
         # Step 2: compute independent parallel logits for each future offset 1..n.
         outputs: dict[int, Tensor] = {}
         for idx, (trunk, unembed) in enumerate(zip(self.trunks, self.unembeds, strict=True)):

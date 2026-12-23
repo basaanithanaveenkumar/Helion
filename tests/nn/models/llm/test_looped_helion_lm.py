@@ -6,13 +6,16 @@ from typing import Any
 
 import pytest
 import torch
-import yaml
 
 import helion.metrics.diagnostics  # noqa: F401
 import helion.metrics.performance  # noqa: F401
 import helion.metrics.quality  # noqa: F401
+import helion.nn.blocks  # noqa: F401
+import helion.nn.layers  # noqa: F401
 from helion.core.builder import build_from_config
+from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.nodes.recipe_runner import RecipeRunner
+from helion.core.nodes.sequential_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.data.datasets.packed_token_dataset import PackedTokenDataset
 from helion.data.loaders.pretrain_loader import PretrainLoader
@@ -155,24 +158,27 @@ def test_step_runner_and_trainer_integration_with_muon_and_ponder_loss(tmp_path:
 
 
 def test_yaml_configs_and_pretrain_looped_recipe_load_and_build() -> None:
-    """Model YAMLs validate via build_from_config; pretrain_looped.yaml loads via RecipeRunner."""
-    models_dir = CONFIGS_DIR / "models"
-    default_cfg = yaml.safe_load((models_dir / "looped_helion_lm.yaml").read_text(encoding="utf-8"))
-    adapt_path = models_dir / "looped_helion_lm_adaptive.yaml"
-    adapt_cfg = yaml.safe_load(adapt_path.read_text(encoding="utf-8"))
-    assert default_cfg["type"] == "looped_helion_lm"
-    assert default_cfg["use_adaptive_halting"] is False
-    assert adapt_cfg["type"] == "looped_helion_lm"
-    assert adapt_cfg["use_adaptive_halting"] is True
-
-    shrink = {
-        "vocab_size": 64, "model_dim": 32, "num_heads": 4, "num_kv_heads": 2,
-        "ffn_hidden_dim": 64, "num_routed_experts": 4, "top_k": 2, "max_seq_len": 32,
-    }
-    assert isinstance(build_from_config({**default_cfg, **shrink}, registry=MODELS), LoopedHelionLM)
-    assert isinstance(build_from_config({**adapt_cfg, **shrink}, registry=MODELS), LoopedHelionLM)
-
+    """Sequential looped YAMLs expand/validate; LoopedHelionLM builds; pretrain_looped validates."""
     runner = RecipeRunner(CONFIGS_DIR)
+    block_defs = runner.load_block_defs()
+    default_cfg = runner.load_yaml(CONFIGS_DIR / "models" / "looped_helion_lm.yaml")
+    adapt_cfg = runner.load_yaml(CONFIGS_DIR / "models" / "looped_helion_lm_adaptive.yaml")
+    assert SequentialModelExpander.is_sequential_model(default_cfg)
+    assert SequentialModelExpander.is_sequential_model(adapt_cfg)
+
+    exp = SequentialModelExpander()
+    d_name, d_spec, d_blocks = exp.expand(default_cfg, block_defs)
+    a_name, a_spec, a_blocks = exp.expand(adapt_cfg, block_defs)
+    assert d_spec["nodes"]["core"]["use_adaptive_halting"] is False
+    assert a_spec["nodes"]["core"]["use_adaptive_halting"] is True
+    assert d_spec["nodes"]["coda"]["collect"] == ["aux_loss"]
+    expected_order = ["embed", "prelude", "core", "coda", "norm", "lm_head", "mtp_head"]
+    assert GraphValidator(d_blocks).validate(d_spec, "model", d_name) == expected_order
+    assert GraphValidator(a_blocks).validate(a_spec, "model", a_name) == expected_order
+
+    tiny_cfg = {"type": "looped_helion_lm", **_tiny_looped_kwargs()}
+    assert isinstance(build_from_config(tiny_cfg, registry=MODELS), LoopedHelionLM)
+
     recipe = runner.load_recipe(CONFIGS_DIR / "recipes" / "pretrain_looped.yaml")
     assert recipe["stages"]["pretrain"]["model"] == "looped_helion_lm"
     runner.validate_recipe(recipe)

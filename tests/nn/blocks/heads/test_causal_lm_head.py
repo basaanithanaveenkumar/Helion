@@ -48,3 +48,16 @@ def test_invalid_causal_lm_head_args_raise_value_error(
     """Spec §5 (M3 CausalLmHead): non-positive dimensions raise ValueError."""
     with pytest.raises(ValueError):
         CausalLmHead(model_dim=model_dim, vocab_size=vocab_size)
+
+
+def test_causal_lm_head_use_norm_false_skips_internal_rms_norm() -> None:
+    """Spec §9.3: use_norm=False sets final_norm=None to avoid double RMSNorm after OutputNorm."""
+    torch.manual_seed(472)
+    head = CausalLmHead(model_dim=16, vocab_size=32, use_norm=False)
+    assert head.final_norm is None
+    assert head.lm_head is not None
+    assert sum(p.numel() for p in head.parameters()) == 32 * 16
+
+    hidden = torch.randn(2, 4, 16)
+    assert torch.equal(head(hidden), head.lm_head(hidden))
+    torch.testing.assert_close(head(2.0 * hidden), 2.0 * head(hidden), atol=1e-6, rtol=1e-6)

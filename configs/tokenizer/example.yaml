@@ -1,0 +1,23 @@
+# ==============================================================================
+# EXAMPLE TOKENIZER CONFIG — configs/tokenizer/example.yaml
+# ==============================================================================
+# Configures byte-level BPE (default) or SuperBPE training & Stage 1 CPU study.
+# The last 256 token IDs [V-256, V-1] are ALWAYS reserved for special tokens
+# with lstrip=rstrip=normalized=False and no <|unk|> (byte fallback).
+
+tokenizer_type: bpe                # bpe (default) | super_bpe
+vocab_sizes: [16384, 32768, 65536, 131072]
+seed: 42
+min_frequency: 2
+held_out_fraction: 0.1
+max_bytes_per_domain: 5000000
+rare_threshold: 5
+min_gain: 0.02
+target_model_dim: 4096
+target_total_params: 1000000000
+tie_embeddings: false
+datasets:
+  english: configs/data/datasets/cosmopedia.yaml
+  code: configs/data/datasets/stackv2_edu_python.yaml
+  math: configs/data/datasets/finemath_3plus.yaml
+output_dir: outputs/tokenizer/example_study

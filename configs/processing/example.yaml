@@ -1,0 +1,18 @@
+# ==============================================================================
+# EXAMPLE PROCESSING CONFIG — configs/processing/example.yaml
+# ==============================================================================
+# Configures offline tokenization, sequence packing, deduplication, and
+# contamination checks run during the `preprocess` pipeline stage.
+# Reuse existing caches under `data/cache/tokens/` whenever manifests match.
+
+type: token_packer                 # Registered in PROCESSORS
+tokenizer_dir: data/cache/tokenizer/final
+seq_len: 4096                      # Packed sequence length T (must match max_seq_len).
+seed: 42
+duplicate_check:
+  enabled: true                    # SHA-256 exact + 13-gram MinHash-lite dedup.
+  ngram_size: 13
+contamination_check:
+  enabled: true                    # 13-gram overlap against held-out eval benchmarks.
+  ngram_size: 13
+cache_dir: data/cache/tokens

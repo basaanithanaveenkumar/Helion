@@ -1,0 +1,41 @@
+# ==============================================================================
+# EXAMPLE DATA MIXTURE CONFIG — configs/data/mixes/example.yaml
+# ==============================================================================
+# Defines Stage 1 (`stable`) and Stage 2 (`anneal`) dataset weights (each stage
+# MUST sum to 1.0) plus a disjoint held-out `validation` split tracked per domain.
+
+name: example_pretrain_mix
+seed: 42
+anneal_start_fraction: 0.875
+
+stages:
+  stable:
+    - dataset: cosmopedia
+      weight: 0.65
+    - dataset: stackv2_edu_python
+      weight: 0.25
+    - dataset: finemath_3plus
+      weight: 0.10
+  anneal:
+    - dataset: cosmopedia
+      weight: 0.55
+    - dataset: stackv2_edu_python
+      weight: 0.25
+    - dataset: finemath_4plus
+      weight: 0.20
+
+validation:
+  split: validation
+  held_out_fraction: 0.01
+  cache_dir: data/cache/tokens/example_val
+  domains:
+    - english
+    - code
+    - math
+  sources:
+    - dataset: fineweb_edu
+      domain: english
+    - dataset: stackv2_edu_python
+      domain: code
+    - dataset: finemath_3plus
+      domain: math

@@ -21,8 +21,9 @@ class CausalLmHead(nn.Module):
         model_dim: int,
         vocab_size: int,
         tie_weight: nn.Parameter | None = None,
+        use_norm: bool = True,
     ) -> None:
-        """Initialize final RMSNorm and unbiased linear projection (optionally tied)."""
+        """Initialize optional final RMSNorm and unbiased linear projection (optionally tied)."""
         super().__init__()
         if model_dim <= 0:
             raise ValueError(f"model_dim must be positive, got {model_dim}.")
@@ -30,7 +31,7 @@ class CausalLmHead(nn.Module):
             raise ValueError(f"vocab_size must be positive, got {vocab_size}.")
         self.model_dim = model_dim
         self.vocab_size = vocab_size
-        self.final_norm = RMSNorm(model_dim)
+        self.final_norm: RMSNorm | None = RMSNorm(model_dim) if use_norm else None
         self._tied_weight: nn.Parameter | None = tie_weight
         self.lm_head: nn.Linear | None = (
             None if tie_weight is not None else nn.Linear(model_dim, vocab_size, bias=False)
@@ -38,8 +39,10 @@ class CausalLmHead(nn.Module):
 
     def forward(self, hidden_states: Tensor) -> Tensor:
         """Return next-token logits of shape ``(B, T, vocab_size)``."""
-        # Step 1: apply final RMSNorm.
-        normed = self.final_norm(hidden_states)  # (B, T, model_dim)
+        # Step 1: apply final RMSNorm unless already normalized by upstream OutputNorm.
+        normed = (
+            self.final_norm(hidden_states) if self.final_norm is not None else hidden_states
+        )  # (B, T, D)
         # Step 2: project to vocabulary logits (tied or untied linear without bias).
         if self._tied_weight is not None:
             return F.linear(normed, self._tied_weight)  # (B, T, vocab_size)

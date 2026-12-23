@@ -150,12 +150,19 @@ metrics:
 ### Sequential model definition (required format)
 Every model config MUST follow the pattern of the reference example below:
 
-1. `vars` holds each value used by more than one node.
-2. `blocks` defines each repeated block once. A transformer block lists its
-   `operation_order`, with the settings for each operation under `ops`.
+1. `defaults` holds shared values automatically filled into any node that accepts that
+   parameter; resolved configs saved with checkpoints show them filled in. (`vars` with
+   `${name}` may also be used when explicit interpolation is preferred.)
+2. `blocks` defines each repeated block once. A transformer block explicitly declares
+   `norm_position: pre | post` (never guessed from the order) and lists its
+   `operation_order`, with the settings for each operation under `ops` (including explicit
+   `eps` and `theta` copied from code — no hardcoded magic numbers).
 3. A variant block names its `base` and lists only what differs under `overrides`.
 4. `models` declares `inputs`, the ordered `sequence` and `outputs`.
 5. A stack is one `sequence` entry with `repeat`. Do not write the layers out one by one.
+   When a repeated block emits per-layer values (e.g. MoE `aux_loss`), add
+   `collect: [aux_loss]` so all `L = repeat` values are stacked into shape `[L]` instead
+   of keeping only the last copy's output.
 6. A flat list of hyperparameters (`type`, `num_layers`, `num_heads`, ...) is not allowed.
    Converting existing flat model configs is an approved config format change under
    section 8; checkpoint keys still follow 9.6.
@@ -165,41 +172,31 @@ The pattern is required; the names and numbers belong to `helion_lm` and change 
 Reference example, `configs/models/helion_lm.yaml`:
 ```yaml
 # configs/models/helion_lm.yaml
-vars:
+defaults:               # filled into any node that takes this parameter
   model_dim: 4096
   vocab_size: 65536
-  max_seq_len: 4096
 
 blocks:
   dense_layer:
     type: transformer_layer
+    norm_position: pre          # stated, not guessed from the order
     operation_order: [norm, self_attn, norm, ffn]
     ops:
-      norm:
-        type: rms_norm
-        model_dim: ${model_dim}
+      norm: {type: rms_norm, eps: 1.0e-6}
       self_attn:
         type: grouped_query_attention
-        model_dim: ${model_dim}
         num_heads: 32
         num_kv_heads: 8
         use_qk_norm: true
         dropout: 0.0
-        positional_encoding:
-          type: rope
-          max_seq_len: ${max_seq_len}
-      ffn:
-        type: swiglu_ffn
-        model_dim: ${model_dim}
-        hidden_dim: 10944
-        dropout: 0.0
+        positional_encoding: {type: rope, max_seq_len: 4096, theta: 10000.0}
+      ffn: {type: swiglu_ffn, hidden_dim: 10944, dropout: 0.0}
 
-  moe_layer:            # same as dense_layer, different FFN
+  moe_layer:
     base: dense_layer
     overrides:
       ops.ffn:
         type: moe_ffn
-        model_dim: ${model_dim}
         num_routed_experts: 384
         num_shared_experts: 1
         top_k: 6
@@ -211,48 +208,37 @@ models:
     inputs:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
-      - name: embed
-        type: token_embedding_block
-        vocab_size: ${vocab_size}
-        model_dim: ${model_dim}
-      - name: dense_layers
-        type: dense_layer
-        repeat: 3
-      - name: moe_layers
-        type: moe_layer
-        repeat: 29
-      - name: norm
-        type: output_norm
-        model_dim: ${model_dim}
-      - name: lm_head
-        type: lm_head
-        model_dim: ${model_dim}
-        vocab_size: ${vocab_size}
-        tie_embeddings: false
-        logit_softcap: null
-      - name: mtp_head
-        type: mtp_head
-        model_dim: ${model_dim}
-        vocab_size: ${vocab_size}
-        num_offsets: 4
-        inputs:
-          tokens: norm.tokens   # branches off the norm, not lm_head
+      - {name: embed, type: token_embedding_block}
+      - {name: dense_layers, type: dense_layer, repeat: 3}
+      - {name: moe_layers, type: moe_layer, repeat: 29, collect: [aux_loss]}
+      - {name: norm, type: output_norm}
+      - {name: lm_head, type: lm_head, tie_embeddings: false, logit_softcap: null}
+      - {name: mtp_head, type: mtp_head, num_offsets: 4, inputs: {tokens: norm.tokens}}
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
       mtp_logits: {from: mtp_head.logits, shape: [B, T, M, V], dtype: floating}
+      aux_loss: {from: moe_layers.aux_loss, shape: [L], dtype: floating}
 ```
+
+- **`collect`** stacks one output from every copy, so `L` is 29. `moe_layer` must also
+  declare `aux_loss` as an output. Drop both lines if your code has no such loss.
+- **`defaults`** removes repeated `model_dim` and `vocab_size` lines; saved resolved
+  configs show them filled in.
+- **`norm_position`** prevents a reordered `operation_order` from silently changing where
+  the residual is taken.
+- **`eps` and `theta`** must be set explicitly from code (Section 7 bans hardcoded values).
 
 Ports of the blocks in the example:
 
 | Block | Inputs | Outputs |
 | --- | --- | --- |
 | `token_embedding_block` | `token_ids` `[B, T]` int64 | `tokens` `[B, T, D]` |
-| `transformer_layer` | `tokens` `[B, T, D]`; `context` `[B, S, D]` only with `cross_attn` | `tokens` `[B, T, D]` |
+| `transformer_layer` | `tokens` `[B, T, D]`; `context` `[B, S, D]` only with `cross_attn` | `tokens` `[B, T, D]` (+ `aux_loss` `[]` if emitted) |
 | `output_norm` | `tokens` `[B, T, D]` | `tokens` `[B, T, D]` |
 | `lm_head` | `tokens` `[B, T, D]` | `logits` `[B, T, V]` |
 | `mtp_head` | `tokens` `[B, T, D]` | `logits` `[B, T, M, V]` |
 
-`D` = `model_dim`, `V` = `vocab_size`, `M` = `num_offsets`, and `T` is at most
+`D` = `model_dim`, `V` = `vocab_size`, `M` = `num_offsets`, `L` = `repeat`, and `T` is at most
 `max_seq_len`. All outputs and non-id inputs are `floating`.
 
 A block with cross-attention, repeated and connected to another block:
@@ -260,6 +246,7 @@ A block with cross-attention, repeated and connected to another block:
 blocks:
   decoder_layer:
     type: transformer_layer
+    norm_position: post
     operation_order: [self_attn, norm, cross_attn, norm, ffn, norm]
     ops: <settings for self_attn, cross_attn, ffn and norm>
 
@@ -282,22 +269,28 @@ Sequence rules
   output, or the model input of the same name for the first block. Every other connection
   is written under `inputs` and may name any earlier block.
 - `repeat: N` chains N copies with separate weights. Other blocks see only the last
-  copy's outputs; to tap a middle layer, split the stack into two entries.
+  copy's outputs unless a port is listed under `collect: [<port>, ...]`, which stacks
+  that port across all N copies into shape `[N, ...]`.
 - A layer type that changes partway (dense, then mixture of experts) is two entries.
 - An optional head is included by listing it and removed by deleting it, with no
   `use_<head>` flag.
 
 Operation order rules
+- `norm_position: pre | post` is required on every `transformer_layer` block; missing or
+  invalid values raise `ConfigSchemaError`.
 - Each name in `operation_order` needs an entry in `ops`, and each entry must be used.
   A repeated name (`norm`) gets separate weights at each position.
-- `self_attn`, `cross_attn` and `ffn` add a residual. If the order starts with `norm`
-  (pre-norm), it is the stream from before that operation's norm; otherwise (post-norm),
-  it is the operation's direct input.
+- `self_attn`, `cross_attn` and `ffn` add a residual. When `norm_position: pre`, it is
+  the stream from before that operation's norm; when `norm_position: post`, it is the
+  operation's direct input.
 - Positional encoding that acts inside attention, such as RoPE (rotary position
-  embedding), is a setting of the attention op, not a step in the order.
+  embedding), is a setting of the attention op (with explicit `max_seq_len` and `theta`),
+  not a step in the order.
 - `transformer_layer` expands `operation_order` into nodes, so the 9.2 contracts and 9.6
   checks apply to every operation.
-- `vars` holds shared values, used as `${name}`. An unknown name raises `ConfigSchemaError`.
+- `defaults` auto-fills matching constructor parameters on any node that accepts them,
+  and resolved configs record the filled-in values. `vars` with `${name}` also remains
+  supported; an unknown variable raises `ConfigSchemaError`.
 
 ## 9.4 Pipeline node (passes files)
 ```yaml

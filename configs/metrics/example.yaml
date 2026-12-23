@@ -1,0 +1,48 @@
+# ==============================================================================
+# EXAMPLE METRICS CONFIG — configs/metrics/example.yaml
+# ==============================================================================
+# Every metric MUST be registered in METRICS and explicitly specify:
+#   - log_console: true|false      (prints to console and <ckpt_dir>/train.log)
+#   - log_tensorboard: true|false  (writes scalar/hist to TensorBoard)
+#   - every_n_steps: int           (collection/logging interval)
+#
+# Quality metrics: loss_by_domain, perplexity, bits_per_byte, next_token_error_rate
+# Diagnostics: gradient_norm, update_to_weight_ratio, learning_rate, loss_spike,
+#              non_finite_count, attention_logit_max, activation_stats,
+#              expert_load, domain_mix, expected_loop_depth
+# Performance: throughput, peak_memory, data_loader_wait, tokens_seen,
+#              estimated_flops, gpu_utilization
+
+metrics:
+  - type: bits_per_byte
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: perplexity
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: next_token_error_rate
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: gradient_norm
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: non_finite_count
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 1
+  - type: throughput
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: peak_memory
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: expected_loop_depth      # Only emits when running LoopedHelionLM
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10

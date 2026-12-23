@@ -47,10 +47,8 @@ class GraphValidator:
             raise HierarchyError(msg)
 
     def _spec_ports(self, raw: Mapping[str, Any]) -> tuple[PortSpec, ...]:
-        return tuple(
-            PortSpec(n, tuple(p["shape"]), p["dtype"], bool(p.get("optional")))
-            for n, p in raw.items()
-        )
+        return tuple(PortSpec(n, tuple(p["shape"]), p["dtype"], bool(p.get("optional")))
+                     for n, p in raw.items())
 
     def _resolve_ports(self, ctype: str, clvl: str) -> tuple[tuple[PortSpec, ...], ...]:
         if ctype in self.block_defs:
@@ -101,14 +99,11 @@ class GraphValidator:
             for s, d in zip(src.shape, dst.shape, strict=False)
         )
         if bad or dims_bad:
-            raise ShapeMismatchError(
-                f"{path}, input '{port}': expected {list(dst.shape)} "
-                f"from '{ref}', got {list(src.shape)}."
-            )
+            raise ShapeMismatchError(f"{path}, input '{port}': expected {list(dst.shape)} "
+                                     f"from '{ref}', got {list(src.shape)}.")
 
-    def _topo_sort(
-        self, nodes: Mapping[str, Any], deps: dict[str, set[str]], path: str
-    ) -> list[str]:
+    def _topo_sort(self, nodes: Mapping[str, Any], deps: dict[str, set[str]],
+                   path: str) -> list[str]:
         order, visiting, visited = [], set(), set()
         def _visit(name: str) -> None:
             if name in visited:
@@ -162,10 +157,19 @@ class GraphValidator:
             self._check_hierarchy(level, c_lvl, name, str(cfg["type"]), direct, path)
             in_p, out_p = self._resolve_ports(str(cfg["type"]), c_lvl)
             outs = {p.name: p for p in out_p}
+            rep, raw_col = int(cfg.get("repeat", 1)), cfg.get("collect")
+            if rep < 1 or (raw_col is not None and not isinstance(raw_col, list)):
+                raise ConfigSchemaError(f"{path}.{name}: bad 'repeat' or 'collect' value.")
+            if raw_col and rep <= 1:
+                raise ConfigSchemaError(f"{path}.{name}: 'collect' requires repeat > 1.")
+            for col in (raw_col or []):
+                if col not in outs:
+                    raise UnknownReferenceError(f"{path}.{name}: collect port '{col}' missing.")
+                outs[col] = PortSpec(col, (rep, *outs[col].shape), outs[col].dtype,
+                                     outs[col].optional)
             in_map[name], out_map[name] = in_p, outs
-            if int(cfg.get("repeat", 1)) > 1:
-                for ip in (p for p in in_p if p.name in outs):
-                    self._check_compat(outs[ip.name], ip, f"{path}.{name}", ip.name, "repeat")
+            for ip in (p for p in in_p if rep > 1 and p.name in outs):
+                self._check_compat(outs[ip.name], ip, f"{path}.{name}", ip.name, "repeat")
         return in_map, out_map
 
     def validate(self, spec: dict[str, Any], level: str, node_path: str) -> list[str]:
@@ -175,23 +179,21 @@ class GraphValidator:
         parent_in, nodes = spec.get("inputs", {}), spec.get("nodes", {})
         if not isinstance(nodes, dict) or not nodes:
             raise ConfigSchemaError(f"{node_path}: 'nodes' must be a non-empty mapping.")
-        direct = set(spec.get("direct_layers", []))
-        in_map, out_map = self._collect_children(nodes, level, direct, node_path)
+        in_map, out_map = self._collect_children(nodes, level, set(spec.get("direct_layers", [])),
+                                                 node_path)
         deps: dict[str, set[str]] = {}
         used: set[str] = set()
         for name, cfg in nodes.items():
-            d, u = self._check_node_inputs(
-                name, cfg, in_map[name], parent_in, nodes, out_map, node_path
-            )
-            deps[name], used = d, used | u
+            deps[name], u = self._check_node_inputs(name, cfg, in_map[name], parent_in,
+                                                    nodes, out_map, node_path)
+            used |= u
         if unused := (set(parent_in) - used):
             raise MissingInputError(f"{node_path}: unused parent input(s) {sorted(unused)}.")
-        for out_name, out_cfg in spec.get("outputs", {}).items():
-            if not isinstance(out_cfg, dict) or "from" not in out_cfg:
-                raise OutputContractError(f"{node_path}: output '{out_name}' missing 'from'.")
-            ref = out_cfg["from"]
-            src_p, _ = self._validate_ref(ref, parent_in, nodes, out_map, node_path, out_name)
-            if "shape" in out_cfg and "dtype" in out_cfg:
-                dst_p = PortSpec(out_name, tuple(out_cfg["shape"]), out_cfg["dtype"])
-                self._check_compat(src_p, dst_p, node_path, out_name, ref)
+        for on, oc in spec.get("outputs", {}).items():
+            if not isinstance(oc, dict) or "from" not in oc:
+                raise OutputContractError(f"{node_path}: output '{on}' missing 'from'.")
+            sp, _ = self._validate_ref(oc["from"], parent_in, nodes, out_map, node_path, on)
+            if "shape" in oc and "dtype" in oc:
+                self._check_compat(sp, PortSpec(on, tuple(oc["shape"]), oc["dtype"]),
+                                   node_path, on, oc["from"])
         return self._topo_sort(nodes, deps, node_path)
