@@ -1,0 +1,22 @@
+# Stage 2: GPU proxy model comparison (launch-ready config; not run locally by default).
+# Holds training bytes, compute reporting, blocks, data mix/order, and fractional LR schedule fixed.
+candidate_vocab_sizes:
+  - 32768
+  - 65536
+proxy_model_config: configs/models/helion_proxy_100m.yaml
+data_mix: configs/data/mixes/pretrain_benchmark.yaml
+training_bytes: 12000000000
+context_bytes: 8192
+lr_schedule: warmup_cosine
+lr_schedule_by_fraction: true
+domains:
+  - english
+  - code
+  - math
+  - other
+target_embedding_share: 0.12
+max_embedding_share_gap: 0.15
+near_tie_bpb_margin: 0.005
+prefer_larger_on_near_tie: true
+seed: 42
+output_dir: outputs/tokenizer_proxy_study

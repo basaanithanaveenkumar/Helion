@@ -1,0 +1,21 @@
+# Stage 1: CPU tokenizer-only comparison across 16k, 32k, 64k, 128k.
+tokenizer_type: bpe
+vocab_sizes:
+  - 16384
+  - 32768
+  - 65536
+  - 131072
+seed: 42
+min_frequency: 2
+rare_threshold: 5
+min_gain: 0.02
+target_model_dim: 2048
+target_total_params: 1000000000
+tie_embeddings: false
+output_dir: outputs/tokenizer_study
+max_bytes_per_domain: 52428800
+held_out_fraction: 0.1
+datasets:
+  english: configs/data/datasets/fineweb_edu.yaml
+  code: configs/data/datasets/stackv2_edu_python.yaml
+  math: configs/data/datasets/finemath_3plus.yaml

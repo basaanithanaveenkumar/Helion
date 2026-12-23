@@ -84,3 +84,15 @@ class Registry:
 
 
 LAYERS = Registry("layers")
+BLOCKS = Registry("blocks")
+MODELS = Registry("models")
+LOSSES = Registry("losses")
+METRICS = Registry("metrics")
+DATASETS = Registry("datasets")
+LOADERS = Registry("loaders")
+PROCESSORS = Registry("processors")
+TOKENIZERS = Registry("tokenizers")
+OPTIMIZERS = Registry("optimizers")
+SCHEDULES = Registry("schedules")
+VISUALIZERS = Registry("visualizers")
+LAUNCHERS = Registry("launchers")

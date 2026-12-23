@@ -4,14 +4,21 @@ build-backend = "hatchling.build"
 
 [project]
 name = "helion"
-version = "0.1.0"
-description = "Modular, registry-driven ML layers for Helion LLM/VLM models."
+version = "0.2.0"
+description = "Modular, registry-driven LLM/VLM pretraining stack for Helion."
 requires-python = ">=3.11"
 dependencies = [
     "torch>=2.4",
     "pydantic>=2.0",
     "pyyaml>=6.0",
     "loguru>=0.7",
+    "tokenizers>=0.20,<1.0",
+    "datasets>=3.0",
+    "huggingface_hub>=0.25",
+    "tensorboard>=2.17",
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+    "nvidia-ml-py>=12.0",
 ]
 
 [project.optional-dependencies]
@@ -21,6 +28,15 @@ dev = [
     "mypy>=1.11",
     "types-pyyaml>=6.0",
 ]
+eval = [
+    "lm-eval>=0.4",
+]
+
+[project.scripts]
+helion-train = "helion.cli.train:main"
+helion-tokenizer = "helion.cli.tokenizer:main"
+helion-cloud = "helion.cli.cloud:main"
+helion-run = "helion.cli.run:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/helion"]

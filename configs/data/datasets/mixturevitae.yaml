@@ -1,0 +1,16 @@
+# Note: verify exact HF subset/tier field names when streaming online.
+type: hf_text
+name: mixturevitae
+hf_repo: ontocord/MixtureVitae-v1
+subset: null
+split: train
+text_field: text
+domain: english
+license: cc-by-4.0
+license_field: license
+requires_attribution: true
+filters:
+  tier_field: tier
+  allowed_tiers:
+    - tier1
+    - "1"

@@ -1,0 +1,22 @@
+# Disabled by default: bigcode/the-stack-dedup is gated behind repository Terms of Use.
+# Per-file permissive filter (max_stars_repo_licenses) is configured if explicitly enabled.
+type: hf_text
+name: the_stack_dedup_python
+hf_repo: bigcode/the-stack-dedup
+data_dir: data/python
+split: train
+text_field: content
+domain: code
+license: gated
+license_field: max_stars_repo_licenses
+enabled: false
+requires_attribution: false
+filters:
+  allowed_record_licenses:
+    - mit
+    - apache-2.0
+    - bsd-2-clause
+    - bsd-3-clause
+    - isc
+    - unlicense
+    - 0bsd

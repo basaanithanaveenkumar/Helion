@@ -1,0 +1,11 @@
+# Note: verify exact HF text_field name when streaming online.
+type: hf_text
+name: openthoughts3
+hf_repo: open-thoughts/OpenThoughts3-1.2M
+subset: null
+split: train
+text_field: conversations
+domain: math
+license: apache-2.0
+requires_attribution: false
+filters: {}

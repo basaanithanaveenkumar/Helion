@@ -1,0 +1,16 @@
+# Note: verify exact HF license_field name when streaming online.
+type: hf_text
+name: common_corpus
+hf_repo: PleIAs/common_corpus
+subset: null
+split: train
+text_field: text
+domain: english
+license: cc-by-4.0
+license_field: license
+requires_attribution: true
+filters:
+  allowed_record_licenses:
+    - public-domain
+    - cc0
+    - cc-by-4.0

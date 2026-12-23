@@ -1,0 +1,13 @@
+# Note: verify exact HF subset/score field names when streaming online.
+type: hf_text
+name: fineweb_edu
+hf_repo: HuggingFaceFW/fineweb-edu
+subset: sample-10BT
+split: train
+text_field: text
+domain: english
+license: odc-by
+requires_attribution: true
+filters:
+  score_field: int_score
+  min_score: 3
