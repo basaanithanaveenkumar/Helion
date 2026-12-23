@@ -147,6 +147,158 @@ metrics:
   specifying which metrics are logged (e.g., console/`train.log`) and which are logged
   to TensorBoard.
 
+### Sequential model definition (required format)
+Every model config MUST follow the pattern of the reference example below:
+
+1. `vars` holds each value used by more than one node.
+2. `blocks` defines each repeated block once. A transformer block lists its
+   `operation_order`, with the settings for each operation under `ops`.
+3. A variant block names its `base` and lists only what differs under `overrides`.
+4. `models` declares `inputs`, the ordered `sequence` and `outputs`.
+5. A stack is one `sequence` entry with `repeat`. Do not write the layers out one by one.
+6. A flat list of hyperparameters (`type`, `num_layers`, `num_heads`, ...) is not allowed.
+   Converting existing flat model configs is an approved config format change under
+   section 8; checkpoint keys still follow 9.6.
+
+The pattern is required; the names and numbers belong to `helion_lm` and change per model.
+
+Reference example, `configs/models/helion_lm.yaml`:
+```yaml
+# configs/models/helion_lm.yaml
+vars:
+  model_dim: 4096
+  vocab_size: 65536
+  max_seq_len: 4096
+
+blocks:
+  dense_layer:
+    type: transformer_layer
+    operation_order: [norm, self_attn, norm, ffn]
+    ops:
+      norm:
+        type: rms_norm
+        model_dim: ${model_dim}
+      self_attn:
+        type: grouped_query_attention
+        model_dim: ${model_dim}
+        num_heads: 32
+        num_kv_heads: 8
+        use_qk_norm: true
+        dropout: 0.0
+        positional_encoding:
+          type: rope
+          max_seq_len: ${max_seq_len}
+      ffn:
+        type: swiglu_ffn
+        model_dim: ${model_dim}
+        hidden_dim: 10944
+        dropout: 0.0
+
+  moe_layer:            # same as dense_layer, different FFN
+    base: dense_layer
+    overrides:
+      ops.ffn:
+        type: moe_ffn
+        model_dim: ${model_dim}
+        num_routed_experts: 384
+        num_shared_experts: 1
+        top_k: 6
+        expert_hidden_dim: 1024
+        dropout: 0.0
+
+models:
+  helion_lm:
+    inputs:
+      token_ids: {shape: [B, T], dtype: int64}
+    sequence:
+      - name: embed
+        type: token_embedding_block
+        vocab_size: ${vocab_size}
+        model_dim: ${model_dim}
+      - name: dense_layers
+        type: dense_layer
+        repeat: 3
+      - name: moe_layers
+        type: moe_layer
+        repeat: 29
+      - name: norm
+        type: output_norm
+        model_dim: ${model_dim}
+      - name: lm_head
+        type: lm_head
+        model_dim: ${model_dim}
+        vocab_size: ${vocab_size}
+        tie_embeddings: false
+        logit_softcap: null
+      - name: mtp_head
+        type: mtp_head
+        model_dim: ${model_dim}
+        vocab_size: ${vocab_size}
+        num_offsets: 4
+        inputs:
+          tokens: norm.tokens   # branches off the norm, not lm_head
+    outputs:
+      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
+      mtp_logits: {from: mtp_head.logits, shape: [B, T, M, V], dtype: floating}
+```
+
+Ports of the blocks in the example:
+
+| Block | Inputs | Outputs |
+| --- | --- | --- |
+| `token_embedding_block` | `token_ids` `[B, T]` int64 | `tokens` `[B, T, D]` |
+| `transformer_layer` | `tokens` `[B, T, D]`; `context` `[B, S, D]` only with `cross_attn` | `tokens` `[B, T, D]` |
+| `output_norm` | `tokens` `[B, T, D]` | `tokens` `[B, T, D]` |
+| `lm_head` | `tokens` `[B, T, D]` | `logits` `[B, T, V]` |
+| `mtp_head` | `tokens` `[B, T, D]` | `logits` `[B, T, M, V]` |
+
+`D` = `model_dim`, `V` = `vocab_size`, `M` = `num_offsets`, and `T` is at most
+`max_seq_len`. All outputs and non-id inputs are `floating`.
+
+A block with cross-attention, repeated and connected to another block:
+```yaml
+blocks:
+  decoder_layer:
+    type: transformer_layer
+    operation_order: [self_attn, norm, cross_attn, norm, ffn, norm]
+    ops: <settings for self_attn, cross_attn, ffn and norm>
+
+models:
+  <model_name>:
+    sequence:
+      - name: encoder
+        type: <encoder_block>
+        repeat: 6
+      - name: decoder
+        type: decoder_layer
+        repeat: 6
+        inputs:
+          tokens: <query_block>.tokens
+          context: encoder.tokens
+```
+
+Sequence rules
+- Blocks run in list order. A block's `tokens` input takes the previous block's `tokens`
+  output, or the model input of the same name for the first block. Every other connection
+  is written under `inputs` and may name any earlier block.
+- `repeat: N` chains N copies with separate weights. Other blocks see only the last
+  copy's outputs; to tap a middle layer, split the stack into two entries.
+- A layer type that changes partway (dense, then mixture of experts) is two entries.
+- An optional head is included by listing it and removed by deleting it, with no
+  `use_<head>` flag.
+
+Operation order rules
+- Each name in `operation_order` needs an entry in `ops`, and each entry must be used.
+  A repeated name (`norm`) gets separate weights at each position.
+- `self_attn`, `cross_attn` and `ffn` add a residual. If the order starts with `norm`
+  (pre-norm), it is the stream from before that operation's norm; otherwise (post-norm),
+  it is the operation's direct input.
+- Positional encoding that acts inside attention, such as RoPE (rotary position
+  embedding), is a setting of the attention op, not a step in the order.
+- `transformer_layer` expands `operation_order` into nodes, so the 9.2 contracts and 9.6
+  checks apply to every operation.
+- `vars` holds shared values, used as `${name}`. An unknown name raises `ConfigSchemaError`.
+
 ## 9.4 Pipeline node (passes files)
 ```yaml
 pipeline:
@@ -280,7 +432,8 @@ Raise and do not log at the raise site; the entry point logs each exception once
   Node names and repeat indices become checkpoint keys, and order affects seeded
   initialization. If a key must change, ask first and provide a key-mapping script.
 - YAML describes wiring and contracts only. Loops, sampling and conditionals stay in
-  Python. `repeat` is the one shorthand for stacking.
+  Python. `repeat`, `sequence` and
+  `operation_order` are the only wiring shorthands.
 - Outputs must match the current code for a fixed seed and the same weights.
 
 ### Tests (written as section 10 sets out)
