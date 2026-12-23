@@ -81,17 +81,36 @@ class BpeTrainer:
                 merges.append((left, right))
         return vocab, merges
 
+    def _save_bundle(
+        self,
+        tokenizer: HelionTokenizer,
+        manifest: dict[str, Any],
+        output_dir: str | Path | None,
+    ) -> None:
+        """Persist ``tokenizer.json`` and ``manifest.json`` when ``output_dir`` is set."""
+        if output_dir is None:
+            return
+        out_path = Path(output_dir)
+        out_path.mkdir(parents=True, exist_ok=True)
+        tokenizer.save(out_path / "tokenizer.json")
+        (out_path / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    def _buffer_and_hash(self, texts: Iterable[str]) -> tuple[list[str], str]:
+        """Materialize ``texts`` while computing a SHA-256 hex digest."""
+        hasher = hashlib.sha256()
+        buffered: list[str] = []
+        for text in texts:
+            hasher.update(text.encode("utf-8"))
+            buffered.append(text)
+        return buffered, hasher.hexdigest()
+
     def train(
         self,
         texts: Iterable[str],
         output_dir: str | Path | None = None,
     ) -> tuple[HelionTokenizer, dict[str, Any]]:
         """Train from scratch on ``texts``, place specials in tail block, and optionally save."""
-        hasher = hashlib.sha256()
-        buffered: list[str] = []
-        for text in texts:
-            hasher.update(text.encode("utf-8"))
-            buffered.append(text)
+        buffered, data_hash = self._buffer_and_hash(texts)
         backend = Tokenizer(models.BPE())
         backend.pre_tokenizer = build_pretokenizer(super_bpe_stage2=False)
         backend.decoder = decoders.ByteLevel()
@@ -105,20 +124,10 @@ class BpeTrainer:
         vocab, merges = self._extract_model_tables(backend)
         tokenizer, unfilled = self._finalize_tokenizer(vocab, merges, super_bpe_stage2=False)
         manifest: dict[str, Any] = {
-            "tokenizer_type": "bpe",
-            "vocab_size": self.vocab_size,
-            "regular_vocab_size": self.regular_vocab_size,
-            "unfilled_slots": unfilled,
-            "min_frequency": self.min_frequency,
-            "seed": self.seed,
-            "num_texts": len(buffered),
-            "data_hash": hasher.hexdigest(),
+            "tokenizer_type": "bpe", "vocab_size": self.vocab_size,
+            "regular_vocab_size": self.regular_vocab_size, "unfilled_slots": unfilled,
+            "min_frequency": self.min_frequency, "seed": self.seed,
+            "num_texts": len(buffered), "data_hash": data_hash,
         }
-        if output_dir is not None:
-            out_path = Path(output_dir)
-            out_path.mkdir(parents=True, exist_ok=True)
-            tokenizer.save(out_path / "tokenizer.json")
-            (out_path / "manifest.json").write_text(
-                json.dumps(manifest, indent=2), encoding="utf-8"
-            )
+        self._save_bundle(tokenizer, manifest, output_dir)
         return tokenizer, manifest

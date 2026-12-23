@@ -58,6 +58,18 @@ class GroupedQueryAttention(AttentionBase):
         self.value_projection = nn.Linear(model_dim, kv_dim, bias=use_bias)
         self.output_projection = nn.Linear(model_dim, model_dim, bias=use_bias)
 
+    def _project_qkv(self, tokens: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        """Project tokens to query and repeated key/value heads."""
+        q_raw = self.query_projection(tokens)  # (B, T, D)
+        k_raw = self.key_projection(tokens)  # (B, T, H_kv * d)
+        v_raw = self.value_projection(tokens)  # (B, T, H_kv * d)
+        query = self._split_heads(q_raw, self.num_heads, self.head_dim)  # (B, H_q, T, d)
+        key = self._split_heads(k_raw, self.num_kv_heads, self.head_dim)  # (B, H_kv, T, d)
+        value = self._split_heads(v_raw, self.num_kv_heads, self.head_dim)  # (B, H_kv, T, d)
+        key = key.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
+        value = value.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
+        return query, key, value
+
     def forward(
         self,
         tokens: Tensor,
@@ -67,20 +79,9 @@ class GroupedQueryAttention(AttentionBase):
         # Step 1: validate input tokens and extract dimensions.
         self._validate_tokens(tokens)
         batch_size, seq_len, _ = tokens.shape
-        # Step 2: project tokens and split into query and key/value heads.
-        query = self._split_heads(
-            self.query_projection(tokens), self.num_heads, self.head_dim
-        )  # (B, H_q, T, d)
-        key = self._split_heads(
-            self.key_projection(tokens), self.num_kv_heads, self.head_dim
-        )  # (B, H_kv, T, d)
-        value = self._split_heads(
-            self.value_projection(tokens), self.num_kv_heads, self.head_dim
-        )  # (B, H_kv, T, d)
-        # Step 3: repeat key/value heads to match query head count.
-        key = key.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
-        value = value.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
-        # Step 4: build causal and optional user masks.
+        # Step 2: project tokens into query and repeated key/value heads.
+        query, key, value = self._project_qkv(tokens)  # (B, H_q, T, d)
+        # Step 3: build causal and optional user masks.
         causal_mask = (
             self._build_causal_mask(seq_len, tokens.device, tokens.dtype)
             if self.is_causal
@@ -90,19 +91,13 @@ class GroupedQueryAttention(AttentionBase):
             attention_mask, batch_size, seq_len, tokens.device, tokens.dtype
         )  # broadcastable (B, H, T, T) or None
         combined_mask = self._combine_masks(causal_mask, user_mask)
-        # Step 5: compute scaled dot-product attention and project output.
+        # Step 4: compute scaled dot-product attention and project output.
         scale = 1.0 / math.sqrt(self.head_dim)
         attended, weights = self._compute_attention(
             query, key, value, scale, mask=combined_mask
         )  # (B, H_q, T, d), (B, H_q, T, T)
         merged = (
             attended.transpose(1, 2).contiguous().view(batch_size, seq_len, self.model_dim)
-        )  # (B, T, model_dim)
+        )  # (B, T, D)
         output = self.output_projection(merged)  # (B, T, model_dim)
-        return {
-            "output": output,
-            "weights": weights,
-            "query": query,
-            "key": key,
-            "value": value,
-        }
+        return {"output": output, "weights": weights, "query": query, "key": key, "value": value}

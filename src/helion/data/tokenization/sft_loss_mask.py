@@ -80,56 +80,50 @@ class SftLossMask:
         turn_ids = header_ids + body_ids + tail_ids
         return turn_ids, [self.IGNORE_INDEX] * len(turn_ids)
 
+    def _pad_or_truncate(
+        self,
+        input_ids: list[int],
+        labels: list[int],
+        max_length: int | None,
+    ) -> dict[str, list[int]]:
+        """Truncate or right-pad ``input_ids``/``labels`` to ``max_length``."""
+        if max_length is not None:
+            if len(input_ids) > max_length:
+                input_ids, labels = input_ids[:max_length], labels[:max_length]
+            elif len(input_ids) < max_length:
+                pad_len = max_length - len(input_ids)
+                input_ids.extend([self.tokenizer.special_tokens.pad_id] * pad_len)
+                labels.extend([self.IGNORE_INDEX] * pad_len)
+        return {"input_ids": input_ids, "labels": labels}
+
     def encode_conversation(
         self,
         messages: list[dict[str, Any]],
         max_length: int | None = None,
     ) -> dict[str, list[int]]:
         """Return ``{"input_ids": [...], "labels": [...]}`` with exact SFT loss masking."""
-        # Preserve thoughts inside the active tool-call loop (after the last user message).
-        last_user_idx = max(
-            (idx for idx, msg in enumerate(messages) if msg.get("role") == "user"),
-            default=-1,
+        last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+        last_asst = max(
+            (i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1
         )
-        strip_before_idx = (
-            last_user_idx
-            if last_user_idx >= 0
-            else max(
-                (idx for idx, msg in enumerate(messages) if msg.get("role") == "assistant"),
-                default=-1,
-            )
-        )
+        strip_before = last_user if last_user >= 0 else last_asst
         im_start = self.tokenizer.encode_special("<|im_start|>")
         im_end = self.tokenizer.encode_special("<|im_end|>")
-        newline_ids = self.tokenizer.encode("\n", allow_special=False)
+        nl_ids = self.tokenizer.encode("\n", allow_special=False)
         input_ids: list[int] = []
         labels: list[int] = []
-
         for idx, msg in enumerate(messages):
-            role = str(msg["role"])
-            content = str(msg["content"])
+            role, content = str(msg["role"]), str(msg["content"])
             if role != "assistant":
-                t_ids, t_labels = self._encode_masked_turn(role, content)
+                t_ids, t_lbls = self._encode_masked_turn(role, content)
                 input_ids.extend(t_ids)
-                labels.extend(t_labels)
+                labels.extend(t_lbls)
                 continue
-            if self.strip_prior_thinking and idx < strip_before_idx:
+            if self.strip_prior_thinking and idx < strip_before:
                 content = _THINK_BLOCK_RE.sub("", content)
-            header = [im_start] + self.tokenizer.encode("assistant\n", allow_special=False)
-            body_ids, body_labels = self._encode_assistant_body(content)
-            input_ids.extend(header + body_ids + [im_end] + newline_ids)
-            labels.extend(
-                [self.IGNORE_INDEX] * len(header)
-                + body_labels
-                + [im_end]
-                + [self.IGNORE_INDEX] * len(newline_ids)
-            )
-        if max_length is not None:
-            if len(input_ids) > max_length:
-                input_ids = input_ids[:max_length]
-                labels = labels[:max_length]
-            elif len(input_ids) < max_length:
-                pad_len = max_length - len(input_ids)
-                input_ids.extend([self.tokenizer.special_tokens.pad_id] * pad_len)
-                labels.extend([self.IGNORE_INDEX] * pad_len)
-        return {"input_ids": input_ids, "labels": labels}
+            hdr = [im_start] + self.tokenizer.encode("assistant\n", allow_special=False)
+            body_ids, body_lbls = self._encode_assistant_body(content)
+            input_ids.extend(hdr + body_ids + [im_end] + nl_ids)
+            ign = self.IGNORE_INDEX
+            labels.extend([ign] * len(hdr) + body_lbls + [im_end] + [ign] * len(nl_ids))
+        return self._pad_or_truncate(input_ids, labels, max_length)

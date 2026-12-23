@@ -41,19 +41,10 @@ class HfTextDataset:
         """Validate license against ``policy`` (raising ``LicenseViolationError`` if disallowed)."""
         self.policy = policy if policy is not None else LicensePolicy.from_yaml()
         self.spec = DatasetSpec(
-            type="hf_text",
-            name=name,
-            hf_repo=hf_repo,
-            subset=subset,
-            data_dir=data_dir,
-            split=split,
-            text_field=text_field,
-            domain=domain,
-            license=license,
-            license_field=license_field,
-            requires_attribution=requires_attribution,
-            enabled=enabled,
-            filters=dict(filters or {}),
+            type="hf_text", name=name, hf_repo=hf_repo, subset=subset, data_dir=data_dir,
+            split=split, text_field=text_field, domain=domain, license=license,
+            license_field=license_field, requires_attribution=requires_attribution,
+            enabled=enabled, filters=dict(filters or {}),
         )
         if not enabled:
             raise LicenseViolationError(
@@ -62,14 +53,9 @@ class HfTextDataset:
         self.policy.assert_allowed([license], source_name=name)
         self.max_bytes = max_bytes
         allowed_rec = self.spec.filters.get("allowed_record_licenses")
+        override = set(allowed_rec) if allowed_rec else None
         self._record_filter = (
-            LicenseFilter(
-                policy=self.policy,
-                license_field=license_field,
-                allowed_override=set(allowed_rec) if allowed_rec else None,
-            )
-            if license_field
-            else None
+            LicenseFilter(self.policy, license_field, override) if license_field else None
         )
 
     @classmethod

@@ -1,7 +1,5 @@
 """Two-stage SuperBPE tokenizer trainer (optional alternative to default BPE)."""
 
-import hashlib
-import json
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -61,18 +59,8 @@ class SuperBpeTrainer(BpeTrainer):
                     chunks.append(list(encoded.tokens))
         return chunks
 
-    def train(
-        self,
-        texts: Iterable[str],
-        output_dir: str | Path | None = None,
-    ) -> tuple[HelionTokenizer, dict[str, Any]]:
-        """Train two-stage SuperBPE tokenizer and return ``(tokenizer, manifest)``."""
-        hasher = hashlib.sha256()
-        buffered: list[str] = []
-        for text in texts:
-            hasher.update(text.encode("utf-8"))
-            buffered.append(text)
-        # Stage 1: train standard whitespace-respecting BPE up to transition_vocab_size.
+    def _train_stage1(self, buffered: list[str]) -> tuple[dict[str, int], list[tuple[str, str]]]:
+        """Run Stage 1 standard whitespace-respecting BPE up to transition_vocab_size."""
         stage1 = Tokenizer(models.BPE())
         stage1.pre_tokenizer = build_pretokenizer(super_bpe_stage2=False)
         stage1.decoder = decoders.ByteLevel()
@@ -83,39 +71,30 @@ class SuperBpeTrainer(BpeTrainer):
             show_progress=False,
         )
         stage1.train_from_iterator(buffered, trainer=tr)
-        vocab1, merges1 = self._extract_model_tables(stage1)
-        # Stage 2: continue merges across whitespace boundaries deterministically.
+        return self._extract_model_tables(stage1)
+
+    def train(
+        self,
+        texts: Iterable[str],
+        output_dir: str | Path | None = None,
+    ) -> tuple[HelionTokenizer, dict[str, Any]]:
+        """Train two-stage SuperBPE tokenizer and return ``(tokenizer, manifest)``."""
+        buffered, data_hash = self._buffer_and_hash(texts)
+        vocab1, merges1 = self._train_stage1(buffered)
         stage1_no_pretok = Tokenizer(models.BPE(vocab=vocab1, merges=merges1))
         chunks = self._segment_for_stage2(stage1_no_pretok, buffered)
-        continuation = MergeContinuation(
-            initial_vocab=vocab1,
-            initial_merges=merges1,
-            target_regular_vocab_size=self.regular_vocab_size,
-            min_frequency=self.min_frequency,
-            stage2_max_bytes=self.stage2_max_bytes,
-        )
-        vocab2, merges2 = continuation.run(chunks)
+        vocab2, merges2 = MergeContinuation(
+            vocab1, merges1, self.regular_vocab_size, self.min_frequency, self.stage2_max_bytes
+        ).run(chunks)
         tokenizer, unfilled = self._finalize_tokenizer(vocab2, merges2, super_bpe_stage2=True)
         manifest: dict[str, Any] = {
-            "tokenizer_type": "super_bpe",
-            "vocab_size": self.vocab_size,
+            "tokenizer_type": "super_bpe", "vocab_size": self.vocab_size,
             "regular_vocab_size": self.regular_vocab_size,
             "transition_vocab_size": self.transition_vocab_size,
-            "stage1_vocab_learned": len(vocab1),
-            "stage2_merges_added": len(merges2) - len(merges1),
-            "unfilled_slots": unfilled,
-            "min_frequency": self.min_frequency,
-            "seed": self.seed,
-            "stage2_max_bytes": self.stage2_max_bytes,
-            "num_texts": len(buffered),
-            "data_hash": hasher.hexdigest(),
-            "special_slots": SpecialTokens.NUM_RESERVED_SLOTS,
+            "stage1_vocab_learned": len(vocab1), "stage2_merges_added": len(merges2) - len(merges1),
+            "unfilled_slots": unfilled, "min_frequency": self.min_frequency, "seed": self.seed,
+            "stage2_max_bytes": self.stage2_max_bytes, "num_texts": len(buffered),
+            "data_hash": data_hash, "special_slots": SpecialTokens.NUM_RESERVED_SLOTS,
         }
-        if output_dir is not None:
-            out_path = Path(output_dir)
-            out_path.mkdir(parents=True, exist_ok=True)
-            tokenizer.save(out_path / "tokenizer.json")
-            (out_path / "manifest.json").write_text(
-                json.dumps(manifest, indent=2), encoding="utf-8"
-            )
+        self._save_bundle(tokenizer, manifest, output_dir)
         return tokenizer, manifest
