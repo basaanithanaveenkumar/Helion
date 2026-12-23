@@ -1,0 +1,21 @@
+# Named reference architecture config matching DeepSeek-V4-Pro MoE layout (384 routed, 6 active, 1 shared).
+type: helion_lm
+vocab_size: 65536
+model_dim: 4096
+num_layers: 32
+num_heads: 32
+num_kv_heads: 8
+ffn_hidden_dim: 10944
+first_k_dense_layers: 3
+num_routed_experts: 384
+num_shared_experts: 1
+top_k: 6
+expert_hidden_dim: 1024
+max_seq_len: 4096
+positional_encoding: rope
+use_qk_norm: true
+use_mtp_head: true
+mtp_num_offsets: 4
+logit_softcap: null
+dropout: 0.0
+tie_embeddings: false

@@ -1,5 +1,5 @@
-"""Neural network modules for Helion."""
+"""Neural network layers, blocks, and models for Helion."""
 
-from helion.nn import layers
+from helion.nn import blocks, layers, models
 
-__all__ = ["layers"]
+__all__ = ["blocks", "layers", "models"]

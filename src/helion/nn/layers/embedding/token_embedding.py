@@ -1,0 +1,39 @@
+"""Token embedding lookup layer."""
+
+import torch.nn as nn
+from torch import Tensor
+
+from helion.core.registry import LAYERS
+
+
+@LAYERS.register("token_embedding")
+class TokenEmbedding(nn.Module):
+    """Maps integer token IDs ``(B, T)`` to dense vectors ``(B, T, model_dim)``."""
+
+    vocab_size: int
+    model_dim: int
+
+    def __init__(self, vocab_size: int, model_dim: int) -> None:
+        """Validate positive ``vocab_size`` and ``model_dim``."""
+        super().__init__()
+        if vocab_size <= 0:
+            raise ValueError(f"vocab_size must be positive, got {vocab_size}.")
+        if model_dim <= 0:
+            raise ValueError(f"model_dim must be positive, got {model_dim}.")
+        self.vocab_size = vocab_size
+        self.model_dim = model_dim
+        self.embedding = nn.Embedding(vocab_size, model_dim)
+
+    @property
+    def weight(self) -> nn.Parameter:
+        """Return the underlying embedding weight parameter for optional head tying."""
+        param = self.embedding.weight
+        assert isinstance(param, nn.Parameter)
+        return param
+
+    def forward(self, input_ids: Tensor) -> Tensor:
+        """Embed ``input_ids`` of shape ``(B, T)`` into ``(B, T, model_dim)``."""
+        if input_ids.ndim != 2:
+            raise ValueError(f"Expected 2D input_ids (B, T), got shape {tuple(input_ids.shape)}.")
+        # Step 1: look up token embeddings.
+        return self.embedding(input_ids)  # (B, T, model_dim)

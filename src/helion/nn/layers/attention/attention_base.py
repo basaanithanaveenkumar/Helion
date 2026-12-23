@@ -121,6 +121,33 @@ class AttentionBase(nn.Module):
         mask = torch.zeros(seq_len, seq_len, device=device, dtype=dtype)  # (T, T)
         return mask.masked_fill(upper, float("-inf"))[None, None, :, :]  # (1, 1, T, T)
 
+    def _compute_attention_with_stats(
+        self,
+        query: Tensor,
+        key: Tensor,
+        value: Tensor,
+        scale: float,
+        mask: Tensor | None = None,
+        logit_softcap: float | None = None,
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Compute scaled dot-product attention returning ``(attended, weights, logit_max)``."""
+        # Step 1: compute scaled dot-product attention scores.
+        scores = (query @ key.transpose(-2, -1)) * scale  # (B, H, T, T)
+        # Step 2: optionally apply tanh soft-capping before masking.
+        if logit_softcap is not None:
+            scores = logit_softcap * torch.tanh(scores / logit_softcap)  # (B, H, T, T)
+        logit_max = scores.detach().abs().max()  # () max pre-mask abs attention logit
+        # Step 3: apply additive mask if provided.
+        if mask is not None:
+            scores = scores + mask  # (B, H, T, T)
+        # Step 4: softmax in float32 for stability, zeroing fully masked rows.
+        weights = torch.softmax(scores.float(), dim=-1)  # (B, H, T, T)
+        weights = torch.nan_to_num(weights, nan=0.0).to(dtype=query.dtype)  # (B, H, T, T)
+        # Step 5: apply dropout only during training and mix values.
+        dropped = F.dropout(weights, p=self.dropout, training=self.training)  # (B, H, T, T)
+        attended = dropped @ value  # (B, H, T, d_v)
+        return attended, weights, logit_max
+
     def _compute_attention(
         self,
         query: Tensor,
@@ -130,15 +157,5 @@ class AttentionBase(nn.Module):
         mask: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         """Compute scaled dot-product attention with float32 softmax and nan-safe rows."""
-        # Step 1: compute scaled dot-product attention scores.
-        scores = (query @ key.transpose(-2, -1)) * scale  # (B, H, T, T)
-        # Step 2: apply additive mask if provided.
-        if mask is not None:
-            scores = scores + mask  # (B, H, T, T)
-        # Step 3: softmax in float32 for stability, zeroing fully masked rows.
-        weights = torch.softmax(scores.float(), dim=-1)  # (B, H, T, T)
-        weights = torch.nan_to_num(weights, nan=0.0).to(dtype=query.dtype)  # (B, H, T, T)
-        # Step 4: apply dropout only during training and mix values.
-        dropped = F.dropout(weights, p=self.dropout, training=self.training)  # (B, H, T, T)
-        attended = dropped @ value  # (B, H, T, d_v)
+        attended, weights, _ = self._compute_attention_with_stats(query, key, value, scale, mask)
         return attended, weights
