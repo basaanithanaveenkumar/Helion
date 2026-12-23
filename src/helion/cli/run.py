@@ -6,6 +6,7 @@ from pathlib import Path
 
 import yaml
 
+from helion.cli.cloud import main as cloud_main
 from helion.cli.tokenizer import main as tokenizer_main
 from helion.cli.train import main as train_main
 from helion.core.builder import _StrictSafeLoader
@@ -25,6 +26,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     data = yaml.load(yaml_path.read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
     if not isinstance(data, dict):
         raise ConfigSchemaError(f"Config {yaml_path} must be a YAML mapping.")
+    if data.get("type") == "gcp" or "gcs_bucket" in data:
+        return cloud_main(["launch", "--config", str(yaml_path)])
     if "vocab_sizes" in data and "tokenizer_type" in data:
         return tokenizer_main(["study", "--config", str(yaml_path)])
     if "model_config" in data or "train_cache_dir" in data:
