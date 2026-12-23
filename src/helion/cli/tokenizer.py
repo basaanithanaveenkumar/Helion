@@ -18,6 +18,7 @@ from helion.data.tokenization.bpe_trainer import BpeTrainer
 from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.data.tokenization.super_bpe_trainer import SuperBpeTrainer
 from helion.evaluation.tokenizer.tokenizer_comparison import TokenizerComparison
+from helion.logging_utils.exception_handler import ExceptionHandler
 
 
 def _load_yaml(path: str | Path) -> dict[str, Any]:
@@ -151,8 +152,7 @@ def _run_pack(cfg: dict[str, Any]) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Run ``train``, ``study``, or ``pack`` tokenizer workflows from YAML config."""
+def _run_cli(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="helion-tokenizer", description="Helion tokenizer CLI.")
     sub = parser.add_subparsers(dest="command", required=True)
     for cmd in ("train", "study", "pack"):
@@ -165,6 +165,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "study":
         return _run_study(cfg)
     return _run_pack(cfg)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run ``train``, ``study``, or ``pack`` tokenizer workflows from YAML config."""
+    return ExceptionHandler.run(lambda: _run_cli(argv), context="helion-tokenizer")
 
 
 if __name__ == "__main__":

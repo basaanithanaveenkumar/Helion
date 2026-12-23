@@ -3,12 +3,16 @@
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 
 
 @LAYERS.register("token_embedding")
 class TokenEmbedding(nn.Module):
     """Maps integer token IDs ``(B, T)`` to dense vectors ``(B, T, model_dim)``."""
+
+    input_ports = (PortSpec("input_ids", ("B", "T"), "int64"),)
+    output_ports = (PortSpec("output", ("B", "T", "D"), "floating"),)
 
     vocab_size: int
     model_dim: int

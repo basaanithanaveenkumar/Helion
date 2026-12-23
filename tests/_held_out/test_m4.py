@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 import torch
 import torch.nn as nn
-import yaml
 
 import helion.data
 import helion.losses
@@ -22,28 +21,31 @@ from helion.core.errors.unknown_type_error import UnknownTypeError
 from helion.core.registry import METRICS, MODELS
 from helion.data.loaders.pretrain_loader import PretrainLoader
 from helion.logging_utils.metric_suite import MetricSuite
-from helion.training.train_config import TrainConfig
-from helion.training.trainer import Trainer
+from helion.training.engine.train_config import TrainConfig
+from helion.training.engine.trainer import Trainer
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-_TINY_DIMS: dict[str, int] = {
+_TINY_LM_CFG: dict[str, Any] = {
+    "type": "helion_lm",
     "vocab_size": 544,
     "model_dim": 32,
-    "hidden_dim": 32,
-    "ffn_dim": 64,
-    "intermediate_dim": 64,
-    "moe_ffn_dim": 32,
-    "expert_ffn_dim": 32,
-    "shared_ffn_dim": 32,
     "num_layers": 2,
     "num_heads": 4,
     "num_kv_heads": 2,
-    "max_seq_len": 32,
-    "num_experts": 4,
+    "ffn_hidden_dim": 64,
+    "first_k_dense_layers": 2,
     "num_routed_experts": 4,
     "num_shared_experts": 1,
     "top_k": 2,
-    "first_k_dense_layers": 2,
+    "expert_hidden_dim": 32,
+    "max_seq_len": 32,
+    "positional_encoding": "rope",
+    "use_qk_norm": True,
+    "use_mtp_head": False,
+    "mtp_num_offsets": 4,
+    "logit_softcap": None,
+    "dropout": 0.0,
+    "tie_embeddings": False,
 }
 
 
@@ -97,11 +99,7 @@ def _create_tiny_helion_lm() -> nn.Module:
     for pkg in (helion.nn, helion.losses):
         for mod_info in pkgutil.walk_packages(pkg.__path__, pkg.__name__ + "."):
             importlib.import_module(mod_info.name)
-    raw = yaml.safe_load(Path("configs/models/helion_smoke.yaml").read_text(encoding="utf-8"))
-    cfg = dict(raw["model"] if isinstance(raw.get("model"), dict) else raw)
-    for key, val in _TINY_DIMS.items():
-        if key in cfg:
-            cfg[key] = val
+    cfg = dict(_TINY_LM_CFG)
     cls = MODELS.get("helion_lm")
     accepted = set(inspect.signature(cls.__init__).parameters) - {"self"}
     return cls(**{k: v for k, v in cfg.items() if k in accepted})

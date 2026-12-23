@@ -6,14 +6,28 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 from helion.nn.layers.attention.attention_base import AttentionBase
-from helion.nn.layers.attention.rotary_embedding import RotaryEmbedding
+from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
 
 @LAYERS.register("multi_head_latent_attention")
 class MultiHeadLatentAttention(AttentionBase):
     """DeepSeek-V2/V3 style attention with low-rank KV compression and decoupled RoPE."""
+
+    input_ports = (
+        PortSpec("tokens", ("B", "T", "D"), "floating"),
+        PortSpec("attention_mask", ("...", "T"), "bool", optional=True),
+    )
+    output_ports = (
+        PortSpec("output", ("B", "T", "D"), "floating"),
+        PortSpec("weights", ("B", "H", "T", "T"), "floating"),
+        PortSpec("kv_latent", ("B", "T", "R"), "floating"),
+        PortSpec("query", ("B", "H", "T", "d_qk"), "floating"),
+        PortSpec("key", ("B", "H", "T", "d_qk"), "floating"),
+        PortSpec("value", ("B", "H", "T", "d_v"), "floating"),
+    )
 
     kv_lora_rank: int
     qk_nope_head_dim: int
@@ -40,30 +54,17 @@ class MultiHeadLatentAttention(AttentionBase):
         rope_base: float = 10000.0,
     ) -> None:
         """Initialize low-rank KV/Q projections, RMSNorms, decoupled RoPE, and output head."""
-        super().__init__(
-            model_dim=model_dim,
-            num_heads=num_heads,
-            dropout=dropout,
-            is_causal=is_causal,
-        )
+        super().__init__(model_dim, num_heads, dropout=dropout, is_causal=is_causal)
         self._validate_dims(kv_lora_rank, qk_nope_head_dim, qk_rope_head_dim, v_head_dim)
         if q_lora_rank is not None and q_lora_rank <= 0:
             raise ValueError(f"q_lora_rank must be positive or None, got {q_lora_rank}.")
-        self.kv_lora_rank = kv_lora_rank
-        self.qk_nope_head_dim = qk_nope_head_dim
-        self.qk_rope_head_dim = qk_rope_head_dim
-        self.v_head_dim = v_head_dim
-        self.q_lora_rank = q_lora_rank
-        self.use_bias = use_bias
-        self.max_seq_len = max_seq_len
-        self.rope_base = rope_base
+        self.kv_lora_rank, self.qk_nope_head_dim = kv_lora_rank, qk_nope_head_dim
+        self.qk_rope_head_dim, self.v_head_dim = qk_rope_head_dim, v_head_dim
+        self.q_lora_rank, self.use_bias = q_lora_rank, use_bias
+        self.max_seq_len, self.rope_base = max_seq_len, rope_base
         self.qk_head_dim = qk_nope_head_dim + qk_rope_head_dim
         self._init_projections(model_dim, num_heads, use_bias)
-        self.rope = RotaryEmbedding(
-            head_dim=qk_rope_head_dim,
-            max_seq_len=max_seq_len,
-            base=rope_base,
-        )
+        self.rope = RotaryEmbedding(qk_rope_head_dim, max_seq_len=max_seq_len, base=rope_base)
 
     def _validate_dims(
         self,
@@ -155,23 +156,14 @@ class MultiHeadLatentAttention(AttentionBase):
         )  # (1, 1, T, T) or None
         user_mask = self._prepare_mask(
             attention_mask, batch_size, seq_len, tokens.device, tokens.dtype
-        )  # broadcastable (B, H, T, T) or None
-        combined_mask = self._combine_masks(causal_mask, user_mask)
+        )  # (B, H, T, T) or None
+        combined_mask = self._combine_masks(causal_mask, user_mask)  # (B, H, T, T) or None
         # Step 4: compute scaled dot-product attention and project output.
         scale = 1.0 / math.sqrt(self.qk_head_dim)
-        attended, weights = self._compute_attention(
-            query, key, value, scale, mask=combined_mask
-        )  # (B, H, T, d_v), (B, H, T, T)
-        merged_dim = self.num_heads * self.v_head_dim
-        merged = (
-            attended.transpose(1, 2).contiguous().view(batch_size, seq_len, merged_dim)
-        )  # (B, T, H * d_v)
+        attended, weights = self._compute_attention(query, key, value, scale, mask=combined_mask)
+        merged = attended.transpose(1, 2).contiguous().view(batch_size, seq_len, -1)  # (B,T,H*d_v)
         output = self.output_projection(merged)  # (B, T, model_dim)
         return {
-            "output": output,
-            "weights": weights,
-            "kv_latent": kv_latent,
-            "query": query,
-            "key": key,
-            "value": value,
+            "output": output, "weights": weights, "kv_latent": kv_latent,
+            "query": query, "key": key, "value": value,
         }

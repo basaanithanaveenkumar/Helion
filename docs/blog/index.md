@@ -14,3 +14,5 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
    Walks through normalization, RoPE vs sinusoidal PE, auxiliary-loss-free DeepSeekMoE (`16/2/1` to `384/6/1`), default LM vs parallel MTP heads, and activation-blowup guards.
 5. **[Lean bf16 Training, Config-Driven Metrics, Gradient Probes, and GCP Launch](training_metrics_and_gcp.md)**
    Presents RTX 3060 `bf16` smoke/resume measurements, the 20-metric config-driven suite, NVML polling, gradient-flow probes, checkpointing, and sync-before-stop GCP launches.
+6. **[Section 9 Config-Driven Nodes, Muon Optimizer, Gradient Checkpointing, and Colab CLI](section9_muon_and_colab.md)**
+   Covers `PortSpec` forward-hook contracts, all 11 `NodeError` checks, `Muon` + `AdamW`, activation checkpointing, and `helion-colab` with Drive mount & download.

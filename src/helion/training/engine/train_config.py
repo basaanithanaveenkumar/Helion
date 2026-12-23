@@ -1,0 +1,70 @@
+"""Strict Pydantic configuration for Helion pretraining runs."""
+
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import ConfigDict, Field, ValidationError
+
+from helion.core.builder import _StrictSafeLoader
+from helion.core.errors.config_schema_error import ConfigSchemaError
+from helion.core.strict_model import StrictModel
+
+
+def _default_best_metrics() -> dict[str, Literal["min", "max"]]:
+    return {"val/next_token_error_rate": "min", "val/loss": "min"}
+
+
+class TrainConfig(StrictModel):
+    """Validated training hyperparameters, precision, checkpointing, and paths."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    precision: Literal["bf16", "fp16", "fp32"] = "bf16"
+    optimizer: dict[str, Any] | None = None
+    schedule: dict[str, Any] | None = None
+    max_steps: int = Field(default=1000, ge=1)
+    batch_size: int = Field(default=4, ge=1)
+    grad_accum_steps: int = Field(default=1, ge=1)
+    lr: float = Field(default=1e-3, gt=0.0)
+    min_lr_ratio: float = Field(default=0.1, ge=0.0, le=1.0)
+    warmup_fraction: float = Field(default=0.1, ge=0.0, lt=1.0)
+    weight_decay: float = Field(default=0.1, ge=0.0)
+    grad_clip_norm: float = Field(default=1.0, ge=0.0)
+    router_bias_rate: float = Field(default=0.001, ge=0.0)
+    moe_aux_coeff: float = Field(default=0.001, ge=0.0)
+    z_loss_coeff: float = Field(default=0.0, ge=0.0)
+    eval_every_steps: int = Field(default=500, ge=1)
+    save_every_steps: int = Field(default=10000, ge=1)
+    best_metrics: dict[str, Literal["min", "max"]] = Field(
+        default_factory=_default_best_metrics
+    )
+    seed: int = 42
+    output_dir: str = "outputs/runs/pretrain"
+    model_config_path: str | None = Field(default=None, alias="model_config")
+    train_cache_dir: str = "data/cache/tokens/train"
+    val_cache_dir: str | None = None
+    metrics_config: str = "configs/metrics/pretrain.yaml"
+    use_compile: bool = False
+    use_gradient_checkpointing: bool = False
+    checkpoint_every_n_layers: int = Field(default=1, ge=1)
+    strict_grad_flow: bool = True
+    resume_from: str | None = None
+    task_evals: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> "TrainConfig":
+        """Load and validate a ``TrainConfig`` from a YAML file."""
+        yaml_path = Path(path)
+        if not yaml_path.is_file():
+            raise FileNotFoundError(f"Training config not found: {yaml_path}")
+        try:
+            data = yaml.load(yaml_path.read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
+        except yaml.YAMLError as exc:
+            raise ConfigSchemaError(f"Invalid YAML in {yaml_path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ConfigSchemaError(f"Training config {yaml_path} must be a YAML mapping.")
+        try:
+            return cls.model_validate(data)
+        except ValidationError as exc:
+            raise ConfigSchemaError(f"Invalid TrainConfig in {yaml_path}: {exc}") from exc

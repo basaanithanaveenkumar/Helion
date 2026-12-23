@@ -4,6 +4,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import BLOCKS
 from helion.nn.layers.normalization.rms_norm import RMSNorm
 
@@ -11,6 +12,9 @@ from helion.nn.layers.normalization.rms_norm import RMSNorm
 @BLOCKS.register("causal_lm_head")
 class CausalLmHead(nn.Module):
     """Maps hidden states ``(B, T, model_dim)`` to vocabulary logits ``(B, T, vocab_size)``."""
+
+    input_ports = (PortSpec("hidden_states", ("B", "T", "D"), "floating"),)
+    output_ports = (PortSpec("logits", ("B", "T", "V"), "floating"),)
 
     def __init__(
         self,

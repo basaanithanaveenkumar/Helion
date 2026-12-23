@@ -1,0 +1,4 @@
+type: top_k_router
+model_dim: 128
+num_experts: 16
+top_k: 2

@@ -31,7 +31,7 @@ def test_from_yaml_loads_repo_gcp_config() -> None:
     assert config.remote_repo_dir == "/opt/helion"
     assert config.remote_output_dir == "outputs/runs"
     assert config.local_output_dir == "outputs/runs"
-    assert config.train_config == "configs/training/smoke.yaml"
+    assert config.train_config == "configs/recipes/pretrain.yaml"
     assert config.gpu_poll_seconds == 2.0
     assert config.delete_on_stop is True
     assert config.max_run_hours is None

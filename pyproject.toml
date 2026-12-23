@@ -36,6 +36,7 @@ eval = [
 helion-train = "helion.cli.train:main"
 helion-tokenizer = "helion.cli.tokenizer:main"
 helion-cloud = "helion.cli.cloud:main"
+helion-colab = "helion.cli.colab:main"
 helion-run = "helion.cli.run:main"
 
 [tool.hatch.build.targets.wheel]

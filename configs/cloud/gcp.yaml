@@ -15,7 +15,7 @@ gcs_bucket: your-helion-runs-bucket
 remote_repo_dir: /opt/helion
 remote_output_dir: outputs/runs
 local_output_dir: outputs/runs
-train_config: configs/training/smoke.yaml
+train_config: configs/recipes/pretrain.yaml
 gpu_poll_seconds: 2.0
 delete_on_stop: true
 max_run_hours: null

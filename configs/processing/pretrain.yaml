@@ -1,0 +1,16 @@
+# Section 9.1 offline preprocessing & packing config (train + held-out validation caches).
+tokenizer:
+  type: bpe
+  vocab_size: 65536
+  min_frequency: 2
+  seed: 42
+  output_dir: data/cache/tokenizer
+packing:
+  seq_len: 4096
+  seed: 42
+  output_dir: data/cache/tokens
+  train_cache_key: pretrain_train
+  val_cache_key: pretrain_val
+  held_out_fraction: 0.01
+  dedup_ngram_size: 13
+  contamination_eval_paths: []

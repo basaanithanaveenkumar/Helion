@@ -1,0 +1,8 @@
+# Section 9.1 default pretraining visualizers.
+visualizers:
+  - type: gradient_flow_plot
+    output_name: gradient_flow.png
+  - type: training_curves_plot
+    output_name: training_curves.png
+  - type: attention_map_plot
+    output_name: attention_map.png

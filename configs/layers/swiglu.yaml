@@ -1,0 +1,4 @@
+type: swiglu
+model_dim: 128
+hidden_dim: 352
+use_bias: false

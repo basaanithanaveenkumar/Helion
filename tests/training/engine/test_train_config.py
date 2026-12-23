@@ -1,0 +1,62 @@
+"""Unit tests for TrainConfig strict Pydantic model (docs/specs/llm_pretrain.md §5 M4)."""
+
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from helion.core.errors.config_schema_error import ConfigSchemaError
+from helion.training.engine.train_config import TrainConfig
+
+
+def test_train_config_defaults_match_spec() -> None:
+    """Requirement: M4 TrainConfig — bf16 default, save_every_steps=10000, z_loss off."""
+    cfg = TrainConfig()
+    assert cfg.precision == "bf16"
+    assert cfg.save_every_steps == 10000
+    assert cfg.z_loss_coeff == 0.0
+    assert cfg.strict_grad_flow is True
+    assert cfg.best_metrics["val/next_token_error_rate"] == "min"
+    assert cfg.best_metrics["val/loss"] == "min"
+
+
+def test_train_config_loads_pretrain_yaml() -> None:
+    """Requirement: §9.1 & M4 TrainConfig — loads configs/training/pretrain.yaml."""
+    cfg = TrainConfig.from_yaml("configs/training/pretrain.yaml")
+    assert cfg.precision == "bf16"
+    assert cfg.model_config_path == "configs/models/deepseek_v4_pro_moe.yaml"
+    assert cfg.use_gradient_checkpointing is True
+    assert cfg.optimizer is not None and cfg.optimizer["type"] == "muon"
+    assert cfg.save_every_steps == 10000
+    assert cfg.z_loss_coeff == 0.0
+    assert cfg.best_metrics["val/domain_loss/code"] == "min"
+
+
+def test_train_config_rejects_fp8_fp4_unknown_fields_and_mutation() -> None:
+    """Requirement: §3 & M4 TrainConfig — rejects fp8/fp4, extra keys, and mutation."""
+    for bad_precision in ("fp8", "fp4", "int8"):
+        with pytest.raises((ValidationError, ConfigSchemaError)):
+            TrainConfig(precision=bad_precision)  # type: ignore[arg-type]
+
+    with pytest.raises((ValidationError, ConfigSchemaError)):
+        TrainConfig(unknown_key=123)  # type: ignore[call-arg]
+
+    with pytest.raises((ValidationError, ConfigSchemaError)):
+        TrainConfig(max_steps=0)
+
+    cfg = TrainConfig()
+    with pytest.raises(ValidationError):
+        cfg.lr = 0.5  # type: ignore[misc]
+
+
+def test_train_config_from_yaml_rejects_duplicate_or_unknown_keys(tmp_path: Path) -> None:
+    """Requirement: §9.6 & StrictModel — duplicate or unknown YAML keys raise error."""
+    dup_yaml = tmp_path / "dup.yaml"
+    dup_yaml.write_text("lr: 0.001\nlr: 0.002\n", encoding="utf-8")
+    with pytest.raises((ConfigSchemaError, ValidationError, ValueError)):
+        TrainConfig.from_yaml(dup_yaml)
+
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("precision: fp8\n", encoding="utf-8")
+    with pytest.raises((ConfigSchemaError, ValidationError)):
+        TrainConfig.from_yaml(bad_yaml)

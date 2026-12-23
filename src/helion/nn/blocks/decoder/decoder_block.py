@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import BLOCKS
 from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
 from helion.nn.layers.attention.grouped_query_attention import GroupedQueryAttention
@@ -16,6 +17,20 @@ from helion.nn.layers.normalization.rms_norm import RMSNorm
 @BLOCKS.register("decoder_block")
 class DecoderBlock(nn.Module):
     """Pre-RMSNorm causal decoder block returning output and layer diagnostics."""
+
+    input_ports = (
+        PortSpec("tokens", ("B", "T", "D"), "floating"),
+        PortSpec("attention_mask", ("...", "T"), "bool", optional=True),
+    )
+    output_ports = (
+        PortSpec("output", ("B", "T", "D"), "floating"),
+        PortSpec("weights", ("B", "H", "T", "T"), "floating"),
+        PortSpec("attention_logit_max", (), "floating"),
+        PortSpec("act_rms", (), "floating"),
+        PortSpec("act_max_over_rms", (), "floating"),
+        PortSpec("expert_load", ("E",), "floating", optional=True),
+        PortSpec("seq_aux_loss", (), "floating"),
+    )
 
     def __init__(
         self,

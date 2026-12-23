@@ -11,9 +11,9 @@ from helion.core.registry import LAYERS, Registry
 from helion.nn.layers.attention import (
     GroupedQueryAttention,
     MultiHeadLatentAttention,
-    RotaryEmbedding,
     SlidingWindowAttention,
 )
+from helion.nn.layers.positional import RotaryEmbedding
 
 CONFIGS_DIR = Path(__file__).resolve().parents[2] / "configs" / "layers"
 

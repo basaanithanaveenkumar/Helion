@@ -1,13 +1,15 @@
 """Held-out end-to-end architecture, stability, and behaviour audits for Milestone M3."""
 
-import inspect
 from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn as nn
 import yaml
 
 from helion.core.builder import build_from_config
+from helion.core.nodes.graph_validator import GraphValidator
+from helion.core.nodes.recipe_runner import RecipeRunner
 from helion.core.registry import MODELS
 from helion.losses.composite.weighted_sum import WeightedSum
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
@@ -179,14 +181,18 @@ def test_held_out_helion_lm_full_objective_step_causality_and_yaml_configs() -> 
     assert sin_out["mtp_logits"] is None
     assert sin_out["logits"].shape == (2, 8, 64)
 
-    # YAML build for smoke + schema check for deepseek_v4_pro_moe without giant allocation.
-    smoke_cfg = yaml.safe_load((MODELS_CFG_DIR / "helion_smoke.yaml").read_text(encoding="utf-8"))
+    # Inline tiny HelionLM build + Section 9 validation for deepseek_v4_pro_moe.yaml.
+    smoke_cfg: dict[str, Any] = {
+        "type": "helion_lm", "vocab_size": 544, "model_dim": 32, "num_layers": 2,
+        "num_heads": 4, "num_kv_heads": 2, "ffn_hidden_dim": 64, "max_seq_len": 32,
+    }
     smoke = build_from_config(smoke_cfg, registry=MODELS)
     assert isinstance(smoke, HelionLM)
 
-    sig_params = set(inspect.signature(HelionLM.__init__).parameters.keys()) - {"self"}
     v4_cfg = yaml.safe_load(
         (MODELS_CFG_DIR / "deepseek_v4_pro_moe.yaml").read_text(encoding="utf-8")
     )
-    assert v4_cfg["type"] == "helion_lm"
-    assert (set(v4_cfg.keys()) - {"type"}).issubset(sig_params)
+    order = GraphValidator(RecipeRunner().load_block_defs()).validate(
+        v4_cfg, level="model", node_path="deepseek_v4_pro_moe"
+    )
+    assert order == ["embedding", "dense_layers", "moe_layers", "lm_head", "mtp_head"]

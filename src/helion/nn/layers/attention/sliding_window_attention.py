@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 from helion.nn.layers.attention.attention_base import AttentionBase
 
@@ -18,6 +19,18 @@ class SlidingWindowAttention(AttentionBase):
     When ``is_causal=False``, query ``i`` attends to ``|i - j| < window_size``.
     Matches ``GroupedQueryAttention`` when ``window_size >= T`` with identical weights.
     """
+
+    input_ports = (
+        PortSpec("tokens", ("B", "T", "D"), "floating"),
+        PortSpec("attention_mask", ("...", "T"), "bool", optional=True),
+    )
+    output_ports = (
+        PortSpec("output", ("B", "T", "D"), "floating"),
+        PortSpec("weights", ("B", "H", "T", "T"), "floating"),
+        PortSpec("query", ("B", "H", "T", "d"), "floating"),
+        PortSpec("key", ("B", "H", "T", "d"), "floating"),
+        PortSpec("value", ("B", "H", "T", "d"), "floating"),
+    )
 
     num_kv_heads: int
     head_dim: int

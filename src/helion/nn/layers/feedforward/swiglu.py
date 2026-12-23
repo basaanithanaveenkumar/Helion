@@ -4,12 +4,16 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 
 
 @LAYERS.register("swiglu")
 class SwiGLU(nn.Module):
     """Gated linear unit with SiLU activation: ``down(silu(gate(x)) * up(x))``."""
+
+    input_ports = (PortSpec("tokens", ("...", "D"), "floating"),)
+    output_ports = (PortSpec("output", ("...", "D"), "floating"),)
 
     model_dim: int
     hidden_dim: int

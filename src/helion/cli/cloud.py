@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 from helion.cloud.gcp.gcp_config import GcpConfig
 from helion.cloud.gcp.gcp_launcher import GcpLauncher
+from helion.logging_utils.exception_handler import ExceptionHandler
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -19,8 +20,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Run ``launch``, ``status``, ``stop``, or ``sync`` with ``--config`` and ``--dry-run``."""
+def _run_cli(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     config = GcpConfig.from_yaml(args.config)
     launcher = GcpLauncher(config=config, dry_run=bool(args.dry_run))
@@ -36,6 +36,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         sys.stdout.write(f"{args.command}: {result.get('instance_name', config.instance_name)}\n")
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run ``launch``, ``status``, ``stop``, or ``sync`` with ``--config`` and ``--dry-run``."""
+    return ExceptionHandler.run(lambda: _run_cli(argv), context="helion-cloud")
 
 
 if __name__ == "__main__":

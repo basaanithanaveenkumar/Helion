@@ -4,6 +4,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import BLOCKS
 from helion.nn.layers.feedforward.swiglu import SwiGLU
 from helion.nn.layers.moe.top_k_router import TopKRouter
@@ -12,6 +13,14 @@ from helion.nn.layers.moe.top_k_router import TopKRouter
 @BLOCKS.register("deepseek_moe")
 class DeepSeekMoE(nn.Module):
     """Combines top-k routed SwiGLU experts with always-on shared SwiGLU experts."""
+
+    input_ports = (PortSpec("tokens", ("B", "T", "D"), "floating"),)
+    output_ports = (
+        PortSpec("output", ("B", "T", "D"), "floating"),
+        PortSpec("router_logits", ("B", "T", "E"), "floating"),
+        PortSpec("expert_load", ("E",), "floating"),
+        PortSpec("seq_aux_loss", (), "floating"),
+    )
 
     def __init__(
         self,

@@ -1,8 +1,0 @@
-# Local smoke token packing config for val split (seq_len=256).
-tokenizer_dir: data/cache/smoke_tokenizer
-input_file: data/cache/smoke_corpus/val.jsonl
-output_dir: data/cache/tokens
-cache_key: smoke_val
-mix_name: smoke_local
-seq_len: 256
-seed: 42

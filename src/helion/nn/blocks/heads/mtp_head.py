@@ -3,6 +3,7 @@
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import BLOCKS
 from helion.nn.layers.normalization.rms_norm import RMSNorm
 
@@ -10,6 +11,9 @@ from helion.nn.layers.normalization.rms_norm import RMSNorm
 @BLOCKS.register("mtp_head")
 class MtpHead(nn.Module):
     """Parallel independent projection trunks predicting future offsets ``1..num_offsets``."""
+
+    input_ports = (PortSpec("hidden_states", ("B", "T", "D"), "floating"),)
+    output_ports = (PortSpec("mtp_logits", ("B", "T", "V"), "floating"),)
 
     num_offsets: int
 

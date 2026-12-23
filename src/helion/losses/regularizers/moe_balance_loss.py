@@ -3,12 +3,16 @@
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LOSSES
 
 
 @LOSSES.register("moe_balance_loss")
 class MoeBalanceLoss(nn.Module):
     """Scales MoE sequence-level auxiliary balance loss by ``coeff``."""
+
+    input_ports = (PortSpec("seq_aux_loss", (), "floating"),)
+    output_ports = (PortSpec("loss", (), "floating"),)
 
     coeff: float
 

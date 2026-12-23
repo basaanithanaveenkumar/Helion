@@ -1,0 +1,4 @@
+type: sinusoidal_encoding
+model_dim: 128
+max_seq_len: 2048
+base: 10000.0

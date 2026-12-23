@@ -6,12 +6,16 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 
 
 @LAYERS.register("sinusoidal_encoding")
 class SinusoidalEncoding(nn.Module):
     """Adds fixed sin/cos positional embeddings to ``(B, T, model_dim)`` token embeddings."""
+
+    input_ports = (PortSpec("tokens", ("B", "T", "D"), "floating"),)
+    output_ports = (PortSpec("output", ("B", "T", "D"), "floating"),)
 
     model_dim: int
     max_seq_len: int

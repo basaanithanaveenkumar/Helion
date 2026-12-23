@@ -1,0 +1,168 @@
+"""PyTorch module executing a validated Section 9 YAML block or model node graph."""
+
+from collections.abc import Mapping
+from typing import Any
+
+import torch
+import torch.nn as nn
+from torch import Tensor
+from torch.utils.checkpoint import checkpoint
+
+from helion.core.errors.unexpected_input_error import UnexpectedInputError
+from helion.core.errors.unknown_type_error import UnknownTypeError
+from helion.core.nodes.graph_validator import GraphValidator
+from helion.core.ports.port_spec import PortSpec
+from helion.core.ports.port_validator import PortValidator
+from helion.core.registry import BLOCKS, LAYERS, MODELS
+
+_RESERVED = {"type", "inputs", "repeat", "share_weights", "use_gradient_checkpointing"}
+
+
+class GraphModule(nn.Module):
+    """Builds and runs a Section 9 block/model YAML spec preserving attribute-matched keys."""
+
+    def __init__(
+        self, spec: dict[str, Any], level: str = "model", node_path: str = "model",
+        block_defs: Mapping[str, dict[str, Any]] | None = None, attach_hooks: bool = True,
+        use_gradient_checkpointing: bool = False, checkpoint_every_n_layers: int = 1,
+    ) -> None:
+        """Validate ``spec``, instantiate child modules in topological order, and attach hooks."""
+        super().__init__()
+        self.spec, self.level, self.node_path = spec, level, node_path
+        self.block_defs = dict(block_defs or {})
+        self.use_gradient_checkpointing = use_gradient_checkpointing
+        self.checkpoint_every_n_layers = checkpoint_every_n_layers
+        self.exec_order = GraphValidator(self.block_defs).validate(spec, level, node_path)
+        self.nodes_cfg: dict[str, dict[str, Any]] = spec["nodes"]
+        self.outputs_cfg: dict[str, dict[str, Any]] = spec.get("outputs", {})
+        self.input_ports = tuple(
+            PortSpec(n, tuple(p["shape"]), p["dtype"], bool(p.get("optional", False)))
+            for n, p in spec.get("inputs", {}).items()
+        )
+        self.output_ports = tuple(
+            PortSpec(n, tuple(p["shape"]), p["dtype"], bool(p.get("optional", False)))
+            for n, p in self.outputs_cfg.items()
+        )
+        self._build_children(attach_hooks)
+
+    def _instantiate_one(
+        self, cfg: dict[str, Any], child_path: str, attach_hooks: bool
+    ) -> nn.Module:
+        type_name = str(cfg["type"])
+        kwargs = {k: v for k, v in cfg.items() if k not in _RESERVED}
+        if type_name in self.block_defs:
+            sub_ckpt = bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
+            sub_mod = GraphModule(
+                self.block_defs[type_name], level="block", node_path=child_path,
+                block_defs=self.block_defs, attach_hooks=attach_hooks,
+                use_gradient_checkpointing=sub_ckpt,
+                checkpoint_every_n_layers=self.checkpoint_every_n_layers,
+            )
+            if attach_hooks and (sub_mod.input_ports or sub_mod.output_ports):
+                PortValidator.attach_hooks(
+                    sub_mod, sub_mod.input_ports, sub_mod.output_ports, child_path
+                )
+            return sub_mod
+        for reg in (BLOCKS, LAYERS, MODELS):
+            if type_name in reg:
+                mod = reg.build({"type": type_name, **kwargs})
+                if attach_hooks:
+                    in_p = tuple(getattr(mod, "input_ports", ()))
+                    out_p = tuple(getattr(mod, "output_ports", ()))
+                    if in_p or out_p:
+                        PortValidator.attach_hooks(mod, in_p, out_p, child_path)
+                return mod
+        raise UnknownTypeError(f"{child_path}: unknown node type '{type_name}'.")
+
+    def _build_children(self, attach_hooks: bool) -> None:
+        for name in self.exec_order:
+            cfg, repeat = self.nodes_cfg[name], int(self.nodes_cfg[name].get("repeat", 1))
+            if repeat <= 1:
+                child = self._instantiate_one(cfg, f"{self.node_path}.{name}", attach_hooks)
+                self.add_module(name, child)
+            elif bool(cfg.get("share_weights", False)):
+                shared = self._instantiate_one(cfg, f"{self.node_path}.{name}", attach_hooks)
+                self.add_module(name, nn.ModuleList([shared for _ in range(repeat)]))
+            else:
+                self.add_module(name, nn.ModuleList([
+                    self._instantiate_one(cfg, f"{self.node_path}.{name}.{i}", attach_hooks)
+                    for i in range(repeat)
+                ]))
+
+    def update_router_biases(self, expert_loads: list[Tensor], rate: float) -> None:
+        """Delegate auxiliary-loss-free router bias updates to nested DeepSeekMoE modules."""
+        moe_mods = [m for m in self.modules() if hasattr(m, "update_router_bias")]
+        for moe_mod, load in zip(moe_mods, expert_loads, strict=False):
+            moe_mod.update_router_bias(load, rate)  # type: ignore[operator]
+
+    def _resolve_val(self, ref: str, env: dict[str, Any]) -> Any:
+        return env[ref] if "." not in ref else env[ref]
+
+    def _store_outputs(self, node_name: str, mod: nn.Module, raw: Any, env: dict[str, Any]) -> None:
+        out_ports: tuple[PortSpec, ...] = tuple(getattr(mod, "output_ports", ()))
+        if isinstance(raw, Tensor):
+            env[f"{node_name}.{out_ports[0].name if out_ports else 'output'}"] = raw
+        elif isinstance(raw, Mapping):
+            if len(out_ports) == 1 and raw and all(isinstance(k, int) for k in raw):
+                env[f"{node_name}.{out_ports[0].name}"] = raw
+            else:
+                for k, v in raw.items():
+                    env[f"{node_name}.{k}"] = v
+        elif isinstance(raw, tuple) and out_ports:
+            for p, v in zip(out_ports, raw, strict=True):
+                env[f"{node_name}.{p.name}"] = v
+
+    def _call_mod(self, mod: nn.Module, kwargs: dict[str, Any], use_ckpt: bool) -> Any:
+        if use_ckpt and self.training and torch.is_grad_enabled() and kwargs:
+            keys = tuple(kwargs.keys())
+            vals = tuple(kwargs[k] for k in keys)
+            return checkpoint(
+                lambda *vs, m=mod, ks=keys: m(**dict(zip(ks, vs, strict=True))),
+                *vals, use_reentrant=False,
+            )
+        return mod(**kwargs)
+
+    def _bind_call_inputs(self, args: tuple[Any, ...], inputs: dict[str, Any]) -> dict[str, Any]:
+        env: dict[str, Any] = dict(inputs)
+        if not args:
+            return env
+        input_names = list(self.spec.get("inputs", {}).keys())
+        if len(args) > len(input_names):
+            raise UnexpectedInputError(
+                f"{self.node_path}: received {len(args)} positional inputs, "
+                f"expected at most {len(input_names)} ({input_names})."
+            )
+        for name, val in zip(input_names, args, strict=False):
+            if name in env:
+                raise UnexpectedInputError(
+                    f"{self.node_path}, input '{name}': passed both positionally and by keyword."
+                )
+            env[name] = val
+        return env
+
+    def _run_node(self, name: str, env: dict[str, Any]) -> None:
+        cfg, child = self.nodes_cfg[name], getattr(self, name)
+        call_kw = {p: self._resolve_val(r, env) for p, r in cfg.get("inputs", {}).items()}
+        use_ckpt = bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
+        if isinstance(child, nn.ModuleList):
+            for idx, sub in enumerate(child):
+                do_ckpt = use_ckpt and (idx % self.checkpoint_every_n_layers == 0)
+                raw = self._call_mod(sub, call_kw, do_ckpt)
+                self._store_outputs(name, sub, raw, env)
+                call_kw = {k: env.get(f"{name}.{k}", v) for k, v in call_kw.items()}
+        else:
+            raw = self._call_mod(child, call_kw, use_ckpt)
+            self._store_outputs(name, child, raw, env)
+
+    def forward(self, *args: Any, **inputs: Any) -> dict[str, Any]:
+        """Execute validated node graph in topological order and return declared outputs."""
+        # Step 1: bind declared parent inputs (positional or keyword).
+        env = self._bind_call_inputs(args, inputs)
+        # Step 2: evaluate child nodes sequentially (handling repeat chains + checkpointing).
+        for name in self.exec_order:
+            self._run_node(name, env)
+        # Step 3: return declared graph outputs matching parent output contract.
+        return {
+            out_name: self._resolve_val(out["from"], env)
+            for out_name, out in self.outputs_cfg.items()
+        }

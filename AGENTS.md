@@ -13,6 +13,7 @@ Before implementing:
 - If multiple interpretations exist, present them - don't pick silently.
 - If a simpler approach exists, say so. Push back when warranted.
 - If something is unclear, stop. Name what's confusing. Ask.
+- **Ask questions one by one — never group multiple questions into a single message.**
 
 ## 2. Simplicity First
 
@@ -82,7 +83,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 12. **Design patterns:** use them where they fit, not for show.
 13. **Configs:** YAML or JSON files with a config loader (standalone self-contained `StrictModel` configs under `configs/` during sections 1–8, and base/override recipes in section 9 once enabled).
 14. **Registries:** MMDetection-style registries. Register every layer, block, model, loss, metric, dataset, loader, preprocessor, generator, visualizer, optimizer and schedule.
-15. **Licenses:** pick MIT or Apache licensed libraries only.
+15. **Licenses:** pick commercial-friendly permissive libraries only (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `PSF-2.0`, `ISC`).
 16. **Readable code, no AI slop:** a human can follow it, with comments that explain the steps one by one.
 
 When this spec conflicts with Simplicity First, keep the logic simple and keep the structure rules (one class per file, registries, tests).
@@ -92,10 +93,18 @@ When this spec conflicts with Simplicity First, keep the logic simple and keep t
 - Project/CLI suite is **Helion** (`helion-*`), Python package name is `helion` (`src/helion/`, imports `from helion...`, CLI entry points `helion-*` / `python -m helion.cli.run`).
 - Scope: frontier ML models with an **LLM** at the base, cleanly extensible to **VLM** (vision encoders, multimodal projectors/connectors, image/video processors, multimodal datasets, and VLM model families) without introducing vision-only dependencies into base LLM modules.
 - Push to `main` only when the user explicitly asks.
-- Code style: one class per file, SOLID, docstrings, step-by-step `forward` with a shape comment on every tensor line.
-- Layers: `nn/layers` never imports `nn/blocks` or `nn/models`; `nn/blocks` never imports `nn/models`; `nn`, `losses`, and `metrics` never import `training`, `evaluation`, `inference`, or `rl`; if online RL post-training (e.g., RLVR/GRPO) is added, `rl` contains only RL algorithms/policies/rewards/pipelines.
-- Use loguru for logging, validated YAML configs (`configs/` — standalone `StrictModel` configs until Section 9 migration, then `configs/recipes/` with `base:`/`overrides:`), registries for every component listed in item 14, and MIT/Apache libraries only.
-- Project skills and workflow notes live under `.agents/skills/` (and `.claude/skills/` when used).
+- Code style: one class per file, SOLID, docstrings, step-by-step `forward` with a shape comment on every tensor line, and one understandable operation per line with concise inline comments:
+  ```python
+  g = self.gate(x)      # linear
+  g = F.silu(g)         # activation: g * sigmoid(g)
+  u = self.up(x)        # linear, no activation
+  h = g * u             # gating: element-wise multiply
+  return self.down(h)   # linear
+  ```
+- Metrics: every metric must be registered in `METRICS` and selected in the YAML config, explicitly choosing which metrics are logged (console / `train.log`) and which are logged to TensorBoard.
+- Layers: `nn/layers` never imports `nn/blocks` or `nn/models`; `nn/blocks` never imports `nn/models`; `nn`, `losses`, and `metrics` never import `training`, `evaluation`, `inference`, `rl`, `cloud`, or `cli`; if online RL post-training (e.g., RLVR/GRPO) is added, `rl` contains only RL algorithms/policies/rewards/pipelines.
+- Use loguru for logging (single-site exception handling at CLI entry points via `ExceptionHandler`), validated YAML configs (`configs/` — Section 9 node graphs & recipes under `configs/recipes/` with `base:`/`overrides:`), registries for every component listed in item 14 plus `LAUNCHERS`, and permissive commercial-use libraries only (`MIT`, `Apache-2.0`, `BSD`, `PSF-2.0`, `ISC`).
+- Project skills and workflow notes live under `.agents/skills/helion-dev/SKILL.md` (symlinked at `.claude/skills/helion-dev/SKILL.md`).
 
 ## Spec-Driven Development
 
@@ -110,7 +119,7 @@ Before building anything non-trivial (a feature, module, notebook, pipeline or r
 5. **What feature do I want in this?** The specific capabilities it must have.
 
 Rules:
-- If any answer is missing or vague, stop and ask for exactly the missing ones, in a single message. Don't ask about the ones already answered.
+- If any answer is missing or vague, stop and ask **one question at a time** (wait for the user's answer before asking the next). Don't ask about the ones already answered, and don't bundle questions in a group.
 - Once all five are known, write them as a short spec (in the reply, or in `docs/` for larger work) and get a go-ahead before implementing.
 - Turn "what does done look like" into the success criteria for Goal-Driven Execution: write the tests or checks first, then build until they pass.
 - Anything in "what is it not" is a hard boundary. If it seems needed, raise it instead of building it.
@@ -170,6 +179,7 @@ Top-level packages, inside `src/helion/`:
 - `cli/` — thin entry points
 - `inference/` — generation, KV-cache, decoding, serving (only if needed)
 - `rl/` — algorithms, policies, rewards, pipelines (optional; only if RLVR/GRPO post-training is used)
+- `cloud/` — cloud GPU launchers (`gcp/`, `colab/`)
 - `hub/` — Hugging Face streaming and publishing helpers
 
 Structure rules:
@@ -186,7 +196,7 @@ Structure rules:
 - No circular imports. `nn/`, `losses/` and `metrics/` never import from `training/`.
 
 # 4. Registry
-- Register every layer, block, model, loss, metric, dataset, loader, preprocessor, generator, visualizer, optimizer and schedule.
+- Register every layer, block, model, loss, metric, dataset, loader, preprocessor, generator, visualizer, optimizer, schedule, and cloud launcher (`LAUNCHERS`).
 - Build them from config. Duplicate or unknown names raise clear errors.
 
 # 5. Naming
@@ -261,8 +271,373 @@ class GroupedQueryAttention(nn.Module):
 - Tests from section 10 pass and section 11 has no open blocker or major finding.
 Show the command output as proof, and list anything unfinished or untested.
 
-# 9–11. Config-driven nodes, Independent testing & Independent review
-Sections 9, 10, and 11 live in `.agents/rules/config_nodes_and_review.md` (auto-loaded by Antigravity and Claude Code via `.claude/rules/`; all other agents MUST read `.agents/rules/config_nodes_and_review.md` before starting non-trivial changes or Section 9–11 tasks).
+# 9. Config-driven nodes
+Start only after sections 1–8 pass. Prototype one model, show that it matches, then ask
+before migrating the rest. Until then, existing standalone self-contained `StrictModel` YAML
+configs and current output folders (`outputs/experiments/<tier>_<stage>/`) remain active,
+while section 9.7 logging applies from section 1 onwards.
+
+A node is one unit in the config. Block and model nodes may contain other nodes. Every node that passes data declares its inputs and
+outputs, and nothing crosses a node boundary undeclared.
+Names in the examples below are illustrative; use what fits the repo.
+Where section 9 touches compatibility, section 8 wins.
+
+## 9.1 Config layout
+```text
+configs/
+  layers/          layer settings
+  blocks/          nodes made of layers and blocks
+  models/          nodes made of blocks (and sub-models)
+  losses/          loss nodes, inputs and weights
+  metrics/         metric nodes and inputs
+  data/            datasets, generation, loaders
+  processing/      preprocessing steps
+  training/        optimizers, schedules and settings for pretrain, midtrain, posttrain
+  visualization/   visualizer settings
+  logging/         levels, intervals, rotation
+  pipelines/       the order of stages for a run
+  recipes/         one file per run: the only place where everything is combined
+```
+
+## 9.2 Registries and node contracts
+Registries: LAYERS, BLOCKS, MODELS, LOSSES, METRICS, DATASETS, LOADERS, PROCESSORS,
+GENERATORS, VISUALIZERS, OPTIMIZERS, SCHEDULES.
+A `type` is either a registered class or a node defined in config.
+
+### Hierarchy
+| Node | Built from | Must not contain |
+| --- | --- | --- |
+| layer | nothing (a leaf: one registered class) | any node |
+| block | layers, blocks | models |
+| model | blocks, models | layers (see exception) |
+
+- Data moves up one level at a time: layers build blocks, blocks build models.
+- A registered block class follows the same rule in code and declares the same contract
+  as a block defined in YAML.
+- Exception: if wrapping an existing bare layer in a block would change checkpoint keys,
+  the model lists that node under `direct_layers: [<node_name>]`. Any other layer inside
+  a model raises `HierarchyError`.
+- Losses and metrics sit outside this hierarchy. They read model outputs and batch fields.
+
+### Ports
+Each input and output is a port:
+
+| Field | Meaning |
+| --- | --- |
+| name | input names match the `forward` parameter names |
+| shape | symbols or integers, e.g. `[B, T, D]`; `[]` is a scalar; `...` is leading dims |
+| dtype | `floating`, `int64` or `bool` (`floating` accepts fp32, bf16 and lower precision) |
+| optional | default `false`; only an optional port may be absent or `None` |
+
+- Layer, loss and metric contracts are declared on the class (`input_ports`,
+  `output_ports`). Block and model contracts defined in YAML are declared in the YAML.
+- Datasets and loaders declare the batch fields they produce, using the same port fields.
+- A symbol means one size everywhere inside a node. Across a connection, the producer's
+  and consumer's symbols must resolve to the same size.
+- Symbols that come from settings are bound to them (`D` = `model_dim`).
+- No implicit broadcasting, reshaping or casting between nodes. Add a layer that does it.
+- A node with a variable number of inputs (e.g. `weighted_sum`) declares one variadic
+  port; the config names each input.
+- Return values are mapped to output ports without changing what callers receive: a
+  tensor is the single port, a dict matches by key, a tuple follows declared port order.
+  A missing or undeclared key or item is an error.
+- Optimizers and schedules pass no data, so they have validated settings and no ports.
+
+### References
+- Inside a block or model, an input refers to `<parent_input>` or `<sibling>.<port>`.
+- A node cannot reach into another node's children.
+- `model.<port>` and `batch.<field>` are used only by losses and metrics.
+- Every declared parent input must be used, and every declared parent output connected.
+
+## 9.3 Model node (passes tensors)
+A layer declares its contract on the class:
+```python
+@LAYERS.register("add")
+class Add(nn.Module):
+    """Element-wise sum of two tensors of identical shape."""
+
+    input_ports = (PortSpec("left", ("B", "T", "D"), "floating"),
+                   PortSpec("right", ("B", "T", "D"), "floating"))
+    output_ports = (PortSpec("output", ("B", "T", "D"), "floating"),)
+```
+Blocks, models, losses and metrics are wired in config:
+```yaml
+blocks:
+  patch_embedding:
+    inputs:
+      patches: {shape: [B, T, P], dtype: floating}
+    nodes:
+      embed: {type: linear_embedding, patch_dim: 48, model_dim: 64,
+              inputs: {patches: patches}}
+    outputs:
+      tokens: {from: embed.output, shape: [B, T, D], dtype: floating}
+
+  encoder_block:
+    inputs:
+      tokens: {shape: [B, T, D], dtype: floating}
+    nodes:
+      norm: {type: layer_norm, model_dim: 64, inputs: {tokens: tokens}}
+      attention: {type: grouped_query_attention, model_dim: 64, num_heads: 4,
+                  num_kv_heads: 2, inputs: {tokens: norm.output}}
+      residual: {type: add, inputs: {left: tokens, right: attention.output}}
+    outputs:
+      tokens: {from: residual.output, shape: [B, T, D], dtype: floating}
+
+models:
+  classifier:
+    inputs:
+      patches: {shape: [B, T, P], dtype: floating}
+    nodes:
+      embed: {type: patch_embedding, inputs: {patches: patches}}
+      encoder: {type: encoder_block, repeat: 12, share_weights: false,
+                inputs: {tokens: embed.tokens}}
+      head: {type: classifier_head, model_dim: 64, num_classes: 10,
+             inputs: {tokens: encoder.tokens}}
+    outputs:
+      logits: {from: head.output, shape: [B, C], dtype: floating}
+      encoder_tokens: {from: encoder.tokens, shape: [B, T, D], dtype: floating}
+
+losses:
+  classification: {type: cross_entropy,
+                   inputs: {logits: model.logits, labels: batch.labels}}
+  regularization: {type: l2_penalty,
+                   inputs: {tokens: model.encoder_tokens}}
+  total: {type: weighted_sum,
+          inputs: {classification: losses.classification.output,
+                   regularization: losses.regularization.output},
+          weights: {classification: 1.0, regularization: 0.1}}
+
+metrics:
+  accuracy: {type: accuracy, inputs: {logits: model.logits, labels: batch.labels}}
+```
+- `model` means the model being trained or evaluated.
+- `repeat` chains copies, feeding each output to the input with the same name. Those
+  ports must match in name, shape and dtype. Other inputs go to every copy.
+- Copies have separate weights unless `share_weights: true`.
+- Losses may feed into one another (for example into `total`). When using `total`, apply
+  each weight only once there, so omit `weight` on the individual losses.
+- Every metric must be registered in `METRICS` and selected in config, explicitly
+  specifying which metrics are logged (e.g., console/`train.log`) and which are logged
+  to TensorBoard.
+
+## 9.4 Pipeline node (passes files)
+```yaml
+pipeline:
+  generate:   {enabled: false}
+  preprocess: {after: [generate]}
+  pretrain:   {after: [preprocess]}
+  midtrain:   {after: [pretrain]}
+  posttrain:  {after: [midtrain]}
+  evaluate:   {after: [posttrain]}
+  visualize:  {after: [evaluate]}
+```
+- `generate` and `preprocess` cover every dataset named in the recipe, including
+  evaluation data, and finish before training starts.
+- `pretrain`, `midtrain` and `posttrain` are optional. Include only the stages the repo
+  has. A stage runs after the nearest enabled stage before it.
+- A disabled stage is skipped. Later stages use its existing files where needed, and fail
+  with a clear message if they are missing.
+- Data loading happens inside the training and evaluation stages.
+- Each stage declares its file inputs and outputs, and checks them at start and end:
+
+| Stage | Inputs | Outputs |
+| --- | --- | --- |
+| generate | generator settings, seed | dataset, manifest |
+| preprocess | datasets | caches, manifest |
+| pretrain, midtrain, posttrain | dataset or cache manifests, `init_from` checkpoint if set | checkpoint, resolved recipe |
+| evaluate | checkpoint, evaluation data | metrics file |
+| visualize | checkpoint, visualization data | images, videos |
+
+## 9.5 Recipes (the single place of combination)
+A recipe names what to use. Definitions stay in their own folders.
+```yaml
+# configs/recipes/<recipe_name>.yaml
+pipeline: <pipeline_name>
+logging: <logging_config>
+seed: 42
+stages:
+  pretrain:
+    model: <pretrain_model>
+    data: <pretrain_data>
+    processing: <pretrain_processing>
+    losses: [<pretrain_loss>]
+    metrics: [<pretrain_metric>]
+    training: <pretrain_training>
+    init_from: null
+  midtrain:
+    model: <midtrain_model>
+    data: <midtrain_data>
+    processing: <midtrain_processing>
+    losses: [<midtrain_loss>]
+    metrics: [<midtrain_metric>]
+    training: <midtrain_training>
+    init_from: pretrain
+  posttrain:
+    model: <posttrain_model>
+    data: <posttrain_data>
+    processing: <posttrain_processing>
+    losses: [<posttrain_loss>]
+    metrics: [<posttrain_metric>]
+    training: <posttrain_training>
+    init_from: midtrain
+evaluation:
+  checkpoint: posttrain
+  data: <eval_data>
+  processing: <eval_processing>
+  metrics: [<eval_metric>]
+visualization: [<visualizer_name>]
+```
+A variant recipe changes only what differs:
+```yaml
+base: <recipe_name>.yaml
+overrides:
+  seed: 7
+  stages.posttrain.training: <other_training>
+```
+- One command runs a recipe: `python -m helion.cli.run --config <recipe path>`.
+- Only this entry point reads recipes and assembles the run.
+- Each stage sets its own trainable and frozen parts in its training config.
+- Stage outputs go to `<output_root>/<recipe_name>/<stage>/`. A stage name in `init_from`
+  or `evaluation.checkpoint` means the final checkpoint there. To reuse one from another
+  recipe, give its path.
+- `init_from` takes a stage name, a checkpoint path or null. It loads weights only.
+  Report unmatched weights.
+- `evaluation.checkpoint` takes a stage name or a checkpoint path. The model is the one
+  saved with that checkpoint.
+- `--resume <checkpoint>` continues an interrupted stage, restoring weights, optimizer,
+  schedule, step and random state.
+- Save the fully resolved recipe next to each checkpoint.
+
+## 9.6 Validation, errors and compatibility
+
+### When checks run
+1. **Load** (before any data or weights): schema, unknown or misspelled keys, duplicate
+   YAML keys, unknown types, hierarchy, missing or extra inputs, bad references, cycles,
+   and shape and dtype mismatches that can be resolved from config.
+2. **Build:** each class's ports and settings agree with how it is wired.
+3. **Run:** every call checks actual inputs and outputs of every node against its ports.
+
+All stages in a recipe pass load and build checks, including data → model → loss and
+metric connections, before the first stage runs.
+
+### Errors
+All inherit from `NodeError`, one class per file in `core/errors/`. Never warn and continue.
+
+| Exception | Raised when |
+| --- | --- |
+| `ConfigSchemaError` | a key is unknown, misspelled, duplicated or has a bad value |
+| `UnknownTypeError` | `type` is neither registered nor defined in config |
+| `DuplicateNameError` | a name is registered or defined twice |
+| `HierarchyError` | a node contains a level it must not |
+| `MissingInputError` | a required input is not connected or is absent at run time |
+| `UnexpectedInputError` | an input is not declared by the node |
+| `UnknownReferenceError` | a reference names a node or port that does not exist |
+| `CycleError` | nodes depend on each other in a loop |
+| `ShapeMismatchError` | rank or size differs from the port or the connected node |
+| `DTypeMismatchError` | dtype family differs from the port |
+| `OutputContractError` | returned keys or items differ from the declared outputs |
+
+Each message states the node path, port, expected value, received value and source node:
+```text
+ShapeMismatchError: classifier.encoder.0.residual, input 'right': expected [B, T, D=64]
+from attention.output, got [8, 196, 32]
+```
+Raise and do not log at the raise site; the entry point logs each exception once (9.7).
+
+### Rules that protect the other sections
+- Run-time checks read shape and dtype only, never tensor values, so they add no device
+  sync and do not change outputs, gradients or random state (section 8).
+- Attach checks with forward hooks, not wrapper modules, so checkpoint keys do not change.
+- Contracts do not change `forward` signatures or return types (section 6).
+- Name nodes after the existing submodule attributes and build them in the existing order.
+  Node names and repeat indices become checkpoint keys, and order affects seeded
+  initialization. If a key must change, ask first and provide a key-mapping script.
+- YAML describes wiring and contracts only. Loops, sampling and conditionals stay in
+  Python. `repeat` is the one shorthand for stacking.
+- Outputs must match the current code for a fixed seed and the same weights.
+
+### Tests (written as section 10 sets out)
+- One invalid config or call for each exception in the table, checking type and node path.
+- Contract checks leave outputs, gradients and `state_dict` keys unchanged.
+
+# 10. Testing by an independent agent
+Sections 10 and 11 apply to non-trivial changes, as defined under Spec-Driven Development.
+If separate agents aren't available, stop and tell me. The coding agent writes tests only if I approve it for that task.
+Roles: coding agent, test agent and review agent. Each is a different model with its own
+session. This overrides any earlier instruction for the coding agent to write tests.
+An orchestrator (a script or me) controls file access and passes work between them.
+
+## 10.0 Order of work
+1. I approve the spec.
+2. Before any code change, a script records reference inputs, weights, outputs, losses and
+   metrics from the old code.
+3. The coding agent defines the interfaces (including an old → new name map); a script extracts the stubs.
+4. The test agent writes tests from the spec and stubs.
+5. Behaviour tests must pass on the old code (through the name map) where the behaviour
+   already exists. Resolve failures before continuing.
+6. The coding agent implements, the runner tests, then the review agent reviews.
+Repeat steps 3–6 for each package.
+
+## 10.1 What the test agent sees
+- Allowed: the task prompt, approved spec, config schemas, paper references, and generated
+  stubs (file, class and function names, signatures, types, shapes, public docstrings,
+  declared exceptions).
+- Not allowed: function or class bodies, the coding agent's thinking, chat, plans, commit
+  messages or explanations.
+- A script generates the stubs. The test agent works in a workspace without the source.
+- Docstrings are claims by the coding agent. Where they conflict with the spec, the spec
+  wins and the conflict is reported.
+- If the expected behaviour is unclear, it asks me. It never guesses from names.
+
+## 10.2 What it writes
+- Unit, integration and end-to-end tests, mirroring the source layout.
+- For each public component: normal cases, edge cases, invalid inputs and errors.
+- Behaviour checks, not only shapes: hand-worked values, invariants, gradient flow,
+  determinism, checkpoint round trips and causality where the spec requires it.
+- The logging tests in 9.7 and the regression tests for section 8, using the references
+  recorded from the old code.
+- Each test cites the requirement it checks. Fixed seeds, small CPU inputs, no network.
+- State numerical tolerances and why. Mark GPU and slow tests separately.
+- A held-out set of behaviour tests that the coding agent never sees.
+
+## 10.3 Running and failures
+- A separate runner executes the tests against the real code.
+- The coding agent may read the visible tests and failures but never edit, skip or delete
+  a test, or add code that only serves to pass one.
+- For held-out tests, it receives only the failed requirement and the error type.
+- Test files are read-only to the coding agent, and the runner verifies they are unchanged.
+- If it believes a test is wrong, it states why. The test agent decides from the spec;
+  if still disputed, I decide.
+- A flaky test is a failure. The test agent fixes it; retries don't count as passing.
+
+# 11. Independent review
+If a separate review agent isn't available, stop and tell me.
+The review agent is a different model from both other agents, in a fresh session.
+
+## 11.1 What it sees
+- Allowed: the task prompt, approved spec, these rules, the code, diff, tests (including
+  held-out tests) and configs.
+- Not allowed: other agents' thinking, chats, plans, commit messages or self-assessments.
+- Code comments and docstrings are claims to verify, not evidence.
+
+## 11.2 What it does
+- Runs tests, lint, type checks and config builds itself. It trusts no reported result.
+- Reviews in this order: correctness, behaviour changes, data leakage, checkpoint and
+  cache compatibility, test strength, design, readability.
+- Checks test strength by breaking important logic in a scratch copy and confirming
+  that a test fails.
+- Checks every requirement in the spec has code and a test.
+- Reports each finding with severity (blocker, major, minor), file and line, evidence
+  and the rule broken.
+- Does not edit code or tests.
+
+## 11.3 Sign-off
+- Code findings go to the coding agent, test gaps to the test agent. Only the finding is
+  passed on, not the reviewer's reasoning beyond its evidence.
+- The reviewer rechecks the fixes. No merge with an open blocker or major finding.
+- After three rounds without agreement, stop and ask me.
+- Record the model used for each role, test results and open minor findings.
+- Final approval to merge is mine.
 
 # Commercial Permissive Data & Library Licensing Policy (Mandatory for All Agents)
 1. **Training Datasets:** Every dataset and record included in a Helion training mix must permit unrestricted commercial model training and deployment.

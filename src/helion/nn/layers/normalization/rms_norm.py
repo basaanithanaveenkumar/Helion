@@ -4,12 +4,16 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 
 
 @LAYERS.register("rms_norm")
 class RMSNorm(nn.Module):
     """Normalizes the last dimension by its root mean square in float32."""
+
+    input_ports = (PortSpec("tokens", ("...", "D"), "floating"),)
+    output_ports = (PortSpec("output", ("...", "D"), "floating"),)
 
     dim: int
     eps: float

@@ -1,7 +1,7 @@
 """Unit tests for HelionLM (causal LLM, RoPE/Sinusoidal, DeepSeekMoE, LM/MTP heads, YAMLs)."""
 
-import inspect
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -11,7 +11,7 @@ from helion.core.builder import build_from_config
 from helion.core.registry import MODELS
 from helion.nn.models.llm.helion_lm import HelionLM
 
-MODELS_CFG_DIR = Path(__file__).resolve().parents[4] / "configs" / "models"
+CONFIGS_DIR = Path(__file__).resolve().parents[4] / "configs"
 
 
 def test_helion_lm_registered_in_models_registry() -> None:
@@ -102,30 +102,77 @@ def test_causal_invariance_positional_modes_and_optional_mtp_head(pe_mode: str) 
         assert logit_max.item() <= 10.0 + 1e-5
 
 
-def test_smoke_yaml_builds_and_giant_model_yamls_validate_schema() -> None:
-    """Spec §4 & §5 (M3 YAMLs): smoke YAML builds/runs; proxy & v4-pro YAMLs match schema."""
-    smoke_cfg = yaml.safe_load((MODELS_CFG_DIR / "helion_smoke.yaml").read_text(encoding="utf-8"))
-    smoke_model = build_from_config(smoke_cfg, registry=MODELS)
+def test_registry_build_and_v4_pro_moe_yaml_schema() -> None:
+    """Spec §4, §5 & §9.3: inline tiny HelionLM builds; v4-pro YAML matches 384/6/1 MoE + MTP."""
+    tiny_cfg: dict[str, Any] = {
+        "type": "helion_lm",
+        "vocab_size": 544,
+        "model_dim": 32,
+        "num_layers": 2,
+        "num_heads": 4,
+        "num_kv_heads": 2,
+        "ffn_hidden_dim": 64,
+        "first_k_dense_layers": 2,
+        "num_routed_experts": 4,
+        "num_shared_experts": 1,
+        "top_k": 2,
+        "expert_hidden_dim": 32,
+        "max_seq_len": 32,
+    }
+    smoke_model = build_from_config(tiny_cfg, registry=MODELS)
     assert isinstance(smoke_model, HelionLM)
     smoke_model.eval()
-    smoke_out = smoke_model(torch.randint(0, 16384, (2, 12)))
-    assert smoke_out["logits"].shape == (2, 12, 16384)
-
-    # Check proxy_100m and deepseek_v4_pro_moe YAML schemas without allocating 4096-dim weights.
-    valid_params = set(inspect.signature(HelionLM.__init__).parameters.keys()) - {"self"}
-    for fname in ("helion_proxy_100m.yaml", "deepseek_v4_pro_moe.yaml"):
-        cfg = yaml.safe_load((MODELS_CFG_DIR / fname).read_text(encoding="utf-8"))
-        assert cfg["type"] == "helion_lm"
-        cfg_keys = set(cfg.keys()) - {"type"}
-        assert cfg_keys.issubset(valid_params)
+    smoke_out = smoke_model(torch.randint(0, 544, (2, 12)))
+    assert smoke_out["logits"].shape == (2, 12, 544)
 
     v4_cfg = yaml.safe_load(
-        (MODELS_CFG_DIR / "deepseek_v4_pro_moe.yaml").read_text(encoding="utf-8")
+        (CONFIGS_DIR / "models" / "deepseek_v4_pro_moe.yaml").read_text(encoding="utf-8")
     )
-    assert v4_cfg["num_routed_experts"] == 384
-    assert v4_cfg["top_k"] == 6
-    assert v4_cfg["num_shared_experts"] == 1
-    assert v4_cfg["use_mtp_head"] is True
+    moe_blk = yaml.safe_load(
+        (CONFIGS_DIR / "blocks" / "moe_decoder_block.yaml").read_text(encoding="utf-8")
+    )
+    assert v4_cfg["direct_layers"] == ["embedding"]
+    assert v4_cfg["nodes"]["dense_layers"]["repeat"] == 3
+    assert v4_cfg["nodes"]["moe_layers"]["repeat"] == 29
+    assert v4_cfg["nodes"]["mtp_head"]["num_offsets"] == 4
+    assert moe_blk["nodes"]["block"]["num_routed_experts"] == 384
+    assert moe_blk["nodes"]["block"]["top_k"] == 6
+    assert moe_blk["nodes"]["block"]["num_shared_experts"] == 1
+
+
+def test_gradient_checkpointing_matches_outputs_and_gradients() -> None:
+    """Spec §5 & §9: use_gradient_checkpointing=True matches False outputs & grads (1e-5)."""
+    kw: dict[str, Any] = {
+        "vocab_size": 64, "model_dim": 32, "num_layers": 2, "num_heads": 4,
+        "num_kv_heads": 2, "ffn_hidden_dim": 64, "first_k_dense_layers": 1,
+        "num_routed_experts": 4, "num_shared_experts": 1, "top_k": 2,
+        "expert_hidden_dim": 24, "max_seq_len": 32, "use_mtp_head": True,
+        "mtp_num_offsets": 2, "dropout": 0.0,
+    }
+    torch.manual_seed(493)
+    plain = HelionLM(**kw, use_gradient_checkpointing=False)
+    ckpt = HelionLM(**kw, use_gradient_checkpointing=True)
+    ckpt.load_state_dict(plain.state_dict())
+    plain.train()
+    ckpt.train()
+
+    ids = torch.randint(0, 64, (2, 8), dtype=torch.int64)
+    out_plain, out_ckpt = plain(ids), ckpt(ids)
+    torch.testing.assert_close(out_ckpt["logits"], out_plain["logits"], atol=1e-5, rtol=1e-5)
+    for offset in (1, 2):
+        torch.testing.assert_close(
+            out_ckpt["mtp_logits"][offset], out_plain["mtp_logits"][offset], atol=1e-5, rtol=1e-5
+        )
+    mtp_sum_plain = sum(t.sum() for t in out_plain["mtp_logits"].values())
+    mtp_sum_ckpt = sum(t.sum() for t in out_ckpt["mtp_logits"].values())
+    (out_plain["logits"].sum() + mtp_sum_plain + out_plain["aux_losses"]["moe_balance"]).backward()
+    (out_ckpt["logits"].sum() + mtp_sum_ckpt + out_ckpt["aux_losses"]["moe_balance"]).backward()
+    for (name, p_plain), (_, p_ckpt) in zip(
+        plain.named_parameters(), ckpt.named_parameters(), strict=True
+    ):
+        assert (p_plain.grad is None) == (p_ckpt.grad is None), f"Grad mismatch for {name}"
+        if p_plain.grad is not None and p_ckpt.grad is not None:
+            torch.testing.assert_close(p_ckpt.grad, p_plain.grad, atol=1e-5, rtol=1e-5)
 
 
 def test_invalid_positional_encoding_or_dims_raise_value_error() -> None:

@@ -1,6 +1,5 @@
 """Config-driven metric suite dispatching scalars to console and TensorBoard."""
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -11,35 +10,22 @@ from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.interfaces.metric import Metric
 from helion.core.registry import METRICS
-
-
-@dataclass(frozen=True)
-class _MetricSlot:
-    """Internal binding of a metric instance with its logging schedule."""
-
-    metric: Metric
-    log_console: bool
-    log_tensorboard: bool
-    every_n_steps: int
+from helion.logging_utils.metric_slot import MetricSlot
 
 
 class MetricSuite:
     """Builds registered ``METRICS`` from YAML/list config and routes console vs TB scalars."""
 
     def __init__(self, entries: list[dict[str, Any]]) -> None:
-        """Build metric instances from config entries.
-
-        Raises ``UnknownTypeError`` for unregistered metric types and
-        ``ConfigSchemaError`` for malformed entries.
-        """
+        """Build metric instances from config entries."""
         if not isinstance(entries, list):
             raise ConfigSchemaError("MetricSuite entries must be a list of mappings.")
-        self._slots: list[_MetricSlot] = [self._build_slot(entry) for entry in entries]
+        self._slots: list[MetricSlot] = [self._build_slot(entry) for entry in entries]
 
-    def _build_slot(self, entry: dict[str, Any]) -> _MetricSlot:
+    def _build_slot(self, entry: dict[str, Any]) -> MetricSlot:
         if not isinstance(entry, dict):
             raise ConfigSchemaError(f"Metric entry must be a dict, got {type(entry).__name__}.")
-        allowed = {"type", "log_console", "log_tensorboard", "every_n_steps", "params"}
+        allowed = {"type", "log_console", "log_tensorboard", "every_n_steps", "params", "inputs"}
         unknown = set(entry) - allowed
         if unknown:
             raise ConfigSchemaError(f"Unknown keys in metric entry: {sorted(unknown)}.")
@@ -55,7 +41,7 @@ class MetricSuite:
         metric = METRICS.build({"type": type_name, **params})
         if not isinstance(metric, Metric):
             raise ConfigSchemaError(f"Registered metric '{type_name}' must subclass Metric.")
-        return _MetricSlot(
+        return MetricSlot(
             metric=metric,
             log_console=bool(entry.get("log_console", False)),
             log_tensorboard=bool(entry.get("log_tensorboard", True)),

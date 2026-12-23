@@ -1,16 +1,15 @@
-"""Training components: config, optimizer builder, LR schedule, checkpoints, and Trainer."""
+"""Training package organized into optimizers, schedules, checkpointing, and engine."""
 
-from helion.training.adam_w_builder import AdamWBuilder
-from helion.training.checkpoint_manager import CheckpointManager
-from helion.training.rng_state import RngState
-from helion.training.step_runner import StepRunner
-from helion.training.train_config import TrainConfig
-from helion.training.trainer import Trainer
-from helion.training.warmup_cosine import WarmupCosine
+from helion.training.checkpointing import CheckpointManager, RngState
+from helion.training.engine import StepRunner, TrainConfig, Trainer
+from helion.training.optimizers import AdamWBuilder, Muon, MuonBuilder
+from helion.training.schedules import WarmupCosine
 
 __all__ = [
     "AdamWBuilder",
     "CheckpointManager",
+    "Muon",
+    "MuonBuilder",
     "RngState",
     "StepRunner",
     "TrainConfig",

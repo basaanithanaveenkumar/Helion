@@ -3,12 +3,16 @@
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LOSSES
 
 
 @LOSSES.register("weighted_sum")
 class WeightedSum(nn.Module):
     """Computes ``sum(weights[name] * losses[name])`` over named scalar loss tensors."""
+
+    input_ports = (PortSpec("losses", (), "floating", variadic=True),)
+    output_ports = (PortSpec("loss", (), "floating"),)
 
     weights: dict[str, float]
 

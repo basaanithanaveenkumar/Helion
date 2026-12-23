@@ -1,9 +1,0 @@
-name: fineweb_finemath
-seed: 42
-anneal_start_fraction: 1.0
-stages:
-  stable:
-    - dataset: fineweb_edu
-      weight: 0.85
-    - dataset: finemath_3plus
-      weight: 0.15

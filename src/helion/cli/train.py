@@ -10,12 +10,15 @@ from loguru import logger
 import helion.nn.models.llm  # noqa: F401
 from helion.core.builder import _StrictSafeLoader, build_from_config
 from helion.core.errors.config_schema_error import ConfigSchemaError
+from helion.core.nodes.graph_module import GraphModule
+from helion.core.nodes.recipe_runner import RecipeRunner
 from helion.core.registry import MODELS
 from helion.data.datasets.packed_token_dataset import PackedTokenDataset
 from helion.data.loaders.pretrain_loader import PretrainLoader
+from helion.logging_utils.exception_handler import ExceptionHandler
 from helion.logging_utils.metric_suite import MetricSuite
-from helion.training.train_config import TrainConfig
-from helion.training.trainer import Trainer
+from helion.training.engine.train_config import TrainConfig
+from helion.training.engine.trainer import Trainer
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -33,10 +36,13 @@ def _load_model_from_yaml(path: str | Path) -> object:
     data = yaml.load(yaml_path.read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
     if not isinstance(data, dict):
         raise ConfigSchemaError(f"Model config {yaml_path} must be a YAML mapping.")
+    if "nodes" in data:
+        block_defs = RecipeRunner().load_block_defs()
+        return GraphModule(data, level="model", node_path=yaml_path.stem, block_defs=block_defs)
     return build_from_config(data, registry=MODELS)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     """Parse ``--config``, ``--resume``, ``--max-steps`` and execute ``Trainer.train()``."""
     args = _build_parser().parse_args(argv)
     cfg = TrainConfig.from_yaml(args.config)
@@ -73,6 +79,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     summary = trainer.train()
     logger.info(f"Training completed at step {summary['final_step']} -> {summary['ckpt_dir']}.")
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point wrapping ``helion-train`` with single-site loguru error handling."""
+    return ExceptionHandler.run(lambda: _run_train_cli(argv), context="helion-train")
 
 
 if __name__ == "__main__":

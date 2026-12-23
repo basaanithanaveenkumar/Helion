@@ -2,8 +2,10 @@
 
 from typing import Any
 
+import torch
 import torch.nn as nn
 from torch import Tensor
+from torch.utils.checkpoint import checkpoint
 
 from helion.core.registry import MODELS
 from helion.nn.blocks.decoder.decoder_block import DecoderBlock
@@ -28,12 +30,19 @@ class HelionLM(nn.Module):
         use_qk_norm: bool = True, use_mtp_head: bool = False, mtp_num_offsets: int = 4,
         logit_softcap: float | None = None, dropout: float = 0.0,
         tie_embeddings: bool = False, use_bias: bool = False,
+        use_gradient_checkpointing: bool = False, checkpoint_every_n_layers: int = 1,
     ) -> None:
         """Build token embedding, optional sinusoidal PE, decoder stack, and LM/MTP heads."""
         super().__init__()
         self._validate_args(num_layers, positional_encoding)
+        if checkpoint_every_n_layers < 1:
+            raise ValueError(
+                f"checkpoint_every_n_layers must be >= 1, got {checkpoint_every_n_layers}."
+            )
         self.vocab_size, self.model_dim = vocab_size, model_dim
         self.positional_encoding, self.use_mtp_head = positional_encoding, use_mtp_head
+        self.use_gradient_checkpointing = use_gradient_checkpointing
+        self.checkpoint_every_n_layers = checkpoint_every_n_layers
         self.embedding = TokenEmbedding(vocab_size, model_dim)
         self.sinusoidal_pe = self._build_pe(positional_encoding, model_dim, max_seq_len, rope_base)
         self.layers = self._build_layers(
@@ -85,20 +94,30 @@ class HelionLM(nn.Module):
         for moe_ffn, load in zip(moe_layers, expert_loads, strict=True):
             moe_ffn.update_router_bias(load, rate)
 
+    def _call_block(
+        self, idx: int, block: nn.Module, hidden: Tensor, mask: Tensor | None
+    ) -> dict[str, Any]:
+        """Run one decoder block, optionally under non-reentrant activation checkpointing."""
+        use_ckpt = (
+            self.use_gradient_checkpointing and self.training
+            and torch.is_grad_enabled() and idx % self.checkpoint_every_n_layers == 0
+        )
+        if use_ckpt:
+            res: dict[str, Any] = checkpoint(
+                lambda h, m, b=block: b(h, attention_mask=m), hidden, mask, use_reentrant=False
+            )
+            return res
+        out: dict[str, Any] = block(hidden, attention_mask=mask)
+        return out
+
     def _run_blocks(
-        self,
-        hidden: Tensor,
-        attention_mask: Tensor | None,
+        self, hidden: Tensor, attention_mask: Tensor | None
     ) -> tuple[Tensor, Tensor, dict[str, Any]]:
         """Run all decoder blocks and collect per-layer diagnostic tensors."""
-        attn_maxes: list[Tensor] = []
-        act_rms: list[Tensor] = []
-        act_ratio: list[Tensor] = []
-        expert_loads: list[Tensor] = []
-        moe_aux = hidden.new_zeros(())  # ()
-        last_weights = hidden.new_zeros(())  # ()
-        for block in self.layers:
-            blk = block(hidden, attention_mask=attention_mask)
+        attn_maxes, act_rms, act_ratio, expert_loads = [], [], [], []
+        moe_aux, last_weights = hidden.new_zeros(()), hidden.new_zeros(())
+        for idx, block in enumerate(self.layers):
+            blk = self._call_block(idx, block, hidden, attention_mask)
             hidden = blk["output"]  # (B, T, D)
             attn_maxes.append(blk["attention_logit_max"])
             act_rms.append(blk["act_rms"])
@@ -107,12 +126,11 @@ class HelionLM(nn.Module):
             if blk["expert_load"] is not None:
                 expert_loads.append(blk["expert_load"])
                 moe_aux = moe_aux + blk["seq_aux_loss"]  # ()
-        diagnostics: dict[str, Any] = {
+        return hidden, moe_aux, {
             "attention_logit_max": attn_maxes, "act_rms": act_rms,
             "act_max_over_rms": act_ratio, "expert_load": expert_loads,
             "last_attention_weights": last_weights,
         }
-        return hidden, moe_aux, diagnostics
 
     def forward(
         self,

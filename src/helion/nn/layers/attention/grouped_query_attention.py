@@ -5,10 +5,11 @@ import math
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 from helion.nn.layers.attention.attention_base import AttentionBase
-from helion.nn.layers.attention.rotary_embedding import RotaryEmbedding
 from helion.nn.layers.normalization.rms_norm import RMSNorm
+from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
 
 @LAYERS.register("grouped_query_attention")
@@ -18,6 +19,19 @@ class GroupedQueryAttention(AttentionBase):
     Matches multi-head attention (MHA) when ``num_kv_heads == num_heads`` and
     multi-query attention (MQA) when ``num_kv_heads == 1``.
     """
+
+    input_ports = (
+        PortSpec("tokens", ("B", "T", "D"), "floating"),
+        PortSpec("attention_mask", ("...", "T"), "bool", optional=True),
+    )
+    output_ports = (
+        PortSpec("output", ("B", "T", "D"), "floating"),
+        PortSpec("weights", ("B", "H", "T", "T"), "floating"),
+        PortSpec("query", ("B", "H", "T", "d"), "floating"),
+        PortSpec("key", ("B", "H", "T", "d"), "floating"),
+        PortSpec("value", ("B", "H", "T", "d"), "floating"),
+        PortSpec("attention_logit_max", (), "floating"),
+    )
 
     num_kv_heads: int
     head_dim: int

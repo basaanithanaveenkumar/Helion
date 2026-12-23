@@ -3,20 +3,18 @@
 import importlib
 import inspect
 import pkgutil
-from pathlib import Path
 from typing import Any
 
 import pytest
 import torch
 import torch.nn as nn
-import yaml
 
 import helion.losses
 import helion.nn
 from helion.core.errors.gradient_flow_error import GradientFlowError
 from helion.core.registry import LAYERS, LOSSES, MODELS
 from helion.evaluation.gradient_flow_probe import GradientFlowProbe
-from helion.training.train_config import TrainConfig
+from helion.training.engine.train_config import TrainConfig
 
 
 def _ensure_nn_and_losses_registered() -> None:
@@ -27,32 +25,30 @@ def _ensure_nn_and_losses_registered() -> None:
 
 
 def _build_tiny_helion_lm(**overrides: Any) -> nn.Module:
-    """Construct a tiny deterministic HelionLM from configs/models/helion_smoke.yaml."""
+    """Construct a tiny deterministic HelionLM from an inline tiny config dict."""
     _ensure_nn_and_losses_registered()
-    raw = yaml.safe_load(Path("configs/models/helion_smoke.yaml").read_text(encoding="utf-8"))
-    cfg = dict(raw["model"] if isinstance(raw.get("model"), dict) else raw)
-    shrink = {
+    cfg: dict[str, Any] = {
+        "type": "helion_lm",
         "vocab_size": 128,
         "model_dim": 32,
-        "hidden_dim": 32,
-        "ffn_dim": 64,
-        "intermediate_dim": 64,
-        "moe_ffn_dim": 32,
-        "expert_ffn_dim": 32,
-        "shared_ffn_dim": 32,
         "num_layers": 2,
         "num_heads": 4,
         "num_kv_heads": 2,
-        "max_seq_len": 32,
-        "num_experts": 4,
+        "ffn_hidden_dim": 64,
+        "first_k_dense_layers": 2,
         "num_routed_experts": 4,
         "num_shared_experts": 1,
         "top_k": 2,
-        "first_k_dense_layers": 2,
+        "expert_hidden_dim": 32,
+        "max_seq_len": 32,
+        "positional_encoding": "rope",
+        "use_qk_norm": True,
+        "use_mtp_head": False,
+        "mtp_num_offsets": 4,
+        "logit_softcap": None,
+        "dropout": 0.0,
+        "tie_embeddings": False,
     }
-    for key, val in shrink.items():
-        if key in cfg:
-            cfg[key] = val
     cfg.update(overrides)
     cls = MODELS.get("helion_lm")
     accepted = set(inspect.signature(cls.__init__).parameters) - {"self"}

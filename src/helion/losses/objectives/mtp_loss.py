@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LOSSES
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
 
@@ -13,6 +14,13 @@ from helion.losses.objectives.cross_entropy import CrossEntropyLoss
 @LOSSES.register("mtp_loss")
 class MtpLoss(nn.Module):
     """Computes masked cross-entropy at each MTP offset and their mean."""
+
+    input_ports = (
+        PortSpec("mtp_logits", ("B", "T", "V"), "floating"),
+        PortSpec("labels", ("B", "T"), "int64"),
+        PortSpec("loss_mask", ("B", "T"), "floating", optional=True),
+    )
+    output_ports = (PortSpec("loss", (), "floating"),)
 
     def __init__(self, ignore_index: int = -100) -> None:
         """Configure ignored label index."""

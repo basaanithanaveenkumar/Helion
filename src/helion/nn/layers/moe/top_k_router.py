@@ -4,12 +4,21 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 
 
 @LAYERS.register("top_k_router")
 class TopKRouter(nn.Module):
     """Routes each token to ``top_k`` experts using sigmoid affinities + non-grad bias."""
+
+    input_ports = (PortSpec("tokens", ("B", "T", "D"), "floating"),)
+    output_ports = (
+        PortSpec("router_logits", ("B", "T", "E"), "floating"),
+        PortSpec("gates", ("B", "T", "K"), "floating"),
+        PortSpec("indices", ("B", "T", "K"), "int64"),
+        PortSpec("expert_load", ("E",), "floating"),
+    )
 
     model_dim: int
     num_experts: int

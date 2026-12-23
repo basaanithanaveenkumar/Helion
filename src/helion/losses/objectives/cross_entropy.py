@@ -4,12 +4,23 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LOSSES
 
 
 @LOSSES.register("cross_entropy")
 class CrossEntropyLoss(nn.Module):
     """Causal language modeling cross-entropy with ``ignore_index`` and optional ``loss_mask``."""
+
+    input_ports = (
+        PortSpec("logits", ("B", "T", "V"), "floating"),
+        PortSpec("labels", ("B", "T"), "int64"),
+        PortSpec("loss_mask", ("B", "T"), "floating", optional=True),
+    )
+    output_ports = (
+        PortSpec("loss", (), "floating"),
+        PortSpec("per_token_loss", ("B", "T"), "floating"),
+    )
 
     def __init__(self, ignore_index: int = -100) -> None:
         """Configure ignored label index."""

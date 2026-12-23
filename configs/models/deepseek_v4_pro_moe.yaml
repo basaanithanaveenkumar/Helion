@@ -1,21 +1,43 @@
-# Named reference architecture config matching DeepSeek-V4-Pro MoE layout (384 routed, 6 active, 1 shared).
-type: helion_lm
-vocab_size: 65536
-model_dim: 4096
-num_layers: 32
-num_heads: 32
-num_kv_heads: 8
-ffn_hidden_dim: 10944
-first_k_dense_layers: 3
-num_routed_experts: 384
-num_shared_experts: 1
-top_k: 6
-expert_hidden_dim: 1024
-max_seq_len: 4096
-positional_encoding: rope
-use_qk_norm: true
-use_mtp_head: true
-mtp_num_offsets: 4
-logit_softcap: null
-dropout: 0.0
-tie_embeddings: false
+# Section 9.3 model graph: DeepSeek-V4-Pro MoE (384 routed, 6 active, 1 shared).
+# Follows Section 9.2 hierarchy: embedding is explicitly listed under direct_layers.
+inputs:
+  input_ids: {shape: [B, T], dtype: int64}
+direct_layers:
+  - embedding
+nodes:
+  embedding:
+    type: token_embedding
+    vocab_size: 65536
+    model_dim: 4096
+    inputs:
+      input_ids: input_ids
+  dense_layers:
+    type: dense_decoder_block
+    repeat: 3
+    share_weights: false
+    use_gradient_checkpointing: true
+    inputs:
+      tokens: embedding.output
+  moe_layers:
+    type: moe_decoder_block
+    repeat: 29
+    share_weights: false
+    use_gradient_checkpointing: true
+    inputs:
+      tokens: dense_layers.tokens
+  lm_head:
+    type: causal_lm_head
+    model_dim: 4096
+    vocab_size: 65536
+    inputs:
+      hidden_states: moe_layers.tokens
+  mtp_head:
+    type: mtp_head
+    model_dim: 4096
+    vocab_size: 65536
+    num_offsets: 4
+    inputs:
+      hidden_states: moe_layers.tokens
+outputs:
+  logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
+  mtp_logits: {from: mtp_head.mtp_logits, shape: [B, T, V], dtype: floating}

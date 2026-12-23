@@ -4,12 +4,16 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LOSSES
 
 
 @LOSSES.register("z_loss")
 class ZLoss(nn.Module):
     """Penalizes squared log-partition function ``coeff * mean(logsumexp(logits, -1)^2)``."""
+
+    input_ports = (PortSpec("logits", ("...", "V"), "floating"),)
+    output_ports = (PortSpec("loss", (), "floating"),)
 
     coeff: float
 
