@@ -1,0 +1,3 @@
+type: loop_step_embedding
+max_loops: 8
+model_dim: 4096

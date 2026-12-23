@@ -5,6 +5,11 @@ All notable changes to **Helion** are documented here, including brief justifica
 ## [0.2.0] — 2026-12-23
 
 ### Added
+- **Looped Transformer Variant (`feat/looped-helion-lm`)**
+  - Leaf layers: `L2Norm` (`l2_norm`), `InputInjection` (`add` default, `linear`, `gated`), `LoopStepEmbedding` (zero-init), and opt-in `HaltingGate` (`halting_gate`).
+  - `LoopedCore` (`@BLOCKS.register("looped_core")`) with pre/post recurrent `L2Norm` enabled by default (`use_loop_l2_norm: true`), truncated BPTT over the last 4 loops (`truncated_bptt_steps: 4`), and opt-in adaptive halting (`use_adaptive_halting: false`).
+  - `LoopedHelionLM` (`@MODELS.register("looped_helion_lm")`): configurable `Prelude (2) -> Core (4x8) -> Coda (2)` = 36 effective / 8 unique layers, RoPE/Sinusoidal PE, DeepSeekMoE, `CausalLmHead` + optional `MtpHead`, and gradient checkpointing.
+  - Opt-in `PonderLoss` (`ponder_loss`), `ExpectedLoopDepth` (`expected_loop_depth`), `TrainConfig.{ponder_loss_coeff, ponder_prior_p}` (disabled by default at `0.0`), Section 9 YAML configs (`looped_helion_lm.yaml`, `looped_helion_lm_adaptive.yaml`, `pretrain_looped.yaml`), and blog post `docs/blog/looped_helion_lm.md`.
 - **M1 — Tokenization, Special Tokens, Licensing & Data Registry (`8b75f4f`)**
   - Contiguous 256-slot special/reserved block at `[vocab_size - 256, vocab_size - 1]` (enables fast `id >= V - 256` checks and reserves future VLM/omni slots without resizing).
   - Byte-level BPE default (`bpe`) with byte fallback (no `<|unk|>`, no `BOS`, separate `pad` and `eos`, `lstrip=rstrip=normalized=False`), plus optional `SuperBPE` (`super_bpe`).

@@ -3,6 +3,7 @@
 from helion.metrics.diagnostics.activation_stats import ActivationStats
 from helion.metrics.diagnostics.attention_logit_max import AttentionLogitMax
 from helion.metrics.diagnostics.domain_mix import DomainMix
+from helion.metrics.diagnostics.expected_loop_depth import ExpectedLoopDepth
 from helion.metrics.diagnostics.expert_load import ExpertLoad
 from helion.metrics.diagnostics.gradient_norm import GradientNorm
 from helion.metrics.diagnostics.learning_rate import LearningRate
@@ -14,6 +15,7 @@ __all__ = [
     "ActivationStats",
     "AttentionLogitMax",
     "DomainMix",
+    "ExpectedLoopDepth",
     "ExpertLoad",
     "GradientNorm",
     "LearningRate",

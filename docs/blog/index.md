@@ -16,3 +16,5 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
    Presents RTX 3060 `bf16` smoke/resume measurements, the 20-metric config-driven suite, NVML polling, gradient-flow probes, checkpointing, and sync-before-stop GCP launches.
 6. **[Section 9 Config-Driven Nodes, Muon Optimizer, Gradient Checkpointing, and Colab CLI](section9_muon_and_colab.md)**
    Covers `PortSpec` forward-hook contracts, all 11 `NodeError` checks, `Muon` + `AdamW`, activation checkpointing, and `helion-colab` with Drive mount & download.
+7. **[Looped Transformers in Helion: Prelude, Recurrent Core, L2 Norms, and Opt-In Adaptive Halting](looped_helion_lm.md)**
+   Introduces `LoopedHelionLM` (`2 + 4x8 + 2`, parameter-free `add` injection, pre/post `L2Norm`, truncated BPTT=4, opt-in adaptive halting) with measured RTX 3060 `bf16` comparison numbers.

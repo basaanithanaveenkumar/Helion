@@ -85,3 +85,7 @@ metrics:
     every_n_steps: 10
     params:
       gpu_poll_seconds: 2.0
+  - type: expected_loop_depth
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10

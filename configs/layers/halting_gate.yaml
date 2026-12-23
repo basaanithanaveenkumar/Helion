@@ -1,0 +1,4 @@
+# Opt-in halting gate (unused by default when use_adaptive_halting: false).
+type: halting_gate
+model_dim: 4096
+bias_init: -2.0

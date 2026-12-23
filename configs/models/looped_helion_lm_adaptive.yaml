@@ -1,0 +1,35 @@
+# Opt-in Adaptive / Dynamic Halting Looped Transformer variant (NOT used by default).
+# Pair with ponder_loss_coeff > 0.0 in TrainConfig when enabling dynamic halting.
+type: looped_helion_lm
+vocab_size: 65536
+model_dim: 4096
+num_heads: 32
+num_kv_heads: 8
+ffn_hidden_dim: 11008
+num_prelude_layers: 2
+num_core_layers: 4
+num_loops: 8
+num_coda_layers: 2
+injection_mode: add
+use_loop_l2_norm: true
+use_loop_step_embedding: true
+truncated_bptt_steps: 4
+use_adaptive_halting: true
+halting_bias_init: -2.0
+prelude_use_moe: false
+core_use_moe: true
+coda_use_moe: true
+num_routed_experts: 64
+num_shared_experts: 1
+top_k: 6
+max_seq_len: 4096
+positional_encoding: rope
+rope_base: 10000.0
+use_qk_norm: true
+use_mtp_head: true
+mtp_num_offsets: 4
+dropout: 0.0
+tie_embeddings: false
+use_bias: false
+use_gradient_checkpointing: true
+checkpoint_every_n_layers: 1

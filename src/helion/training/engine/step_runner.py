@@ -15,6 +15,7 @@ from helion.evaluation.gradient_flow_probe import GradientFlowProbe
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
 from helion.losses.objectives.mtp_loss import MtpLoss
 from helion.losses.regularizers.moe_balance_loss import MoeBalanceLoss
+from helion.losses.regularizers.ponder_loss import PonderLoss
 from helion.losses.regularizers.z_loss import ZLoss
 from helion.training.engine.train_config import TrainConfig
 from helion.training.schedules.warmup_cosine import WarmupCosine
@@ -24,25 +25,20 @@ class StepRunner:
     """Runs one mixed-precision, gradient-accumulated training step with diagnostics."""
 
     def __init__(
-        self,
-        config: TrainConfig,
-        model: nn.Module,
-        optimizer: Optimizer,
-        scheduler: WarmupCosine,
-        device: torch.device,
-        domain_names: dict[int, str],
+        self, config: TrainConfig, model: nn.Module, optimizer: Optimizer,
+        scheduler: WarmupCosine, device: torch.device, domain_names: dict[int, str],
         num_params: int,
     ) -> None:
         """Bind model, optimizer, schedule, losses, GradScaler, and gradient probe."""
         self.config, self.model, self.optimizer = config, model, optimizer
         self.scheduler, self.device = scheduler, device
         self.domain_names, self.num_params = domain_names, num_params
-        self.scaler = torch.amp.GradScaler(
-            "cuda", enabled=(config.precision == "fp16" and device.type == "cuda")
-        )
+        use_fp16 = config.precision == "fp16" and device.type == "cuda"
+        self.scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
         self.ce_loss, self.mtp_loss = CrossEntropyLoss(), MtpLoss()
         self.moe_loss = MoeBalanceLoss(coeff=config.moe_aux_coeff)
         self.z_loss = ZLoss(coeff=config.z_loss_coeff)
+        self.ponder_loss = PonderLoss(config.ponder_prior_p, config.ponder_loss_coeff)
         self.grad_probe = GradientFlowProbe(strict=config.strict_grad_flow)
 
     def _autocast(self) -> Any:
@@ -58,6 +54,7 @@ class StepRunner:
         labels = batch["labels"].to(self.device)
         raw_mask = batch.get("loss_mask")
         mask = raw_mask.to(self.device) if raw_mask is not None else None
+        valid = (labels != -100).float() if mask is None else (labels != -100).float() * mask
         mtp_offsets: dict[int, Tensor] | None = None
         with self._autocast():
             out = self.model(input_ids)
@@ -73,22 +70,21 @@ class StepRunner:
                 total_loss = total_loss + self.moe_loss(aux_moe)["loss"]
             if self.config.z_loss_coeff > 0.0:
                 total_loss = total_loss + self.z_loss(logits)["loss"]
+            if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
+                total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
             scaled = total_loss / float(self.config.grad_accum_steps)
         self.scaler.scale(scaled).backward()
-        valid = (labels != -100).float() if mask is None else (labels != -100).float() * mask
         preds = logits.detach().argmax(dim=-1)
         n_err = int(((preds != labels) & (valid > 0)).sum().item())
         return {
             "total_loss": float(total_loss.detach().item()),
             "nll": float(ce_out["per_token_loss"].detach().sum().item()),
-            "tokens": float(valid.sum().item()),
-            "errors": n_err,
+            "tokens": float(valid.sum().item()), "errors": n_err,
             "bytes": float(batch["num_bytes"].sum().item()) if "num_bytes" in batch else 0.0,
             "per_token_loss": ce_out["per_token_loss"].detach().cpu(),
-            "loss_mask": valid.detach().cpu(),
-            "domain_id": batch["domain_id"].detach().cpu() if "domain_id" in batch else None,
-            "mtp": mtp_offsets,
+            "loss_mask": valid.detach().cpu(), "mtp": mtp_offsets,
             "diag": out.get("diagnostics", {}),
+            "domain_id": batch["domain_id"].detach().cpu() if "domain_id" in batch else None,
         }
 
     def _merge_micro_records(self, records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -118,7 +114,15 @@ class StepRunner:
             "attention_logit_max": attn_max, "act_rms": act_rms,
             "act_max_over_rms": act_ratio, "expert_load": loads,
             "last_attn": records[-1]["diag"].get("last_attention_weights"),
+            "expected_loop_depth": self._avg_optional_scalar(records, "expected_loop_depth"),
         }
+
+    def _avg_optional_scalar(self, records: list[dict[str, Any]], key: str) -> float | None:
+        vals = [
+            float(v.detach().item()) if isinstance(v, Tensor) else float(v)
+            for r in records if (v := r["diag"].get(key)) is not None
+        ]
+        return (sum(vals) / len(vals)) if vals else None
 
     def _agg_layer_scalars(
         self, records: list[dict[str, Any]], key: str, reducer: Callable[[list[float]], float]
