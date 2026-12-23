@@ -1,0 +1,49 @@
+name: pretrain
+seed: 42
+anneal_start_fraction: 0.875
+stages:
+  stable:
+    - dataset: common_corpus
+      weight: 0.25
+    - dataset: cosmopedia
+      weight: 0.20
+    - dataset: mixturevitae
+      weight: 0.20
+    - dataset: stackv2_edu_python
+      weight: 0.15
+    - dataset: ultradata_code
+      weight: 0.10
+    - dataset: ultradata_math
+      weight: 0.10
+  anneal:
+    - dataset: common_corpus
+      weight: 0.20
+    - dataset: cosmopedia
+      weight: 0.20
+    - dataset: mixturevitae
+      weight: 0.15
+    - dataset: stackv2_edu_python
+      weight: 0.15
+    - dataset: ultradata_code
+      weight: 0.10
+    - dataset: ultradata_math
+      weight: 0.08
+    - dataset: numinamath_cot
+      weight: 0.06
+    - dataset: openthoughts3
+      weight: 0.06
+validation:
+  split: validation
+  held_out_fraction: 0.01
+  cache_dir: data/cache/tokens/pretrain_val
+  domains:
+    - english
+    - code
+    - math
+  sources:
+    - dataset: fineweb_edu
+      domain: english
+    - dataset: stackv2_edu_python
+      domain: code
+    - dataset: finemath_3plus
+      domain: math

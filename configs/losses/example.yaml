@@ -1,0 +1,47 @@
+# ==============================================================================
+# EXAMPLE LOSSES CONFIG — configs/losses/example.yaml
+# ==============================================================================
+# Losses sit outside the layer/block/model hierarchy and read `model.<port>` and
+# `batch.<field>`. When combining via `weighted_sum`, put each weight ONCE in
+# `total.weights` and omit `weight` on the individual losses (Section 9.3).
+#
+# Available registered losses (src/helion/losses/):
+#   - cross_entropy     (objectives/)    — main next-token prediction loss
+#   - mtp_loss          (objectives/)    — Meta-style parallel MTP loss
+#   - moe_balance_loss  (regularizers/)  — optional MoE sequence aux loss
+#   - z_loss            (regularizers/)  — optional router/logit z-loss penalty
+#   - ponder_loss       (regularizers/)  — optional KL loss for adaptive halting
+#   - weighted_sum      (composite/)     — variadic weighted sum of loss terms
+
+losses:
+  next_token:
+    type: cross_entropy
+    inputs:
+      logits: model.logits
+      labels: batch.labels
+      loss_mask: batch.loss_mask
+
+  mtp:
+    type: mtp_loss
+    inputs:
+      mtp_logits: model.mtp_logits
+      labels: batch.labels
+      loss_mask: batch.loss_mask
+
+  moe_balance:
+    type: moe_balance_loss
+    inputs:
+      seq_aux_loss: model.aux_loss
+
+  # Combine all active terms with explicit weights (never double-weight).
+  total:
+    type: weighted_sum
+    inputs:
+      losses:
+        next_token: losses.next_token.loss
+        mtp: losses.mtp.loss
+        moe_balance: losses.moe_balance.loss
+    weights:
+      next_token: 1.0
+      mtp: 0.3
+      moe_balance: 0.001

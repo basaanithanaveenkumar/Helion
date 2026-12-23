@@ -1,0 +1,192 @@
+"""Integration tests for Helion pretraining Trainer (docs/specs/llm_pretrain.md §4 & §5 M4)."""
+
+import importlib
+import inspect
+import math
+import pkgutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+import torch.nn as nn
+
+import helion.data
+import helion.losses
+import helion.metrics.diagnostics  # noqa: F401
+import helion.metrics.performance  # noqa: F401
+import helion.metrics.quality  # noqa: F401
+import helion.nn
+from helion.core.errors.gradient_flow_error import GradientFlowError
+from helion.core.registry import MODELS
+from helion.data.loaders.pretrain_loader import PretrainLoader
+from helion.logging_utils.metric_suite import MetricSuite
+from helion.training.engine.train_config import TrainConfig
+from helion.training.engine.trainer import Trainer
+
+
+def _discover_class(root_pkg: Any, class_name: str) -> type[Any]:
+    """Locate a class by exact name inside root_pkg submodules."""
+    for mod_info in pkgutil.walk_packages(root_pkg.__path__, root_pkg.__name__ + "."):
+        module = importlib.import_module(mod_info.name)
+        if hasattr(module, class_name):
+            candidate = getattr(module, class_name)
+            if isinstance(candidate, type):
+                return candidate
+    raise LookupError(f"Could not find {class_name} in {root_pkg.__name__}")
+
+
+def _build_synthetic_loader(
+    base_dir: Path,
+    name: str,
+    num_records: int = 18,
+    batch_size: int = 2,
+) -> PretrainLoader:
+    """Create a tiny packed token cache on disk and return a PretrainLoader."""
+    bpe_cls = _discover_class(helion.data, "BpeTrainer")
+    packer_cls = _discover_class(helion.data, "TokenPacker")
+    dataset_cls = _discover_class(helion.data, "PackedTokenDataset")
+
+    corpus = [
+        "The quick brown fox jumps over the lazy dog in plain English prose. " * 6,
+        "def compute_sum(alpha, beta): return alpha + beta * 2\n" * 6,
+        "Theorem: for integers m and n, (m + n)^2 = m^2 + 2*m*n + n^2. " * 6,
+    ]
+    if "vocab_size" in inspect.signature(bpe_cls.__init__).parameters:
+        trained = bpe_cls(vocab_size=544).train(corpus)
+    else:
+        trained = bpe_cls().train(corpus, vocab_size=544)
+    tokenizer = trained[0] if isinstance(trained, tuple) else trained
+
+    packer_params = inspect.signature(packer_cls.__init__).parameters
+    packer_kwargs: dict[str, Any] = {"tokenizer": tokenizer}
+    if "seq_len" in packer_params:
+        packer_kwargs["seq_len"] = 16
+    if "seed" in packer_params:
+        packer_kwargs["seed"] = 42
+    records = [
+        {"text": corpus[idx % 3], "domain": ("english", "code", "math")[idx % 3]}
+        for idx in range(num_records)
+    ]
+    packer_cls(**packer_kwargs).pack(records, output_dir=base_dir, cache_key=name)
+    return PretrainLoader(dataset_cls(base_dir / name), batch_size=batch_size, seed=42)
+
+
+def _build_tiny_lm(vocab_size: int = 544, **overrides: Any) -> nn.Module:
+    """Instantiate a tiny HelionLM compatible with synthetic packed tokens."""
+    for pkg in (helion.nn, helion.losses):
+        for mod_info in pkgutil.walk_packages(pkg.__path__, pkg.__name__ + "."):
+            importlib.import_module(mod_info.name)
+    cfg: dict[str, Any] = {
+        "type": "helion_lm",
+        "vocab_size": vocab_size,
+        "model_dim": 32,
+        "num_layers": 2,
+        "num_heads": 4,
+        "num_kv_heads": 2,
+        "ffn_hidden_dim": 64,
+        "first_k_dense_layers": 2,
+        "num_routed_experts": 4,
+        "num_shared_experts": 1,
+        "top_k": 2,
+        "expert_hidden_dim": 32,
+        "max_seq_len": 32,
+        "positional_encoding": "rope",
+        "use_qk_norm": True,
+        "use_mtp_head": False,
+        "mtp_num_offsets": 4,
+        "logit_softcap": None,
+        "dropout": 0.0,
+        "tie_embeddings": False,
+    }
+    cfg.update(overrides)
+    cls = MODELS.get("helion_lm")
+    accepted = set(inspect.signature(cls.__init__).parameters) - {"self"}
+    return cls(**{k: v for k, v in cfg.items() if k in accepted})
+
+
+def test_trainer_repeated_validations_and_exact_resume(tmp_path: Path) -> None:
+    """Requirement: M4 Trainer — runs repeated validations across ticks and resumes step count."""
+    torch.manual_seed(42)
+    train_loader = _build_synthetic_loader(tmp_path / "cache", "train", num_records=18)
+    # Small val_loader (4 records) exhausts completely on every eval tick, testing re-iteration.
+    val_loader = _build_synthetic_loader(tmp_path / "cache", "val", num_records=4)
+    out_dir = tmp_path / "run_out"
+    base_opts: dict[str, Any] = {
+        "precision": "fp32",
+        "batch_size": 2,
+        "eval_every_steps": 2,
+        "output_dir": str(out_dir),
+    }
+
+    suite = MetricSuite([{"type": "perplexity", "log_console": True, "log_tensorboard": True}])
+    cfg_first = TrainConfig(**base_opts, max_steps=4, save_every_steps=4)
+    lm_first = _build_tiny_lm()
+    first_res = Trainer(cfg_first, lm_first, train_loader, val_loader, suite, "cpu").train()
+    assert first_res["final_step"] == 4
+    assert len(first_res["loss_history"]) == 4
+    assert len(first_res["val_history"]) >= 2
+    for val_metrics in first_res["val_history"]:
+        assert "val/loss" in val_metrics and math.isfinite(val_metrics["val/loss"])
+
+    cfg_resume = TrainConfig(
+        **base_opts,
+        max_steps=6,
+        save_every_steps=6,
+        resume_from=str(out_dir / "latest.pt"),
+    )
+    next_loader = _build_synthetic_loader(tmp_path / "cache2", "train", num_records=18)
+    resumed = Trainer(cfg_resume, _build_tiny_lm(), next_loader, val_loader, device="cpu").train()
+    assert resumed["final_step"] == 6
+    assert len(resumed["val_history"]) >= 1 and "val/loss" in resumed["val_history"][0]
+
+
+def test_trainer_moe_active_updates_router_biases_and_logs_expert_load(tmp_path: Path) -> None:
+    """Requirement: §5 M3/M4 — MoE Trainer updates router biases, moe_aux_coeff, expert_load."""
+    torch.manual_seed(42)
+    train_loader = _build_synthetic_loader(tmp_path / "moe_cache", "train", batch_size=4)
+    moe_model = _build_tiny_lm(use_moe=True, num_layers=2, first_k_dense_layers=1)
+    bias_before = {
+        name: buf.detach().clone()
+        for name, buf in moe_model.named_buffers()
+        if "expert_bias" in name
+    }
+    assert len(bias_before) == 1
+
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=3,
+        batch_size=4,
+        moe_aux_coeff=0.02,
+        router_bias_rate=0.05,
+        save_every_steps=3,
+        output_dir=str(tmp_path / "moe_out"),
+        strict_grad_flow=False,
+    )
+    suite = MetricSuite(
+        [{"type": "expert_load", "log_console": True, "log_tensorboard": True, "every_n_steps": 1}]
+    )
+    res = Trainer(cfg, moe_model, train_loader, metric_suite=suite, device="cpu").train()
+    assert res["final_step"] == 3 and all(math.isfinite(val) for val in res["loss_history"])
+    for name, before_buf in bias_before.items():
+        after_buf = dict(moe_model.named_buffers())[name]
+        assert not torch.allclose(before_buf, after_buf)
+    log_text = (tmp_path / "moe_out" / "train.log").read_text(encoding="utf-8")
+    assert "expert_load/imbalance" in log_text
+
+
+def test_trainer_strict_grad_flow_catches_orphan_parameter(tmp_path: Path) -> None:
+    """Requirement: M4 Trainer — strict_grad_flow=True raises GradientFlowError on orphan param."""
+    torch.manual_seed(42)
+    train_loader = _build_synthetic_loader(tmp_path / "cache_bad", "train")
+    model = _build_tiny_lm()
+    model.orphan_weight = nn.Parameter(torch.ones(4))
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=1,
+        batch_size=2,
+        output_dir=str(tmp_path / "bad_out"),
+        strict_grad_flow=True,
+    )
+    with pytest.raises(GradientFlowError):
+        Trainer(config=cfg, model=model, train_loader=train_loader, device="cpu").train()

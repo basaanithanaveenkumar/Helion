@@ -1,0 +1,6 @@
+# Default Helion experiment logging configuration (Section 9.1 / 9.7).
+level: INFO
+log_every_n_steps: 10
+rotation: 50 MB
+retention: 10
+filename: train.log

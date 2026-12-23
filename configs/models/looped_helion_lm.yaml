@@ -1,0 +1,65 @@
+# Section 9.3 sequential model definition: LoopedHelionLM (default fixed depth, adaptive halting off).
+# Prelude (2) -> Looped Core (4 shared layers x 8 loops) -> Coda (2) = 36 effective / 8 unique.
+defaults:
+  model_dim: 4096
+  vocab_size: 65536
+  num_heads: 32
+  num_kv_heads: 8
+  ffn_hidden_dim: 11008
+  num_routed_experts: 64
+  num_shared_experts: 1
+  top_k: 6
+  max_seq_len: 4096
+
+blocks:
+  prelude_layer:
+    type: transformer_layer
+    norm_position: pre          # explicit, never guessed from operation_order
+    operation_order: [norm, self_attn, norm, ffn]
+    ops:
+      norm: {type: rms_norm, eps: 1.0e-6}
+      self_attn:
+        type: grouped_query_attention
+        use_qk_norm: true
+        dropout: 0.0
+        positional_encoding: {type: rope, max_seq_len: 4096, theta: 10000.0}
+      ffn: {type: swiglu, hidden_dim: 11008}
+
+  coda_layer:
+    base: prelude_layer
+    overrides:
+      ops.ffn:
+        type: deepseek_moe
+        expert_hidden_dim: 11008
+
+models:
+  looped_helion_lm:
+    inputs:
+      token_ids: {shape: [B, T], dtype: int64}
+    sequence:
+      - {name: embed, type: token_embedding_block}
+      - {name: prelude, type: prelude_layer, repeat: 2, use_gradient_checkpointing: true}
+      - name: core
+        type: looped_core
+        num_core_layers: 4
+        num_loops: 8
+        injection_mode: add
+        use_loop_l2_norm: true
+        use_loop_step_embedding: true
+        truncated_bptt_steps: 4
+        use_adaptive_halting: false
+        halting_bias_init: -2.0
+        use_moe: true
+        use_qk_norm: true
+        use_rope: true
+        rope_base: 10000.0
+        use_gradient_checkpointing: true
+      - {name: coda, type: coda_layer, repeat: 2, collect: [aux_loss], use_gradient_checkpointing: true}
+      - {name: norm, type: output_norm, eps: 1.0e-6}
+      - {name: lm_head, type: causal_lm_head, use_norm: false}
+      - {name: mtp_head, type: mtp_head, num_offsets: 4, use_norm: false, inputs: {tokens: norm.tokens}}
+    outputs:
+      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
+      mtp_logits: {from: mtp_head.mtp_logits, shape: [B, T, V], dtype: floating}
+      aux_loss: {from: coda.aux_loss, shape: [L], dtype: floating}
+      core_aux_loss: {from: core.moe_aux_loss, shape: [], dtype: floating}

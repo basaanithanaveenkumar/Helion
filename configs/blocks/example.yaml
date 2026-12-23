@@ -1,0 +1,47 @@
+# ==============================================================================
+# EXAMPLE BLOCK CONFIG — configs/blocks/example.yaml
+# ==============================================================================
+# A block composes layers (and other blocks), NEVER models (Section 9.2).
+# Every file under configs/blocks/ is loaded by RecipeRunner.load_block_defs()
+# and validated statically by GraphValidator.
+#
+# Rules:
+#   - Do NOT name this file after a registered Python block class
+#     (e.g., use looped_core_block.yaml, NOT looped_core.yaml).
+#   - Declare `inputs`, `nodes` (with explicit port wiring), and `outputs`.
+#   - Every declared parent input must be used; every output must reference a
+#     sibling node's output port (`<node>.<port>`) or parent input.
+
+inputs:
+  tokens: {shape: [B, T, D], dtype: floating}
+
+nodes:
+  # Step 1: pre-normalize hidden states before attention.
+  attn_norm:
+    type: rms_norm
+    dim: 64
+    eps: 1.0e-6
+    inputs:
+      tokens: tokens
+
+  # Step 2: apply grouped-query self-attention with RoPE and QK-Norm.
+  self_attn:
+    type: grouped_query_attention
+    model_dim: 64
+    num_heads: 4
+    num_kv_heads: 2
+    use_qk_norm: true
+    use_rope: true
+    max_seq_len: 128
+    inputs:
+      tokens: attn_norm.output
+
+  # Step 3: residual addition (explicit `add` layer, no implicit wiring).
+  residual:
+    type: add
+    inputs:
+      left: tokens
+      right: self_attn.output
+
+outputs:
+  tokens: {from: residual.output, shape: [B, T, D], dtype: floating}

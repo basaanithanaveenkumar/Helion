@@ -1,0 +1,11 @@
+# Note: verify exact HF subset/score field names when streaming online.
+type: hf_text
+name: finemath_4plus
+hf_repo: HuggingFaceTB/finemath
+subset: finemath-4plus
+split: train
+text_field: text
+domain: math
+license: odc-by
+requires_attribution: true
+filters: {}

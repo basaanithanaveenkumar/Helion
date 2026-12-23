@@ -1,0 +1,35 @@
+name: pretrain_benchmark
+seed: 42
+anneal_start_fraction: 0.875
+stages:
+  stable:
+    - dataset: fineweb_edu
+      weight: 0.70
+    - dataset: stackv2_edu_python
+      weight: 0.20
+    - dataset: finemath_3plus
+      weight: 0.10
+  anneal:
+    - dataset: fineweb_edu_4plus
+      weight: 0.525
+    - dataset: stackv2_edu_python
+      weight: 0.25
+      extra_filters:
+        min_chars: 500
+    - dataset: finemath_4plus
+      weight: 0.225
+validation:
+  split: validation
+  held_out_fraction: 0.01
+  cache_dir: data/cache/tokens/pretrain_val
+  domains:
+    - english
+    - code
+    - math
+  sources:
+    - dataset: fineweb_edu
+      domain: english
+    - dataset: stackv2_edu_python
+      domain: code
+    - dataset: finemath_3plus
+      domain: math

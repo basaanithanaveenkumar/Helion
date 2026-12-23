@@ -1,0 +1,11 @@
+# Note: verify exact HF text_field name when streaming online.
+type: hf_text
+name: numinamath_cot
+hf_repo: AI-MO/NuminaMath-CoT
+subset: null
+split: train
+text_field: solution
+domain: math
+license: apache-2.0
+requires_attribution: false
+filters: {}

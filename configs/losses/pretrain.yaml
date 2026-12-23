@@ -1,0 +1,35 @@
+# Section 9.3 loss graph: weights are applied once on `total` (weighted_sum).
+losses:
+  next_token:
+    type: cross_entropy
+    inputs:
+      logits: model.logits
+      labels: batch.labels
+      loss_mask: batch.loss_mask
+  mtp:
+    type: mtp_loss
+    inputs:
+      mtp_logits: model.mtp_logits
+      labels: batch.labels
+      loss_mask: batch.loss_mask
+  moe_balance:
+    type: moe_balance_loss
+    inputs:
+      seq_aux_loss: model.aux_losses
+  z_loss:
+    type: z_loss
+    inputs:
+      logits: model.logits
+  total:
+    type: weighted_sum
+    inputs:
+      losses:
+        next_token: losses.next_token.loss
+        mtp: losses.mtp.loss
+        moe_balance: losses.moe_balance.loss
+        z_loss: losses.z_loss.loss
+    weights:
+      next_token: 1.0
+      mtp: 0.0
+      moe_balance: 0.001
+      z_loss: 0.0

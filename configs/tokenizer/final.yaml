@@ -1,0 +1,8 @@
+# Stage 3: Final full-scale tokenizer selection rule.
+# Train once with the winner; if two sizes are within seed-to-seed noise, prefer smaller for simplicity
+# unless expect_scale_or_multilingual is true.
+tokenizer_type: bpe
+default_vocab_size: 65536
+seed_noise_bpb_threshold: 0.003
+expect_scale_or_multilingual: false
+output_dir: outputs/tokenizer_final

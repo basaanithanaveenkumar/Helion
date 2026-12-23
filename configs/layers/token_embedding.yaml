@@ -1,0 +1,3 @@
+type: token_embedding
+vocab_size: 65536
+model_dim: 128

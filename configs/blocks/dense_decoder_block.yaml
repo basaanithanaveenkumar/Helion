@@ -1,0 +1,20 @@
+# Section 9.3 dense Pre-RMSNorm decoder block (RoPE + QK-Norm + GQA + SwiGLU).
+inputs:
+  tokens: {shape: [B, T, D], dtype: floating}
+nodes:
+  block:
+    type: decoder_block
+    model_dim: 4096
+    num_heads: 32
+    num_kv_heads: 8
+    ffn_hidden_dim: 10944
+    use_moe: false
+    use_qk_norm: true
+    use_rope: true
+    max_seq_len: 4096
+    rope_base: 10000.0
+    logit_softcap: null
+    inputs:
+      tokens: tokens
+outputs:
+  tokens: {from: block.output, shape: [B, T, D], dtype: floating}

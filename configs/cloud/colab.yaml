@@ -1,0 +1,19 @@
+# Google Colab CLI launcher config (https://github.com/googlecolab/google-colab-cli).
+# Mounts Google Drive by default, saves outputs to Drive, and downloads outputs locally when done.
+type: colab
+session_name: helion-pretrain
+gpu: T4
+tpu: null
+high_mem: true
+auth_mode: oauth2
+mount_drive: true
+drive_mount_path: /content/drive
+save_to_drive: true
+drive_output_dir: /content/drive/MyDrive/helion/outputs
+remote_repo_dir: /content/Helion
+remote_output_dir: /content/Helion/outputs
+local_output_dir: outputs/runs
+recipe_config: configs/recipes/pretrain.yaml
+download_on_complete: true
+stop_on_complete: true
+install_package: true

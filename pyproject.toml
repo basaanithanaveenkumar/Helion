@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "helion"
+version = "0.2.0"
+description = "Modular, registry-driven LLM/VLM pretraining stack for Helion."
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.4",
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+    "loguru>=0.7",
+    "tokenizers>=0.20,<1.0",
+    "datasets>=3.0",
+    "huggingface_hub>=0.25",
+    "tensorboard>=2.17",
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+    "nvidia-ml-py>=12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-pyyaml>=6.0",
+]
+eval = [
+    "lm-eval>=0.4",
+]
+
+[project.scripts]
+helion-train = "helion.cli.train:main"
+helion-tokenizer = "helion.cli.tokenizer:main"
+helion-cloud = "helion.cli.cloud:main"
+helion-colab = "helion.cli.colab:main"
+helion-run = "helion.cli.run:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/helion"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src"
+packages = ["helion"]
+warn_unused_ignores = true
+disallow_untyped_defs = true
+check_untyped_defs = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

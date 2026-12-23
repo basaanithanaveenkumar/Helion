@@ -1,0 +1,6 @@
+# Section 9.5 recipe for default LoopedHelionLM pretraining (fixed depth, adaptive halting off).
+base: pretrain.yaml
+overrides:
+  stages:
+    pretrain:
+      model: looped_helion_lm

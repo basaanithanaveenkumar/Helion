@@ -1,0 +1,20 @@
+# Section 9.1 pretraining data config with explicit train and held-out validation splits.
+mix: configs/data/mixes/pretrain.yaml
+license_policy: configs/data/license_policy.yaml
+train:
+  type: packed_tokens
+  cache_dir: data/cache/tokens/pretrain_train
+  split: train
+  shuffle: true
+  drop_last: true
+validation:
+  type: packed_tokens
+  cache_dir: data/cache/tokens/pretrain_val
+  split: validation
+  held_out_fraction: 0.01
+  shuffle: false
+  drop_last: false
+  domains:
+    - english
+    - code
+    - math

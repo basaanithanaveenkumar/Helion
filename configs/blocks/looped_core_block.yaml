@@ -1,0 +1,32 @@
+# Section 9.3 shared-weight recurrent core block (L2 norm before & after each loop).
+inputs:
+  tokens: {shape: [B, T, D], dtype: floating}
+nodes:
+  block:
+    type: looped_core
+    model_dim: 4096
+    num_heads: 32
+    num_kv_heads: 8
+    ffn_hidden_dim: 11008
+    num_core_layers: 4
+    num_loops: 8
+    injection_mode: add
+    use_loop_l2_norm: true
+    use_loop_step_embedding: true
+    truncated_bptt_steps: 4
+    use_adaptive_halting: false
+    halting_bias_init: -2.0
+    use_moe: true
+    num_routed_experts: 64
+    num_shared_experts: 1
+    top_k: 6
+    use_qk_norm: true
+    use_rope: true
+    max_seq_len: 4096
+    rope_base: 10000.0
+    use_gradient_checkpointing: true
+    checkpoint_every_n_layers: 1
+    inputs:
+      tokens: tokens
+outputs:
+  tokens: {from: block.output, shape: [B, T, D], dtype: floating}

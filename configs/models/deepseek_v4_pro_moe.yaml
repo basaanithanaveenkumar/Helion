@@ -1,0 +1,46 @@
+# Section 9.3 sequential model definition: DeepSeek-V4-Pro MoE (384 routed, 6 active, 1 shared).
+defaults:
+  model_dim: 4096
+  vocab_size: 65536
+
+blocks:
+  dense_layer:
+    type: transformer_layer
+    norm_position: pre          # explicit, never guessed from operation_order
+    operation_order: [norm, self_attn, norm, ffn]
+    ops:
+      norm: {type: rms_norm, eps: 1.0e-6}
+      self_attn:
+        type: grouped_query_attention
+        num_heads: 32
+        num_kv_heads: 8
+        use_qk_norm: true
+        dropout: 0.0
+        positional_encoding: {type: rope, max_seq_len: 4096, theta: 10000.0}
+      ffn: {type: swiglu, hidden_dim: 10944}
+
+  moe_layer:
+    base: dense_layer
+    overrides:
+      ops.ffn:
+        type: deepseek_moe
+        expert_hidden_dim: 1024
+        num_routed_experts: 384
+        num_shared_experts: 1
+        top_k: 6
+
+models:
+  deepseek_v4_pro_moe:
+    inputs:
+      token_ids: {shape: [B, T], dtype: int64}
+    sequence:
+      - {name: embed, type: token_embedding_block}
+      - {name: dense_layers, type: dense_layer, repeat: 3, use_gradient_checkpointing: true}
+      - {name: moe_layers, type: moe_layer, repeat: 29, collect: [aux_loss], use_gradient_checkpointing: true}
+      - {name: norm, type: output_norm, eps: 1.0e-6}
+      - {name: lm_head, type: causal_lm_head, use_norm: false}
+      - {name: mtp_head, type: mtp_head, num_offsets: 4, use_norm: false, inputs: {tokens: norm.tokens}}
+    outputs:
+      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
+      mtp_logits: {from: mtp_head.mtp_logits, shape: [B, T, V], dtype: floating}
+      aux_loss: {from: moe_layers.aux_loss, shape: [L], dtype: floating}

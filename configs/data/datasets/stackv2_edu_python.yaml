@@ -1,0 +1,23 @@
+# Note: verify exact HF language/license_field names when streaming online.
+type: hf_text
+name: stackv2_edu_python
+hf_repo: common-pile/stackv2_edu_filtered
+subset: null
+split: train
+text_field: text
+domain: code
+license: apache-2.0
+license_field: licenses
+requires_attribution: false
+filters:
+  language_field: language
+  language: Python
+  allowed_record_licenses:
+    - cc0
+    - 0bsd
+    - mit
+    - apache-2.0
+    - bsd-2-clause
+    - bsd-3-clause
+    - isc
+    - unlicense

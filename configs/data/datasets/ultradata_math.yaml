@@ -1,0 +1,11 @@
+# Note: verify exact HF text_field name when streaming online.
+type: hf_text
+name: ultradata_math
+hf_repo: openbmb/UltraData-Math
+subset: null
+split: train
+text_field: text
+domain: math
+license: apache-2.0
+requires_attribution: false
+filters: {}

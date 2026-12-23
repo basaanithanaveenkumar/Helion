@@ -1,0 +1,2 @@
+type: l2_norm
+eps: 1.0e-6

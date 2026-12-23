@@ -1,0 +1,91 @@
+# Config-driven metric selection for Helion pretraining.
+# Every metric is registered in METRICS and explicitly declares console vs TensorBoard logging.
+metrics:
+  - type: bits_per_byte
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: perplexity
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: next_token_error_rate
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: domain_loss
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: mtp_offset_loss
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: gradient_norm
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: update_to_weight_ratio
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: learning_rate
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: non_finite_count
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: loss_spike
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+    params:
+      spike_factor: 3.0
+  - type: attention_logit_max
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: activation_stats
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: expert_load
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: domain_mix
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: throughput
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: peak_memory
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: data_loader_wait
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: tokens_seen
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: estimated_flops
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+  - type: gpu_utilization
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10
+    params:
+      gpu_poll_seconds: 2.0
+  - type: expected_loop_depth
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 10

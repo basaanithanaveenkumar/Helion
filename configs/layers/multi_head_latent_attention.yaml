@@ -1,0 +1,13 @@
+type: multi_head_latent_attention
+model_dim: 128
+num_heads: 8
+kv_lora_rank: 32
+qk_nope_head_dim: 12
+qk_rope_head_dim: 4
+v_head_dim: 16
+q_lora_rank: 48
+dropout: 0.0
+is_causal: true
+use_bias: false
+max_seq_len: 2048
+rope_base: 10000.0

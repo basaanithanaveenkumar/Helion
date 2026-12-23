@@ -1,0 +1,20 @@
+# Helion Engineering Blog
+
+Plain-language posts explaining every major Helion subsystem from scratch, with design justifications, Mermaid diagrams, and real measured numbers.
+
+## Posts
+
+1. **[Efficient Attention in Helion: GQA, MLA, and Sliding Window Attention](attention_layers.md)**
+   Compares MHA, GQA, MLA, and SWA with CPU KV-state and latency measurements (`GQA`: 4× smaller KV state; `MLA`: 7.1× smaller KV state).
+2. **[Byte-Level BPE, SuperBPE, and Helion's 256-Slot Special Token Layout](tokenizer_and_special_tokens.md)**
+   Covers byte fallback, the tail special-token block, prompt-injection safety, SFT loss masking, and Stage 1 (`16k–128k`) CPU measurements.
+3. **[Permissive Data Licensing, Offline Packing, and Contamination Checks](permissive_data_licensing.md)**
+   Explains commercial license gating, default vs two-stage benchmark mixes, resumable `uint16` memmap packing, and 13-gram dedup/contamination checks.
+4. **[Helion Architecture: Pre-RMSNorm, QK-Norm, RoPE, DeepSeekMoE, and Heads](helion_architecture_and_moe.md)**
+   Walks through normalization, RoPE vs sinusoidal PE, auxiliary-loss-free DeepSeekMoE (`16/2/1` to `384/6/1`), default LM vs parallel MTP heads, and activation-blowup guards.
+5. **[Lean bf16 Training, Config-Driven Metrics, Gradient Probes, and GCP Launch](training_metrics_and_gcp.md)**
+   Presents RTX 3060 `bf16` smoke/resume measurements, the 20-metric config-driven suite, NVML polling, gradient-flow probes, checkpointing, and sync-before-stop GCP launches.
+6. **[Section 9 Config-Driven Nodes, Muon Optimizer, Gradient Checkpointing, and Colab CLI](section9_muon_and_colab.md)**
+   Covers `PortSpec` forward-hook contracts, all 11 `NodeError` checks, `Muon` + `AdamW`, activation checkpointing, and `helion-colab` with Drive mount & download.
+7. **[Looped Transformers in Helion: Prelude, Recurrent Core, L2 Norms, and Opt-In Adaptive Halting](looped_helion_lm.md)**
+   Introduces `LoopedHelionLM` (`2 + 4x8 + 2`, parameter-free `add` injection, pre/post `L2Norm`, truncated BPTT=4, opt-in adaptive halting) with measured RTX 3060 `bf16` comparison numbers.

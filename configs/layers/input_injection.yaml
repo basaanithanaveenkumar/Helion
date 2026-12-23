@@ -1,0 +1,5 @@
+# Default input injection for LoopedCore: "add" (also supports "linear", "gated").
+type: input_injection
+model_dim: 4096
+mode: add
+use_bias: false

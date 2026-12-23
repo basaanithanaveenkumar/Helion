@@ -1,0 +1,12 @@
+# ==============================================================================
+# EXAMPLE LOGGING CONFIG — configs/logging/example.yaml
+# ==============================================================================
+# Matches strict `LoggingConfig` fields (Section 9.1 / 9.7).
+# Loguru `retention` accepts an integer file count (e.g. 10) or duration string
+# (e.g. "7 days") — NOT "10 files".
+
+level: INFO                        # DEBUG | INFO | WARNING | ERROR
+log_every_n_steps: 10              # Console/train.log scalar interval
+rotation: 50 MB                    # Rotate log file when it reaches this size
+retention: 10                      # Keep last N rotated log files
+filename: train.log                # Log filename inside the run output directory
