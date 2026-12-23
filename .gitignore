@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Helion generated artifacts and caches
+outputs/
+data/cache/

@@ -1,0 +1,31 @@
+# Local RTX 3060 smoke pretraining config (bf16, ~20M params, small save interval for smoke).
+precision: bf16
+max_steps: 300
+batch_size: 4
+grad_accum_steps: 2
+lr: 0.001
+min_lr_ratio: 0.1
+warmup_fraction: 0.1
+weight_decay: 0.1
+grad_clip_norm: 1.0
+router_bias_rate: 0.001
+moe_aux_coeff: 0.001
+z_loss_coeff: 0.0
+eval_every_steps: 100
+save_every_steps: 150
+best_metrics:
+  val/next_token_error_rate: min
+  val/loss: min
+  val/domain_loss/english: min
+  val/domain_loss/code: min
+  val/domain_loss/math: min
+seed: 42
+output_dir: outputs/runs/smoke
+model_config: configs/models/helion_smoke.yaml
+train_cache_dir: data/cache/tokens/smoke_train
+val_cache_dir: data/cache/tokens/smoke_val
+metrics_config: configs/metrics/pretrain.yaml
+use_compile: false
+strict_grad_flow: true
+resume_from: null
+task_evals: []

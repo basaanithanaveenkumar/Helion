@@ -1,0 +1,79 @@
+"""CLI entry point ``helion-train`` for launching and resuming pretraining runs."""
+
+import argparse
+from collections.abc import Sequence
+from pathlib import Path
+
+import yaml
+from loguru import logger
+
+import helion.nn.models.llm  # noqa: F401
+from helion.core.builder import _StrictSafeLoader, build_from_config
+from helion.core.errors.config_schema_error import ConfigSchemaError
+from helion.core.registry import MODELS
+from helion.data.datasets.packed_token_dataset import PackedTokenDataset
+from helion.data.loaders.pretrain_loader import PretrainLoader
+from helion.logging_utils.metric_suite import MetricSuite
+from helion.training.train_config import TrainConfig
+from helion.training.trainer import Trainer
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="helion-train", description="Run Helion LLM pretraining.")
+    parser.add_argument("--config", required=True, help="Path to TrainConfig YAML file.")
+    parser.add_argument("--resume", default=None, help="Optional checkpoint path to resume from.")
+    parser.add_argument("--max-steps", type=int, default=None, help="Optional max_steps override.")
+    return parser
+
+
+def _load_model_from_yaml(path: str | Path) -> object:
+    yaml_path = Path(path)
+    if not yaml_path.is_file():
+        raise FileNotFoundError(f"Model config not found: {yaml_path}")
+    data = yaml.load(yaml_path.read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
+    if not isinstance(data, dict):
+        raise ConfigSchemaError(f"Model config {yaml_path} must be a YAML mapping.")
+    return build_from_config(data, registry=MODELS)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Parse ``--config``, ``--resume``, ``--max-steps`` and execute ``Trainer.train()``."""
+    args = _build_parser().parse_args(argv)
+    cfg = TrainConfig.from_yaml(args.config)
+    overrides: dict[str, object] = {}
+    if args.resume is not None:
+        overrides["resume_from"] = args.resume
+    if args.max_steps is not None:
+        overrides["max_steps"] = args.max_steps
+    if overrides:
+        cfg = cfg.model_copy(update=overrides)
+    if not cfg.model_config_path:
+        raise ConfigSchemaError("TrainConfig must specify 'model_config'.")
+    model = _load_model_from_yaml(cfg.model_config_path)
+    train_ds = PackedTokenDataset(cfg.train_cache_dir)
+    train_loader = PretrainLoader(train_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=True)
+    val_loader = None
+    if cfg.val_cache_dir:
+        val_dir = Path(cfg.val_cache_dir)
+        if not val_dir.is_dir():
+            raise FileNotFoundError(f"Validation cache directory not found: {val_dir}")
+        val_ds = PackedTokenDataset(val_dir)
+        val_loader = PretrainLoader(
+            val_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=False, drop_last=False
+        )
+    metrics_path = Path(cfg.metrics_config)
+    suite = MetricSuite.from_yaml(metrics_path) if metrics_path.is_file() else None
+    trainer = Trainer(
+        config=cfg,
+        model=model,  # type: ignore[arg-type]
+        train_loader=train_loader,
+        val_loader=val_loader,
+        metric_suite=suite,
+    )
+    summary = trainer.train()
+    logger.info(f"Training completed at step {summary['final_step']} -> {summary['ckpt_dir']}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

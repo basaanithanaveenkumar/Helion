@@ -1,0 +1,75 @@
+"""Fraction-based linear warmup + cosine decay learning rate schedule."""
+
+import math
+
+from torch.optim import Optimizer
+
+from helion.core.registry import SCHEDULES
+
+
+@SCHEDULES.register("warmup_cosine")
+class WarmupCosine:
+    """Learning rate schedule parameterized by fraction of training completed."""
+
+    def __init__(
+        self,
+        base_lr: float,
+        total_steps: int,
+        warmup_fraction: float = 0.1,
+        min_lr_ratio: float = 0.1,
+    ) -> None:
+        """Validate schedule parameters."""
+        if base_lr <= 0.0:
+            raise ValueError(f"base_lr must be > 0, got {base_lr}.")
+        if total_steps < 1:
+            raise ValueError(f"total_steps must be >= 1, got {total_steps}.")
+        if not 0.0 <= warmup_fraction < 1.0:
+            raise ValueError(f"warmup_fraction must be in [0, 1), got {warmup_fraction}.")
+        if not 0.0 <= min_lr_ratio <= 1.0:
+            raise ValueError(f"min_lr_ratio must be in [0, 1], got {min_lr_ratio}.")
+        self.base_lr = base_lr
+        self.total_steps = total_steps
+        self.warmup_fraction = warmup_fraction
+        self.min_lr_ratio = min_lr_ratio
+        self.last_step = 0
+
+    def get_lr(self, step: int) -> float:
+        """Return learning rate for 0-based ``step``."""
+        if step < 0:
+            raise ValueError(f"step must be >= 0, got {step}.")
+        min_lr = self.base_lr * self.min_lr_ratio
+        warmup_steps = int(round(self.total_steps * self.warmup_fraction))
+        if warmup_steps > 0 and step < warmup_steps:
+            return self.base_lr * float(step + 1) / float(warmup_steps)
+        if step >= self.total_steps:
+            return min_lr
+        decay_steps = max(1, self.total_steps - warmup_steps)
+        progress = float(step - warmup_steps) / float(decay_steps)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return min_lr + (self.base_lr - min_lr) * cosine
+
+    def step(self, optimizer: Optimizer, step: int) -> float:
+        """Apply ``get_lr(step)`` to all optimizer parameter groups and return the LR."""
+        lr = self.get_lr(step)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
+        self.last_step = step
+        return lr
+
+    def state_dict(self) -> dict[str, float | int]:
+        """Return serializable schedule state."""
+        return {
+            "base_lr": self.base_lr,
+            "total_steps": self.total_steps,
+            "warmup_fraction": self.warmup_fraction,
+            "min_lr_ratio": self.min_lr_ratio,
+            "last_step": self.last_step,
+        }
+
+    def load_state_dict(self, state: dict[str, float | int]) -> None:
+        """Restore schedule state."""
+        self.base_lr = float(state["base_lr"])
+        self.total_steps = int(state["total_steps"])
+        self.warmup_fraction = float(state["warmup_fraction"])
+        self.min_lr_ratio = float(state["min_lr_ratio"])
+        self.last_step = int(state.get("last_step", 0))

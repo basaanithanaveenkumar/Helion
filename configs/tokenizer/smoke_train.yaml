@@ -1,0 +1,6 @@
+# Local smoke BPE tokenizer config matching helion_smoke.yaml vocab_size=16384.
+tokenizer_type: bpe
+vocab_size: 16384
+min_frequency: 2
+input_file: data/cache/smoke_corpus/train.txt
+output_dir: data/cache/smoke_tokenizer

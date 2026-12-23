@@ -1,0 +1,179 @@
+"""Unit tests for StepRunner micro-batched training step execution (§5 M3 & M4)."""
+
+import importlib
+import inspect
+import math
+import pkgutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+import torch.nn as nn
+import yaml
+
+import helion.losses
+import helion.nn
+from helion.core.errors.gradient_flow_error import GradientFlowError
+from helion.core.registry import MODELS
+from helion.training.adam_w_builder import AdamWBuilder
+from helion.training.step_runner import StepRunner
+from helion.training.train_config import TrainConfig
+from helion.training.warmup_cosine import WarmupCosine
+
+
+def _build_tiny_model(**overrides: Any) -> nn.Module:
+    """Build a tiny deterministic 2-layer HelionLM for CPU step tests."""
+    for pkg in (helion.nn, helion.losses):
+        for mod_info in pkgutil.walk_packages(pkg.__path__, pkg.__name__ + "."):
+            importlib.import_module(mod_info.name)
+    raw = yaml.safe_load(Path("configs/models/helion_smoke.yaml").read_text(encoding="utf-8"))
+    cfg = dict(raw["model"] if isinstance(raw.get("model"), dict) else raw)
+    for key, val in {
+        "vocab_size": 128,
+        "model_dim": 32,
+        "hidden_dim": 32,
+        "ffn_dim": 64,
+        "intermediate_dim": 64,
+        "moe_ffn_dim": 32,
+        "expert_ffn_dim": 32,
+        "shared_ffn_dim": 32,
+        "num_layers": 2,
+        "num_heads": 4,
+        "num_kv_heads": 2,
+        "max_seq_len": 32,
+        "num_experts": 4,
+        "num_routed_experts": 4,
+        "num_shared_experts": 1,
+        "top_k": 2,
+        "first_k_dense_layers": 2,
+    }.items():
+        if key in cfg:
+            cfg[key] = val
+    cfg.update(overrides)
+    cls = MODELS.get("helion_lm")
+    accepted = set(inspect.signature(cls.__init__).parameters) - {"self"}
+    return cls(**{k: v for k, v in cfg.items() if k in accepted})
+
+
+def _make_distinct_microbatch(call_idx: int) -> dict[str, torch.Tensor]:
+    """Build distinct microbatches (14 vs 10 valid tokens; domain 0 vs domain 1)."""
+    gen = torch.Generator().manual_seed(200 + call_idx)
+    loss_mask = torch.ones((2, 8), dtype=torch.float32)
+    domain_val = 0 if call_idx == 1 else 1
+    if call_idx == 1:
+        loss_mask[1, -2:] = 0.0  # 14 valid tokens
+    else:
+        loss_mask[0, -3:] = 0.0
+        loss_mask[1, -3:] = 0.0  # 10 valid tokens
+    return {
+        "input_ids": torch.randint(0, 96, (2, 8), generator=gen, dtype=torch.long),
+        "labels": torch.randint(0, 96, (2, 8), generator=gen, dtype=torch.long),
+        "loss_mask": loss_mask,
+        "domain_id": torch.tensor([domain_val, domain_val], dtype=torch.long),
+        "num_bytes": torch.tensor([24, 20], dtype=torch.long),
+    }
+
+
+def _make_runner(model: nn.Module, cfg: TrainConfig) -> StepRunner:
+    """Wire optimizer, schedule, and StepRunner for a tiny model."""
+    optimizer = AdamWBuilder(lr=cfg.lr, weight_decay=cfg.weight_decay).build(model)
+    scheduler = WarmupCosine(base_lr=cfg.lr, total_steps=cfg.max_steps)
+    num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    return StepRunner(
+        config=cfg,
+        model=model,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        device=torch.device("cpu"),
+        domain_names={0: "english", 1: "code"},
+        num_params=num_params,
+    )
+
+
+def test_step_runner_aggregates_all_microbatches_under_grad_accum() -> None:
+    """Requirement: M4 StepRunner — aggregates tokens, loss, domains, wait across microbatches."""
+    torch.manual_seed(42)
+    model = _build_tiny_model()
+    before = {name: p.detach().clone() for name, p in model.named_parameters()}
+    cfg = TrainConfig(precision="fp32", max_steps=10, batch_size=2, grad_accum_steps=2, lr=1e-3)
+    runner = _make_runner(model, cfg)
+
+    calls = 0
+    waits = iter([0.010, 0.025])
+
+    def _next_batch() -> dict[str, torch.Tensor]:
+        nonlocal calls
+        calls += 1
+        return _make_distinct_microbatch(calls)
+
+    loss_val, batch_out, probe, attn = runner.run_step(
+        step=1,
+        next_batch_fn=_next_batch,
+        data_wait_seconds=lambda: next(waits),
+        inspect_grads=True,
+    )
+    assert calls == 2
+    assert isinstance(loss_val, float) and math.isfinite(loss_val) and loss_val > 0.0
+    # Must aggregate BOTH microbatches (14 + 10 = 24 tokens; 2 + 2 = 4 rows; domains {0, 1}).
+    assert int(batch_out["num_tokens"]) == 24
+    assert batch_out["per_token_loss"].shape[0] == 4
+    assert batch_out["domain_id"].shape[0] == 4
+    assert set(batch_out["domain_id"].tolist()) == {0, 1}
+    assert batch_out["data_wait_seconds"] == pytest.approx(0.035, abs=1e-7)
+    assert probe["is_healthy"] is True and isinstance(attn, torch.Tensor)
+    assert any(not torch.allclose(before[n], p) for n, p in model.named_parameters())
+
+
+def test_step_runner_moe_updates_router_bias_and_applies_aux_coeff() -> None:
+    """Requirement: §5 M3/M4 MoE — emits expert_load, updates expert_bias, scales moe_aux_coeff."""
+    torch.manual_seed(42)
+    moe_model = _build_tiny_model(use_moe=True, num_layers=2, first_k_dense_layers=1)
+    init_state = {k: v.detach().clone() for k, v in moe_model.state_dict().items()}
+    bias_keys = [k for k, _ in moe_model.named_buffers() if "expert_bias" in k]
+    assert len(bias_keys) == 1
+
+    cfg_no_aux = TrainConfig(
+        precision="fp32",
+        max_steps=4,
+        grad_accum_steps=1,
+        moe_aux_coeff=0.0,
+        router_bias_rate=0.05,
+        strict_grad_flow=False,
+    )
+    loss_no_aux, batch_out, _, _ = _make_runner(moe_model, cfg_no_aux).run_step(
+        step=1,
+        next_batch_fn=lambda: _make_distinct_microbatch(1),
+        data_wait_seconds=0.0,
+    )
+    assert len(batch_out["expert_load"]) == 1 and batch_out["expert_load"][0].numel() == 4
+    updated_bias = dict(moe_model.named_buffers())[bias_keys[0]]
+    assert not torch.allclose(init_state[bias_keys[0]], updated_bias)
+
+    moe_aux_model = _build_tiny_model(use_moe=True, num_layers=2, first_k_dense_layers=1)
+    moe_aux_model.load_state_dict(init_state)
+    cfg_with_aux = TrainConfig(
+        precision="fp32",
+        max_steps=4,
+        grad_accum_steps=1,
+        moe_aux_coeff=5.0,
+        router_bias_rate=0.05,
+        strict_grad_flow=False,
+    )
+    loss_with_aux, _, _, _ = _make_runner(moe_aux_model, cfg_with_aux).run_step(
+        step=1,
+        next_batch_fn=lambda: _make_distinct_microbatch(1),
+        data_wait_seconds=0.0,
+    )
+    assert loss_with_aux > loss_no_aux
+
+
+def test_step_runner_strict_grad_flow_detects_disconnected_param() -> None:
+    """Requirement: M4 StepRunner — strict_grad_flow=True raises GradientFlowError on orphan."""
+    torch.manual_seed(42)
+    model = _build_tiny_model()
+    model.orphan_weight = nn.Parameter(torch.ones(4))
+    cfg = TrainConfig(precision="fp32", max_steps=4, grad_accum_steps=1, strict_grad_flow=True)
+    runner = _make_runner(model, cfg)
+    with pytest.raises(GradientFlowError):
+        runner.run_step(1, lambda: _make_distinct_microbatch(1), 0.0)
