@@ -263,3 +263,11 @@ Show the command output as proof, and list anything unfinished or untested.
 
 # 9–11. Config-driven nodes, Independent testing & Independent review
 Sections 9, 10, and 11 live in `.agents/rules/config_nodes_and_review.md` (auto-loaded by Antigravity and Claude Code via `.claude/rules/`; all other agents MUST read `.agents/rules/config_nodes_and_review.md` before starting non-trivial changes or Section 9–11 tasks).
+
+# Commercial Permissive Data & Library Licensing Policy (Mandatory for All Agents)
+1. **Training Datasets:** Every dataset and record included in a Helion training mix must permit unrestricted commercial model training and deployment.
+   - **Allowed (zero-restriction):** `cc0` (`CC0-1.0`), `public-domain`, `0bsd`, `mit`, `apache-2.0`, `bsd-2-clause`, `bsd-3-clause`, `isc`, `unlicense`, `zlib`, `pddl`.
+   - **Allowed with attribution tracking:** `odc-by` (`ODC-By-1.0`) and `cc-by-4.0` (`CC-BY-4.0` / `CC-BY-3.0`) only when explicitly recorded in `NOTICE.md`.
+   - **Strictly forbidden in training mixes:** `CC-BY-NC*`, `CC-BY-SA*`, `GPL*`, `AGPL*`, `LGPL*`, empty/unknown licenses, and gated non-commercial terms. Per-file license filtering (`LicensePolicy` + `LicenseFilter`) is mandatory on mixed-license corpora such as `common_corpus`, `mixturevitae`, `stackv2_edu_filtered`, and `the-stack-dedup`.
+   - **Evaluation-only datasets:** Share-alike benchmarks such as `ARC` (`CC-BY-SA`) may be used for evaluation only and must NEVER enter training mixes.
+2. **Third-Party Python Libraries:** Every dependency added to `pyproject.toml` must use a commercial-friendly permissive license (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `PSF-2.0`, or `ISC`). Copyleft dependencies (`GPL*`, `AGPL*`, `SSPL*`) are forbidden.
