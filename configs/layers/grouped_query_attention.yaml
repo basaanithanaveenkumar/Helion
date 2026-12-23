@@ -1,0 +1,7 @@
+type: grouped_query_attention
+model_dim: 128
+num_heads: 8
+num_kv_heads: 2
+dropout: 0.0
+is_causal: true
+use_bias: false

@@ -1,0 +1,4 @@
+type: rotary_embedding
+head_dim: 32
+max_seq_len: 2048
+base: 10000.0
