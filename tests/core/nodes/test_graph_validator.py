@@ -175,4 +175,4 @@ def test_graph_validator_validates_deepseek_v4_pro_moe_with_block_defs() -> None
     v4_raw = runner.load_yaml("configs/models/deepseek_v4_pro_moe.yaml")
     model_name, v4_spec, merged = SequentialModelExpander().expand(v4_raw, block_defs)
     order = GraphValidator(merged).validate(v4_spec, level="model", node_path=model_name)
-    assert order == ["embed", "dense_layers", "moe_layers", "norm", "lm_head", "mtp_head"]
+    assert order == ["embed", "dense_layers", "moe_layers", "final_norm", "lm_head", "mtp_head"]

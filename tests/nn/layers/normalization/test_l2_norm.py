@@ -68,8 +68,33 @@ def test_zero_vector_stays_finite_and_gradients_flow() -> None:
     torch.testing.assert_close(tokens.grad, expected_grad, atol=1e-6, rtol=1e-6)
 
 
+@pytest.mark.parametrize("scale", [0.5, 2.5, 4.0])
+def test_non_unit_scale_sets_output_l2_norm(scale: float) -> None:
+    """Requirement: §9.3 — L2Norm(scale != 1.0) scales each output vector to L2 norm == scale."""
+    layer = LAYERS.build({"type": "l2_norm", "eps": 1e-6, "scale": scale})
+    assert isinstance(layer, L2Norm) and layer.scale == scale
+
+    hand = layer(torch.tensor([[3.0, 4.0]], dtype=torch.float32))
+    torch.testing.assert_close(
+        hand, torch.tensor([[0.6 * scale, 0.8 * scale]], dtype=torch.float32), atol=1e-6, rtol=1e-6
+    )
+
+    torch.manual_seed(702)
+    batch = torch.randn(2, 4, 8, dtype=torch.float32) * 3.0 - 0.5
+    out = layer(batch)
+    norms = out.norm(p=2.0, dim=-1)
+    torch.testing.assert_close(norms, torch.full_like(norms, scale), atol=1e-6, rtol=1e-6)
+
+
 @pytest.mark.parametrize("bad_eps", [0.0, -1e-6, -2.5])
 def test_non_positive_eps_raises_value_error(bad_eps: float) -> None:
     """Non-positive eps raises ValueError at construction."""
     with pytest.raises(ValueError, match="eps"):
         L2Norm(eps=bad_eps)
+
+
+@pytest.mark.parametrize("bad_scale", [0.0, -1e-6, -3.0])
+def test_non_positive_scale_raises_value_error(bad_scale: float) -> None:
+    """Requirement: §9.3 — non-positive scale (<= 0) raises ValueError at construction."""
+    with pytest.raises(ValueError, match="scale"):
+        L2Norm(scale=bad_scale)

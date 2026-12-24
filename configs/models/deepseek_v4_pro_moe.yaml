@@ -1,12 +1,15 @@
 # Section 9.3 sequential model definition: DeepSeek-V4-Pro MoE (384 routed, 6 active, 1 shared).
+# Derived norm_position: pre (from operation_order [norm, self_attn, norm, ffn]).
 defaults:
   model_dim: 4096
   vocab_size: 65536
+  max_seq_len: 4096
+  num_layers: 32
+  positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
   dense_layer:
     type: transformer_layer
-    norm_position: pre          # explicit, never guessed from operation_order
     operation_order: [norm, self_attn, norm, ffn]
     ops:
       norm: {type: rms_norm, eps: 1.0e-6}
@@ -14,10 +17,11 @@ blocks:
         type: grouped_query_attention
         num_heads: 32
         num_kv_heads: 8
-        use_qk_norm: true
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        bias: false
         dropout: 0.0
-        positional_encoding: {type: rope, max_seq_len: 4096, theta: 10000.0}
-      ffn: {type: swiglu, hidden_dim: 10944}
+      ffn: {type: swiglu, hidden_dim: 10944, bias: false}
 
   moe_layer:
     base: dense_layer
@@ -28,6 +32,7 @@ blocks:
         num_routed_experts: 384
         num_shared_experts: 1
         top_k: 6
+        bias: false
 
 models:
   deepseek_v4_pro_moe:
@@ -35,11 +40,11 @@ models:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
       - {name: embed, type: token_embedding_block}
-      - {name: dense_layers, type: dense_layer, repeat: 3, use_gradient_checkpointing: true}
-      - {name: moe_layers, type: moe_layer, repeat: 29, collect: [aux_loss], use_gradient_checkpointing: true}
-      - {name: norm, type: output_norm, eps: 1.0e-6}
+      - {name: dense_layers, type: dense_layer, stack: 3, use_gradient_checkpointing: true}
+      - {name: moe_layers, type: moe_layer, stack: 29, collect: [aux_loss], use_gradient_checkpointing: true}
+      - {name: final_norm, type: output_norm, eps: 1.0e-6}
       - {name: lm_head, type: causal_lm_head, use_norm: false}
-      - {name: mtp_head, type: mtp_head, num_offsets: 4, use_norm: false, inputs: {tokens: norm.tokens}}
+      - {name: mtp_head, type: mtp_head, num_offsets: 4, use_norm: false, inputs: {tokens: final_norm.tokens}}
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
       mtp_logits: {from: mtp_head.mtp_logits, shape: [B, T, V], dtype: floating}

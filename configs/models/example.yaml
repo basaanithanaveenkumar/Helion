@@ -1,23 +1,26 @@
 # ==============================================================================
 # EXAMPLE SEQUENTIAL MODEL CONFIG — configs/models/example.yaml
 # ==============================================================================
-# Required Section 9.3 sequential model format:
-#   1. `defaults:` — auto-filled into every node/op that accepts that parameter.
-#                    Resolved configs saved next to checkpoints show them filled in.
-#   2. `blocks:`   — define each repeated block once with EXPLICIT `norm_position: pre | post`,
-#                    `operation_order:`, and `ops:` (explicit `eps` and `theta` from code).
-#                    Variant blocks use `base:` + dotted `overrides:`.
-#   3. `models:`   — declare `inputs:`, ordered `sequence:` (with `repeat: N` and optional
-#                    `collect: [aux_loss]` to stack per-layer outputs into [L]), and `outputs:`.
+# Follows the required Section 9.3 structure:
+#   - `defaults:` shared values (model_dim, vocab_size, max_seq_len, num_layers,
+#     positional_encoding). NEVER put dropout, bias, or eps in defaults.
+#   - `blocks:` define each repeated block once (`operation_order` derives pre/post
+#     norm_position automatically). Variants use `base:` + dotted `overrides:`.
+#   - `models.<name>.sequence:` use `stack: N` (separate weights) or `loop: N`
+#     (shared weights, no index in checkpoint keys). Never use bare `repeat`.
+#   - Use `collect: [aux_loss]` to stack per-layer outputs into shape [L].
+#   - Name the final norm entry `final_norm`.
 
 defaults:
-  model_dim: 256         # D: auto-filled into any node that accepts model_dim.
-  vocab_size: 4096       # V: auto-filled into any node that accepts vocab_size.
+  model_dim: 256
+  vocab_size: 4096
+  max_seq_len: 512
+  num_layers: 6
+  positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
   dense_layer:
     type: transformer_layer
-    norm_position: pre   # REQUIRED: pre | post (never guessed from operation_order).
     operation_order: [norm, self_attn, norm, ffn]
     ops:
       norm: {type: rms_norm, eps: 1.0e-6}
@@ -25,12 +28,12 @@ blocks:
         type: grouped_query_attention
         num_heads: 4
         num_kv_heads: 2
-        use_qk_norm: true
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        bias: false
         dropout: 0.0
-        positional_encoding: {type: rope, max_seq_len: 512, theta: 10000.0}
-      ffn: {type: swiglu, hidden_dim: 512}
+      ffn: {type: swiglu, hidden_dim: 512, bias: false}
 
-  # Variant MoE layer inheriting `dense_layer` and overriding only `ops.ffn`.
   moe_layer:
     base: dense_layer
     overrides:
@@ -40,6 +43,7 @@ blocks:
         num_routed_experts: 8
         num_shared_experts: 1
         top_k: 2
+        bias: false
 
 models:
   example_lm:
@@ -47,11 +51,12 @@ models:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
       - {name: embed, type: token_embedding_block}
-      - {name: dense_layers, type: dense_layer, repeat: 2}
-      - {name: moe_layers, type: moe_layer, repeat: 4, collect: [aux_loss]}
-      - {name: norm, type: output_norm, eps: 1.0e-6}
+      - {name: dense_layers, type: dense_layer, stack: 2}
+      - {name: moe_layers, type: moe_layer, stack: 4, collect: [aux_loss]}
+      - {name: final_norm, type: output_norm, eps: 1.0e-6}
       - {name: lm_head, type: causal_lm_head, use_norm: false}
-      - {name: mtp_head, type: mtp_head, num_offsets: 4, use_norm: false, inputs: {tokens: norm.tokens}}
+      - {name: mtp_head, type: mtp_head, num_offsets: 4, use_norm: false,
+         inputs: {tokens: final_norm.tokens}}
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
       mtp_logits: {from: mtp_head.mtp_logits, shape: [B, T, V], dtype: floating}

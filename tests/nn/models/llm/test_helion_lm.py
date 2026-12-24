@@ -62,21 +62,10 @@ def test_causal_invariance_positional_modes_and_optional_mtp_head(pe_mode: str) 
     """Spec §5 (M3 HelionLM): causal invariance holds for RoPE, sinusoidal PE, and MTP head."""
     torch.manual_seed(492)
     model = HelionLM(
-        vocab_size=48,
-        model_dim=32,
-        num_layers=2,
-        num_heads=4,
-        num_kv_heads=2,
-        ffn_hidden_dim=64,
-        first_k_dense_layers=1,
-        num_routed_experts=4,
-        top_k=2,
-        expert_hidden_dim=24,
-        positional_encoding=pe_mode,
-        use_mtp_head=True,
-        mtp_num_offsets=3,
-        logit_softcap=10.0,
-        tie_embeddings=True,
+        vocab_size=48, model_dim=32, num_layers=2, num_heads=4, num_kv_heads=2,
+        ffn_hidden_dim=64, first_k_dense_layers=1, num_routed_experts=4, top_k=2,
+        expert_hidden_dim=24, positional_encoding=pe_mode, use_mtp_head=True,
+        mtp_num_offsets=3, logit_softcap=10.0, tie_embeddings=True,
     )
     model.eval()
 
@@ -131,10 +120,13 @@ def test_registry_build_and_v4_pro_moe_yaml_schema() -> None:
     )
     assert SequentialModelExpander.is_sequential_model(v4_raw)
     _, v4_cfg, merged = SequentialModelExpander().expand(v4_raw)
-    assert v4_cfg["nodes"]["dense_layers"]["repeat"] == 3
-    assert v4_cfg["nodes"]["moe_layers"]["repeat"] == 29
+    assert v4_cfg["nodes"]["dense_layers"]["stack"] == 3
+    assert v4_cfg["nodes"]["moe_layers"]["stack"] == 29
     assert v4_cfg["nodes"]["moe_layers"]["collect"] == ["aux_loss"]
+    assert v4_cfg["nodes"]["final_norm"]["type"] == "output_norm"
+    assert v4_cfg["nodes"]["mtp_head"]["inputs"] == {"hidden_states": "final_norm.tokens"}
     assert v4_cfg["nodes"]["mtp_head"]["num_offsets"] == 4
+    assert merged["dense_layer"]["norm_position"] == "pre"
     moe_ffn = merged["moe_layer"]["nodes"]["ffn_3"]
     assert moe_ffn["num_routed_experts"] == 384
     assert moe_ffn["top_k"] == 6

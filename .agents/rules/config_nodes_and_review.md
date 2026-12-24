@@ -116,7 +116,7 @@ models:
       patches: {shape: [B, T, P], dtype: floating}
     nodes:
       embed: {type: patch_embedding, inputs: {patches: patches}}
-      encoder: {type: encoder_block, repeat: 12, share_weights: false,
+      encoder: {type: encoder_block, stack: 12,
                 inputs: {tokens: embed.tokens}}
       head: {type: classifier_head, model_dim: 64, num_classes: 10,
              inputs: {tokens: encoder.tokens}}
@@ -138,9 +138,9 @@ metrics:
   accuracy: {type: accuracy, inputs: {logits: model.logits, labels: batch.labels}}
 ```
 - `model` means the model being trained or evaluated.
-- `repeat` chains copies, feeding each output to the input with the same name. Those
+- `stack: N` chains N copies, feeding each output to the input with the same name. Those
   ports must match in name, shape and dtype. Other inputs go to every copy.
-- Copies have separate weights unless `share_weights: true`.
+- Copies of a `stack` have separate weights. See "Stack and loop" below.
 - Losses may feed into one another (for example into `total`). When using `total`, apply
   each weight only once there, so omit `weight` on the individual losses.
 - Every metric must be registered in `METRICS` and selected in config, explicitly
@@ -148,149 +148,370 @@ metrics:
   to TensorBoard.
 
 ### Sequential model definition (required format)
-Every model config MUST follow the pattern of the reference example below:
+Every model config MUST follow the pattern of the reference example `helion_lm.yaml`
+(reproduced below). Copy the pattern; the names and numbers belong to `helion_lm`.
 
-1. `defaults` holds shared values automatically filled into any node that accepts that
-   parameter; resolved configs saved with checkpoints show them filled in. (`vars` with
-   `${name}` may also be used when explicit interpolation is preferred.)
-2. `blocks` defines each repeated block once. A transformer block explicitly declares
-   `norm_position: pre | post` (never guessed from the order) and lists its
-   `operation_order`, with the settings for each operation under `ops` (including explicit
-   `eps` and `theta` copied from code — no hardcoded magic numbers).
+1. `defaults` holds values shared by many nodes: `model_dim`, `vocab_size`,
+   `max_seq_len`, `num_layers` and `positional_encoding`.
+2. `blocks` defines each repeated block once. A transformer block lists its
+   `operation_order` and the settings of each operation under `ops`.
 3. A variant block names its `base` and lists only what differs under `overrides`.
-4. `models` declares `inputs`, the ordered `sequence` and `outputs`.
-5. A stack is one `sequence` entry with `repeat`. Do not write the layers out one by one.
-   When a repeated block emits per-layer values (e.g. MoE `aux_loss`), add
-   `collect: [aux_loss]` so all `L = repeat` values are stacked into shape `[L]` instead
-   of keeping only the last copy's output.
-6. A flat list of hyperparameters (`type`, `num_layers`, `num_heads`, ...) is not allowed.
-   Converting existing flat model configs is an approved config format change under
-   section 8; checkpoint keys still follow 9.6.
+4. `models` declares `init`, `inputs`, the ordered `sequence` and `outputs`.
+5. N layers are one `sequence` entry with `stack: N` (separate weights) or `loop: N`
+   (shared weights). Never write layers out one by one, and never use a bare `repeat`.
+6. Flat hyperparameter configs (`type`, `num_layers`, `num_heads`, ...) are not allowed.
+   Converting them is an approved config format change under section 8; checkpoint keys
+   still follow 9.6.
+7. Losses are in `configs/losses/` and must read every model output (see Outputs).
 
-The pattern is required; the names and numbers belong to `helion_lm` and change per model.
+### Reference example (must stay in this file)
+`configs/models/helion_lm.yaml`. This is the pattern for every sequence-block model. Copy
+the structure; names and numbers belong to `helion_lm`. Never delete or shorten this example
+when editing these rules; extend it instead (see below).
 
-Reference example, `configs/models/helion_lm.yaml`:
 ```yaml
 # configs/models/helion_lm.yaml
-defaults:               # filled into any node that takes this parameter
+defaults:               # filled into any node that takes the parameter and does not set it
   model_dim: 4096
   vocab_size: 65536
+  max_seq_len: 4096
+  num_layers: 32        # checked: unique layers in the sequence below (see Stack and loop)
+  positional_encoding: {type: rope, theta: <from_code>}   # RoPE or ALiBi, built once, shared
 
 blocks:
   dense_layer:
     type: transformer_layer
-    norm_position: pre          # stated, not guessed from the order
-    operation_order: [norm, self_attn, norm, ffn]
+    operation_order: [norm, self_attn, norm, ffn]   # pre-norm, derived from the order
     ops:
-      norm: {type: rms_norm, eps: 1.0e-6}
+      norm: {type: rms_norm, eps: <from_code>}
       self_attn:
         type: grouped_query_attention
         num_heads: 32
         num_kv_heads: 8
-        use_qk_norm: true
+        is_causal: true
+        qk_norm: {type: <from_code>, eps: <from_code>}
+        bias: <from_code>
         dropout: 0.0
-        positional_encoding: {type: rope, max_seq_len: 4096, theta: 10000.0}
-      ffn: {type: swiglu_ffn, hidden_dim: 10944, dropout: 0.0}
+        # positional_encoding comes from defaults; set it here to override, null for none
+      ffn: {type: swiglu_ffn, hidden_dim: 10944, bias: <from_code>, dropout: 0.0}
 
-  moe_layer:
+  moe_layer:            # same as dense_layer, different FFN
     base: dense_layer
     overrides:
       ops.ffn:
-        type: moe_ffn
+        type: moe_ffn   # outputs: output, aux_loss
         num_routed_experts: 384
         num_shared_experts: 1
         top_k: 6
         expert_hidden_dim: 1024
+        router: {type: <from_code>, balancing: <from_code>}
+        bias: <from_code>
         dropout: 0.0
 
 models:
   helion_lm:
+    init: {type: <from_code>, std: <from_code>}
     inputs:
-      token_ids: {shape: [B, T], dtype: int64}
+      token_ids: {shape: [B, T], dtype: int64, max_size: {T: max_seq_len}}
+      cache: {kind: state, optional: true}
     sequence:
-      - {name: embed, type: token_embedding_block}
-      - {name: dense_layers, type: dense_layer, repeat: 3}
-      - {name: moe_layers, type: moe_layer, repeat: 29, collect: [aux_loss]}
-      - {name: norm, type: output_norm}
+      - {name: embed, type: token_embedding_block}   # absolute encodings would go here
+      - {name: dense_layers, type: dense_layer, stack: 3}
+      - {name: moe_layers, type: moe_layer, stack: 29, collect: [aux_loss]}
+      - {name: final_norm, type: output_norm, eps: <from_code>}
       - {name: lm_head, type: lm_head, tie_embeddings: false, logit_softcap: null}
-      - {name: mtp_head, type: mtp_head, num_offsets: 4, inputs: {tokens: norm.tokens}}
+      - {name: mtp_head, type: mtp_head, num_offsets: 4,
+         inputs: {tokens: final_norm.tokens}}   # branches off the norm, not lm_head
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
       mtp_logits: {from: mtp_head.logits, shape: [B, T, M, V], dtype: floating}
       aux_loss: {from: moe_layers.aux_loss, shape: [L], dtype: floating}
+      cache: {kind: state, optional: true}
+
+losses:                 # configs/losses/, shown here so every model output has a reader
+  next_token: {type: cross_entropy, inputs: {logits: model.logits, labels: batch.labels}}
+  multi_token: {type: cross_entropy,
+                inputs: {logits: model.mtp_logits, labels: batch.mtp_labels}}
+  router: {type: mean, inputs: {values: model.aux_loss}}
+  total:
+    type: weighted_sum
+    inputs:
+      next_token: losses.next_token.output
+      multi_token: losses.multi_token.output
+      router: losses.router.output
+    weights: {next_token: <from_code>, multi_token: <from_code>, router: <from_code>}
 ```
 
-- **`collect`** stacks one output from every copy, so `L` is 29. `moe_layer` must also
-  declare `aux_loss` as an output. Drop both lines if your code has no such loss.
-- **`defaults`** removes repeated `model_dim` and `vocab_size` lines; saved resolved
-  configs show them filled in.
-- **`norm_position`** prevents a reordered `operation_order` from silently changing where
-  the residual is taken.
-- **`eps` and `theta`** must be set explicitly from code (Section 7 bans hardcoded values).
+### Extending the example
+Every new model starts from the reference example and changes only what differs.
+
+| To add | Do this |
+| --- | --- |
+| A layer variant | New entry under `blocks` with `base` and `overrides` |
+| A stack of layers | New `sequence` entry with `stack: N`; update `num_layers` |
+| A looped (weight-shared) layer | New `sequence` entry with `loop: N`; see Stack and loop |
+| Input injection in a loop | An injection op first in the loop body; see Input injection |
+| A repeating pattern of different layers | A block whose body is a `sequence`, then `stack` or `loop` it |
+| A different position encoding | Change `defaults.positional_encoding`, or set it on one attention op |
+| Absolute position encoding | Set it on the `embed` entry and remove the default |
+| Cross-attention | `operation_order` with `cross_attn`, plus `inputs: {context: <entry>.tokens}` |
+| A head or extra output | New `sequence` entry, new `outputs` item, and a loss or metric that reads it |
+| An auxiliary loss | Optional scalar port on the op, `collect` on the stack, a loss node that reads it |
+| A new operation type | Register the class with its ports, then use it in `ops` |
+
+An extension must still pass every rule below. If it needs something these rules do not
+cover, stop and ask.
+
+### Defaults
+- `defaults` fills any node, including ops, that takes the parameter and does not set it.
+  A node that sets it wins.
+- `dropout`, `bias` and `eps` are NOT defaults. Set them on each op, so each layer type can
+  be tuned (for example a different `dropout` for dense and MoE feed-forward ops).
+- The resolved config printed at start and saved with each checkpoint shows every filled value.
+
+### Operation order
+- Each name in `operation_order` needs an entry in `ops`, and each entry must be used.
+  A repeated name (`norm`) is one op with separate weights at each position.
+- Whether the block is pre-norm or post-norm is derived from the order, never stated:
+  - Pre-norm: every `self_attn`, `cross_attn` and `ffn` is directly preceded by a `norm`.
+    The residual is taken from before that norm.
+  - Post-norm: every one of them is directly followed by a `norm`. The residual is taken
+    from the operation's input.
+  - Any other order raises `ConfigSchemaError`. If a different layout is wanted
+    (for example sandwich norm), stop and ask.
+- Each of `self_attn`, `cross_attn` and `ffn` adds a residual. `norm` does not.
+- `cross_attn` needs a `context` input; a block without `cross_attn` must not declare one.
+- The resolved config prints the derived `norm_position`.
+
+### Positional encoding
+- RoPE and ALiBi act inside attention. Set them once in `defaults.positional_encoding`;
+  every attention op that does not set `positional_encoding` takes it.
+  ```yaml
+  defaults:
+    positional_encoding: {type: rope, theta: <from_code>}
+  ```
+- An attention op may set its own `positional_encoding` to override the default, or set
+  `positional_encoding: null` for none (a layer without position encoding).
+- The builder creates the tables (cos/sin for RoPE, slopes for ALiBi) once per distinct
+  setting and shares them across all layers that use it, sliced to the current length and
+  offset by the cache length. Per-layer copies of identical tables are an error in review.
+- Tables hold no trainable weights. If the existing code saves them in the `state_dict`,
+  keep that (same keys); otherwise register them as non-persistent buffers.
+- Absolute encodings (learned or sinusoidal) are added to the embeddings. Configure them on
+  the embedding entry, for example
+  `{name: embed, type: token_embedding_block, positional_encoding: {type: learned}}`.
+  A model uses one kind, not both.
+- A mixed model (RoPE and absolute) or an encoding that is neither raises
+  `ConfigSchemaError`.
+
+### Sequence
+- Entries run in list order. An entry's `tokens` input takes the `tokens` output of the
+  nearest earlier entry that has one, or the model input of the same name for the first
+  entry. Every other connection is written under `inputs` and may name any earlier entry.
+- `stack: N` and `loop: N` chain N copies. Later entries see only the last copy's outputs,
+  except for ports listed in `collect`.
+- `collect: [<port>]` stacks that output from every copy into shape `[L]` plus the port's
+  shape, `L` = N. Every copy must return it.
+- A layer type that changes partway (dense, then mixture of experts) is two entries.
+- An optional head is included by listing it and removed by deleting it. No `use_<head>`
+  flags.
+- `num_layers` must equal the number of unique layers (counted as in Stack and loop), or
+  the config fails to load.
+- Name the final norm entry `final_norm`, so it is not confused with the `norm` op.
+- Weight tying: `tie_embeddings: true|false` on `lm_head` ties it to the `embed` entry and
+  is the only tying flag. Any other tied pair is written as
+  `tie_weights_with: <entry name>` (`null` means untied).
+
+### Stack and loop
+Repeating is always written as one of two keywords on a `sequence` entry. A bare `repeat`
+raises `ConfigSchemaError` ("use `stack` or `loop`").
+
+| Keyword | Meaning | Weights | Parameters | Compute |
+| --- | --- | --- | --- | --- |
+| `stack: N` | N different layers in a row | separate per copy | N x one layer | N x one layer |
+| `loop: N` | the same layer applied N times | shared by all copies | 1 x one layer | N x one layer |
+
+```text
+stack: 3    tokens -> [layer 1] -> [layer 2] -> [layer 3] -> tokens   (3 sets of weights)
+loop: 3     tokens -> [layer 1] -> [layer 1] -> [layer 1] -> tokens   (1 set of weights)
+```
+- An entry has `stack` or `loop`, never both. No keyword means one copy.
+- The block's input and output ports must match in name, shape and dtype, because each
+  output feeds the next copy. Other inputs go to every copy.
+- Checkpoint keys: a stack keeps an index (`dense_layers.0...`); a loop has one set of keys
+  with no index. Changing `stack` to `loop` changes keys, so ask first.
+- Layer counting for `num_layers`: a stack counts N x the layers in its block, a loop counts
+  1 x. A looped model may also set `effective_depth`, checked as N x the layers in the loop
+  body, plus the unlooped layers.
+- Each loop copy gets its own cache entry (same weights, different activations).
+- `collect` works on both and gives shape `[N]` plus the port's shape.
+- A variable iteration count (random depth, early exit) is a condition, so it stays in
+  Python. YAML sets the maximum N. Passing the actual count adds a `forward` argument, so
+  ask first (section 6).
+
+To repeat a pattern of different layers, define a block whose body is a `sequence`. It
+declares its own `inputs` and `outputs` like any block, and is then stacked or looped:
+```yaml
+blocks:
+  dense_moe_pair:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: dense, type: dense_layer}
+      - {name: moe, type: moe_layer}
+    outputs:
+      tokens: {from: moe.tokens, shape: [B, T, D], dtype: floating}
+      aux_loss: {from: moe.aux_loss, shape: [], dtype: floating}
+models:
+  <model_name>:
+    sequence:
+      - {name: pairs, type: dense_moe_pair, stack: 16, collect: [aux_loss]}   # 32 layers
+```
+Looped example, one layer applied 12 times with tied embeddings:
+```yaml
+defaults: {model_dim: 768, num_layers: 1, effective_depth: 12}   # 1 unique layer
+models:
+  looped_lm:
+    sequence:
+      - {name: embed, type: token_embedding_block}
+      - {name: shared_layers, type: dense_layer, loop: 12}
+      - {name: final_norm, type: output_norm, eps: <from_code>}
+      - {name: lm_head, type: lm_head, tie_embeddings: true}
+```
+Recurrent-depth models (prelude, looped core, coda) add input injection; see Input
+injection below.
+
+### Input injection (looped and recurrent-depth models)
+A looped model feeds its own output back in. To stop the state drifting and the original
+input being forgotten, every iteration also receives the fixed input `x0` (the prelude
+output) through an injection op. The injection op is the first entry of the loop body, so
+it runs on every iteration, including the first.
+
+Contract shared by all injection ops, so that swapping one for another is a one-line change:
+
+| Port | Name | Shape | Dtype |
+| --- | --- | --- | --- |
+| input | `state` (recurrent state, `h` or `s`) | `[B, T, D]` | floating |
+| input | `input` (fixed input `x0`) | `[B, T, D]` | floating |
+| output | `tokens` | `[B, T, D]` | floating |
+
+`state` and `input` must have the same shape, or `ShapeMismatchError` is raised at load.
+The output is named `tokens`, so the next entry in the body chains to it automatically.
+
+| `type` | Formula | Learned parameters | Settings |
+| --- | --- | --- | --- |
+| `concat_projection` (Huginn) | `u = W_p [state, input]`, `W_p`: 2D to D | 2D x D, plus D with bias | `bias` |
+| `normalized_add` (Dory 1.0) | `u = N(state + input)`, `N` = L2 norm over D | none | `eps`, `scale` |
+| `gated_interpolation` | `g = sigmoid(W_g [state, input])`, `u = g * state + (1 - g) * input` | 2D x D, plus D with bias | `bias` |
+
+- Each is one registered layer in LAYERS, one class per file. Set `bias`, `eps` and
+  `scale` on the op, each from the code (`<from_code>`).
+- `normalized_add` also normalizes after the block (`s = N(F(u))`). A body that uses it
+  ends with an `l2_norm` entry. The other two add no output norm unless the code has one.
+- `gated_interpolation`: the gate is per element in [0, 1]. Its test checks the range.
+- Loop semantics: on the first iteration `state` takes the entry's `inputs` value; on later
+  iterations it takes the previous iteration's `state` output. `input` goes to every
+  iteration unchanged.
+- The initial state is the prelude output unless the code uses something else. Random
+  initial state uses the random generator and changes random state, so ask first.
+- Truncated backpropagation, detaching the state between iterations, and a variable
+  iteration count are training or Python logic. Do not put them in YAML; ask first.
+- Injection weights are saved under the loop entry (`core.inject.*`). A loop has one set,
+  with no iteration index.
+
+```yaml
+# Recurrent-depth model: prelude, looped core with input injection, coda.
+# Illustrative sizes: unique layers 2 + 4 + 2 = 8, effective depth 2 + 8 x 4 + 2 = 36.
+defaults:
+  model_dim: 4096
+  num_layers: 8
+  effective_depth: 36
+
+blocks:
+  recurrent_core:
+    inputs:
+      state: {shape: [B, T, D], dtype: floating}   # carried from one iteration to the next
+      input: {shape: [B, T, D], dtype: floating}   # fixed prelude output, same every time
+    sequence:
+      - {name: inject, type: normalized_add, eps: <from_code>, scale: <from_code>,
+         inputs: {state: state, input: input}}     # swap type to change the method
+      - {name: layers, type: dense_layer, stack: 4}
+      - {name: state_norm, type: l2_norm, eps: <from_code>, scale: <from_code>}
+    outputs:
+      state: {from: state_norm.tokens, shape: [B, T, D], dtype: floating}
+
+models:
+  recurrent_lm:
+    inputs:
+      token_ids: {shape: [B, T], dtype: int64, max_size: {T: max_seq_len}}
+    sequence:
+      - {name: embed, type: token_embedding_block}
+      - {name: prelude, type: dense_layer, stack: 2}
+      - {name: core, type: recurrent_core, loop: 8,
+         inputs: {state: prelude.tokens, input: prelude.tokens}}
+      - {name: coda, type: dense_layer, stack: 2, inputs: {tokens: core.state}}
+      - {name: final_norm, type: output_norm, eps: <from_code>}
+      - {name: lm_head, type: lm_head, tie_embeddings: true}
+    outputs:
+      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
+```
+For the other two methods, change only the `inject` entry (and drop `state_norm` if the
+code has none):
+```yaml
+      - {name: inject, type: concat_projection, bias: <from_code>,
+         inputs: {state: state, input: input}}              # Huginn
+      - {name: inject, type: gated_interpolation, bias: <from_code>,
+         inputs: {state: state, input: input}}              # gated
+```
+Injection tests: output shape; `normalized_add` output has the configured norm over D;
+`gated_interpolation` gate within [0, 1] and output equal to `state` when the gate is 1 and
+`input` when it is 0; parameter counts match the table; a fixed seed gives the same output.
+
+### Settings, state and outputs
+- Every constructor argument is set in YAML or listed in the node's `intentional_defaults`;
+  anything else raises `ConfigSchemaError`.
+- A leftover `<from_code>` raises `ConfigSchemaError`. The agent replaces each one with the
+  value the code uses now and asks if the code has none.
+- A language model states `is_causal` on its attention ops.
+- `init` on a model sets weight initialization (`type`, `std`).
+- Mixture-of-experts ops declare `router` (`type`, `balancing`) and output `aux_loss`, an
+  optional scalar port. It is declared on every node it passes through and reaches the
+  model outputs through `collect`.
+- Every model output must be read by a loss, a metric or the caller. An unread auxiliary
+  loss trains nothing and is a load error. Loss weights are applied once, in `total`.
+- A `kind: state` port (key-value cache) is per copy and not chained. Each layer gets and
+  returns its own key and value, `[B, K, S, E]` (`K` key-value heads, `S` cached length,
+  `E` head size). It is optional and absent in training. Keep the existing cache object and
+  generation API.
+- `max_size: {T: max_seq_len}` limits a dimension. With a cache, `S + T` must not exceed
+  it. Exceeding it raises `ShapeMismatchError`.
 
 Ports of the blocks in the example:
 
 | Block | Inputs | Outputs |
 | --- | --- | --- |
 | `token_embedding_block` | `token_ids` `[B, T]` int64 | `tokens` `[B, T, D]` |
-| `transformer_layer` | `tokens` `[B, T, D]`; `context` `[B, S, D]` only with `cross_attn` | `tokens` `[B, T, D]` (+ `aux_loss` `[]` if emitted) |
+| `transformer_layer` | `tokens` `[B, T, D]`; optional `context` `[B, N, D]`, `cache` | `tokens` `[B, T, D]`; optional `aux_loss` `[]`, `cache` |
 | `output_norm` | `tokens` `[B, T, D]` | `tokens` `[B, T, D]` |
 | `lm_head` | `tokens` `[B, T, D]` | `logits` `[B, T, V]` |
 | `mtp_head` | `tokens` `[B, T, D]` | `logits` `[B, T, M, V]` |
 
-`D` = `model_dim`, `V` = `vocab_size`, `M` = `num_offsets`, `L` = `repeat`, and `T` is at most
-`max_seq_len`. All outputs and non-id inputs are `floating`.
+`D` = `model_dim`, `V` = `vocab_size`, `M` = `num_offsets`, `T` is at most `max_seq_len`.
+All outputs and non-id inputs are `floating`.
 
-A block with cross-attention, repeated and connected to another block:
+A decoder block with cross-attention (post-norm), repeated and connected to an encoder:
 ```yaml
 blocks:
   decoder_layer:
     type: transformer_layer
-    norm_position: post
     operation_order: [self_attn, norm, cross_attn, norm, ffn, norm]
     ops: <settings for self_attn, cross_attn, ffn and norm>
-
 models:
   <model_name>:
     sequence:
-      - name: encoder
-        type: <encoder_block>
-        repeat: 6
-      - name: decoder
-        type: decoder_layer
-        repeat: 6
-        inputs:
-          tokens: <query_block>.tokens
-          context: encoder.tokens
+      - {name: encoder, type: <encoder_block>, stack: 6}
+      - {name: decoder, type: decoder_layer, stack: 6,
+         inputs: {context: encoder.tokens}}
 ```
-
-Sequence rules
-- Blocks run in list order. A block's `tokens` input takes the previous block's `tokens`
-  output, or the model input of the same name for the first block. Every other connection
-  is written under `inputs` and may name any earlier block.
-- `repeat: N` chains N copies with separate weights. Other blocks see only the last
-  copy's outputs unless a port is listed under `collect: [<port>, ...]`, which stacks
-  that port across all N copies into shape `[N, ...]`.
-- A layer type that changes partway (dense, then mixture of experts) is two entries.
-- An optional head is included by listing it and removed by deleting it, with no
-  `use_<head>` flag.
-
-Operation order rules
-- `norm_position: pre | post` is required on every `transformer_layer` block; missing or
-  invalid values raise `ConfigSchemaError`.
-- Each name in `operation_order` needs an entry in `ops`, and each entry must be used.
-  A repeated name (`norm`) gets separate weights at each position.
-- `self_attn`, `cross_attn` and `ffn` add a residual. When `norm_position: pre`, it is
-  the stream from before that operation's norm; when `norm_position: post`, it is the
-  operation's direct input.
-- Positional encoding that acts inside attention, such as RoPE (rotary position
-  embedding), is a setting of the attention op (with explicit `max_seq_len` and `theta`),
-  not a step in the order.
-- `transformer_layer` expands `operation_order` into nodes, so the 9.2 contracts and 9.6
-  checks apply to every operation.
-- `defaults` auto-fills matching constructor parameters on any node that accepts them,
-  and resolved configs record the filled-in values. `vars` with `${name}` also remains
-  supported; an unknown variable raises `ConfigSchemaError`.
 
 ## 9.4 Pipeline node (passes files)
 ```yaml
@@ -422,10 +643,10 @@ Raise and do not log at the raise site; the entry point logs each exception once
 - Attach checks with forward hooks, not wrapper modules, so checkpoint keys do not change.
 - Contracts do not change `forward` signatures or return types (section 6).
 - Name nodes after the existing submodule attributes and build them in the existing order.
-  Node names and repeat indices become checkpoint keys, and order affects seeded
+  Node names and stack indices become checkpoint keys, and order affects seeded
   initialization. If a key must change, ask first and provide a key-mapping script.
 - YAML describes wiring and contracts only. Loops, sampling and conditionals stay in
-  Python. `repeat`, `sequence` and
+  Python. `stack`, `loop`, `sequence` and
   `operation_order` are the only wiring shorthands.
 - Outputs must match the current code for a fixed seed and the same weights.
 

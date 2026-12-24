@@ -15,7 +15,10 @@ from helion.core.ports.port_spec import PortSpec
 from helion.core.ports.port_validator import PortValidator
 from helion.core.registry import BLOCKS, LAYERS, MODELS
 
-_RESERVED = {"type", "inputs", "repeat", "share_weights", "use_gradient_checkpointing", "collect"}
+_RESERVED = {
+    "type", "inputs", "stack", "loop", "repeat", "share_weights",
+    "use_gradient_checkpointing", "collect",
+}
 
 
 class GraphModule(nn.Module):
@@ -76,8 +79,12 @@ class GraphModule(nn.Module):
 
     def _build_children(self, attach_hooks: bool) -> None:
         for name in self.exec_order:
-            cfg, repeat = self.nodes_cfg[name], int(self.nodes_cfg[name].get("repeat", 1))
-            if repeat <= 1:
+            cfg = self.nodes_cfg[name]
+            stack_n = cfg.get("stack")
+            loop_n = cfg.get("loop")
+            repeat = int(stack_n or cfg.get("repeat", 1))
+            if loop_n is not None or repeat <= 1:
+                # Section 9.3: loop stores ONE shared module with no index in checkpoint keys.
                 child = self._instantiate_one(cfg, f"{self.node_path}.{name}", attach_hooks)
                 self.add_module(name, child)
             elif bool(cfg.get("share_weights", False)):
@@ -144,10 +151,12 @@ class GraphModule(nn.Module):
         cfg, child = self.nodes_cfg[name], getattr(self, name)
         call_kw = {p: self._resolve_val(r, env) for p, r in cfg.get("inputs", {}).items()}
         use_ckpt = bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
-        if isinstance(child, nn.ModuleList):
+        if isinstance(child, nn.ModuleList) or cfg.get("loop") is not None:
+            loop_n = int(cfg.get("loop", 0))
+            iters = child if isinstance(child, nn.ModuleList) else [child] * loop_n
             collect_ports = list(cfg.get("collect", []) or [])
             collected: dict[str, list[Tensor]] = {p: [] for p in collect_ports}
-            for idx, sub in enumerate(child):
+            for idx, sub in enumerate(iters):
                 do_ckpt = use_ckpt and (idx % self.checkpoint_every_n_layers == 0)
                 raw = self._call_mod(sub, call_kw, do_ckpt)
                 self._store_outputs(name, sub, raw, env)
