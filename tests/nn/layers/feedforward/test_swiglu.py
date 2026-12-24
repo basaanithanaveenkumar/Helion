@@ -59,3 +59,19 @@ def test_invalid_dimensions_raise_value_error(model_dim: int, hidden_dim: int) -
     """Spec §5 (M3 SwiGLU): non-positive model_dim or hidden_dim raises ValueError."""
     with pytest.raises(ValueError):
         SwiGLU(model_dim=model_dim, hidden_dim=hidden_dim)
+
+
+def test_swiglu_dropout_validates_and_is_noop_in_eval() -> None:
+    """SwiGLU dropout validates [0, 1) and matches dropout=0.0 in eval mode."""
+    with pytest.raises(ValueError):
+        SwiGLU(model_dim=8, hidden_dim=16, dropout=1.0)
+    with pytest.raises(ValueError):
+        SwiGLU(model_dim=8, hidden_dim=16, dropout=-0.1)
+    torch.manual_seed(7)
+    base = SwiGLU(model_dim=8, hidden_dim=16, dropout=0.0)
+    drop = SwiGLU(model_dim=8, hidden_dim=16, dropout=0.5)
+    drop.load_state_dict(base.state_dict())
+    base.eval()
+    drop.eval()
+    x = torch.randn(2, 4, 8)
+    torch.testing.assert_close(drop(x), base(x))

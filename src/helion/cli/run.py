@@ -18,7 +18,7 @@ from helion.logging_utils.exception_handler import ExceptionHandler
 def _save_resolved_model(runner: RecipeRunner, stage: dict[str, object], stage_dir: Path) -> None:
     import yaml
 
-    from helion.core.nodes.sequential_expander import SequentialModelExpander
+    from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 
     if "model" in stage:
         m_cfg = runner.resolve_section("models", str(stage["model"]))

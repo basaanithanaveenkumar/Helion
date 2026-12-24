@@ -1,4 +1,4 @@
-"""DeepSeek-V3 style top-k sigmoid router with auxiliary-loss-free bias balancing."""
+"""Configurable top-k MoE router (sigmoid/softmax scoring, bias/aux_loss/none balancing)."""
 
 import torch
 import torch.nn as nn
@@ -7,10 +7,13 @@ from torch import Tensor
 from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 
+_SCORING_MODES = ("sigmoid", "softmax")
+_BALANCING_MODES = ("bias", "aux_loss", "none")
+
 
 @LAYERS.register("top_k_router")
 class TopKRouter(nn.Module):
-    """Routes each token to ``top_k`` experts using sigmoid affinities + non-grad bias."""
+    """Routes each token to ``top_k`` experts with configurable scoring and balancing."""
 
     input_ports = (PortSpec("tokens", ("B", "T", "D"), "floating"),)
     output_ports = (
@@ -23,33 +26,60 @@ class TopKRouter(nn.Module):
     model_dim: int
     num_experts: int
     top_k: int
+    scoring: str
+    balancing: str
+    router_z_loss_coeff: float
     expert_bias: Tensor
 
-    def __init__(self, model_dim: int, num_experts: int, top_k: int) -> None:
-        """Validate ``1 <= top_k <= num_experts`` and register non-gradient ``expert_bias``."""
+    def __init__(
+        self,
+        model_dim: int,
+        num_experts: int,
+        top_k: int,
+        scoring: str = "sigmoid",
+        balancing: str = "bias",
+        router_z_loss_coeff: float = 0.0,
+    ) -> None:
+        """Validate dimensions and routing modes; register non-gradient ``expert_bias``."""
         super().__init__()
-        if model_dim <= 0:
-            raise ValueError(f"model_dim must be positive, got {model_dim}.")
-        if num_experts <= 0:
-            raise ValueError(f"num_experts must be positive, got {num_experts}.")
-        if not 1 <= top_k <= num_experts:
-            raise ValueError(f"top_k ({top_k}) must be in [1, {num_experts}].")
+        if model_dim <= 0 or num_experts <= 0 or not 1 <= top_k <= num_experts:
+            raise ValueError(
+                f"Invalid router dims: model_dim={model_dim}, E={num_experts}, top_k={top_k}."
+            )
+        if scoring not in _SCORING_MODES:
+            raise ValueError(f"scoring must be one of {_SCORING_MODES}, got {scoring!r}.")
+        if balancing not in _BALANCING_MODES:
+            raise ValueError(f"balancing must be one of {_BALANCING_MODES}, got {balancing!r}.")
+        if router_z_loss_coeff < 0.0:
+            raise ValueError(f"router_z_loss_coeff must be >= 0, got {router_z_loss_coeff}.")
         self.model_dim = model_dim
         self.num_experts = num_experts
         self.top_k = top_k
+        self.scoring = scoring
+        self.balancing = balancing
+        self.router_z_loss_coeff = router_z_loss_coeff
         self.gate = nn.Linear(model_dim, num_experts, bias=False)
         self.register_buffer("expert_bias", torch.zeros(num_experts), persistent=True)
 
     def update_bias(self, load: Tensor, rate: float) -> None:
-        """Adjust ``expert_bias`` under ``torch.no_grad()`` toward uniform target load."""
+        """Adjust ``expert_bias`` under ``torch.no_grad()`` when ``balancing == 'bias'``."""
         if rate < 0.0:
             raise ValueError(f"rate must be >= 0, got {rate}.")
         if load.shape != (self.num_experts,):
             raise ValueError(f"Expected load shape ({self.num_experts},), got {tuple(load.shape)}.")
+        if self.balancing != "bias":
+            return
         with torch.no_grad():
             target = 1.0 / self.num_experts
             error = target - load.to(device=self.expert_bias.device, dtype=self.expert_bias.dtype)
             self.expert_bias.add_(rate * torch.sign(error))
+
+    def compute_router_z_loss(self, router_logits: Tensor) -> Tensor:
+        """Compute ST-MoE router z-loss in float32: ``coeff * mean(logsumexp(logits)^2)``."""
+        if self.router_z_loss_coeff == 0.0:
+            return router_logits.new_zeros(())
+        log_z = torch.logsumexp(router_logits.float(), dim=-1)  # (B, T)
+        return self.router_z_loss_coeff * log_z.pow(2).mean()  # ()
 
     def forward(self, tokens: Tensor) -> dict[str, Tensor]:
         """Return ``{"router_logits", "gates", "indices", "expert_load"}``."""
@@ -57,12 +87,19 @@ class TopKRouter(nn.Module):
             raise ValueError(
                 f"Expected tokens of shape (B, T, {self.model_dim}), got {tuple(tokens.shape)}."
             )
-        # Step 1: compute raw router logits and sigmoid affinities.
+        # Step 1: compute raw router logits and scoring affinities in float32.
         router_logits = self.gate(tokens)  # (B, T, E) linear
-        affinities = torch.sigmoid(router_logits.float())  # (B, T, E) sigmoid affinities
-        # Step 2: select top-k using biased scores, but gather unbiased affinities for gates.
-        biased_scores = affinities + self.expert_bias.float()  # (B, T, E) bias for selection only
-        _, indices = torch.topk(biased_scores, k=self.top_k, dim=-1)  # (B, T, K)
+        logits_fp32 = router_logits.float()  # (B, T, E)
+        affinities = (
+            torch.sigmoid(logits_fp32)
+            if self.scoring == "sigmoid"
+            else torch.softmax(logits_fp32, dim=-1)
+        )  # (B, T, E)
+        # Step 2: select top-k (biased only for aux-loss-free bias balancing).
+        selection_scores = (
+            affinities + self.expert_bias.float() if self.balancing == "bias" else affinities
+        )  # (B, T, E)
+        _, indices = torch.topk(selection_scores, k=self.top_k, dim=-1)  # (B, T, K)
         selected = torch.gather(affinities, dim=-1, index=indices)  # (B, T, K)
         gates = (selected / selected.sum(dim=-1, keepdim=True).clamp_min(1e-9)).to(
             dtype=tokens.dtype

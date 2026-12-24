@@ -10,7 +10,7 @@ import yaml
 from helion.core.builder import build_from_config
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.nodes.recipe_runner import RecipeRunner
-from helion.core.nodes.sequential_expander import SequentialModelExpander
+from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.losses.composite.weighted_sum import WeightedSum
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
@@ -113,29 +113,16 @@ def test_held_out_router_bias_balancing_and_moe_gradient_integrity() -> None:
         assert param.grad is not None and param.grad.abs().sum().item() > 0.0, name
 
 
-def test_held_out_helion_lm_full_objective_step_causality_and_yaml_configs() -> None:
-    """Spec §4 & §5 (M3 HelionLM): causal RoPE/Sinusoidal, MTP+Z+MoE loss step, and YAMLs."""
+def test_held_out_helion_lm_full_objective_step_and_causality() -> None:
+    """Spec §4 & §5 (M3 HelionLM): causal RoPE invariance and composite MTP+Z+MoE loss step."""
     torch.manual_seed(604)
     model = HelionLM(
-        vocab_size=64,
-        model_dim=32,
-        num_layers=3,
-        num_heads=4,
-        num_kv_heads=2,
-        ffn_hidden_dim=64,
-        first_k_dense_layers=1,
-        num_routed_experts=4,
-        num_shared_experts=1,
-        top_k=2,
-        expert_hidden_dim=24,
-        positional_encoding="rope",
-        use_qk_norm=True,
-        use_mtp_head=True,
-        mtp_num_offsets=3,
-        logit_softcap=20.0,
+        vocab_size=64, model_dim=32, num_layers=3, num_heads=4, num_kv_heads=2,
+        ffn_hidden_dim=64, first_k_dense_layers=1, num_routed_experts=4, num_shared_experts=1,
+        top_k=2, expert_hidden_dim=24, positional_encoding="rope", use_qk_norm=True,
+        use_mtp_head=True, mtp_num_offsets=3, logit_softcap=20.0,
     )
     model.eval()
-
     ids = torch.randint(0, 64, (2, 8))
     labels = torch.randint(0, 64, (2, 8))
     loss_mask = torch.ones(2, 8, dtype=torch.float32)
@@ -144,16 +131,10 @@ def test_held_out_helion_lm_full_objective_step_causality_and_yaml_configs() -> 
     # Causal check: changing token at t=7 cannot alter logits at t <= 6.
     ids_alt = ids.clone()
     ids_alt[:, 7] = (ids_alt[:, 7] + 13) % 64
-    out_main = model(ids)
-    out_alt = model(ids_alt)
     torch.testing.assert_close(
-        out_alt["logits"][:, :7, :],
-        out_main["logits"][:, :7, :],
-        atol=1e-5,
-        rtol=1e-5,
+        model(ids_alt)["logits"][:, :7, :], model(ids)["logits"][:, :7, :], atol=1e-5, rtol=1e-5
     )
 
-    # Full composite pretraining loss backward pass.
     model.train()
     fwd = model(ids)
     assert fwd["mtp_logits"] is not None
@@ -167,32 +148,30 @@ def test_held_out_helion_lm_full_objective_step_causality_and_yaml_configs() -> 
     total.backward()
     assert torch.isfinite(total)
 
-    # Sinusoidal PE + default CausalLmHead (mtp_logits is None).
+
+def test_held_out_helion_lm_sinusoidal_and_v4_pro_moe_yaml_validation() -> None:
+    """Spec §4, §5 & §9.3: Sinusoidal PE head, registry build, and stack/final_norm YAML."""
+    torch.manual_seed(605)
+    ids = torch.randint(0, 64, (2, 8))
     sin_model = HelionLM(
-        vocab_size=64,
-        model_dim=32,
-        num_layers=2,
-        num_heads=4,
-        num_kv_heads=2,
-        ffn_hidden_dim=64,
-        positional_encoding="sinusoidal",
-        use_mtp_head=False,
+        vocab_size=64, model_dim=32, num_layers=2, num_heads=4, num_kv_heads=2,
+        ffn_hidden_dim=64, positional_encoding="sinusoidal", use_mtp_head=False,
     )
     sin_out = sin_model(ids)
-    assert sin_out["mtp_logits"] is None
-    assert sin_out["logits"].shape == (2, 8, 64)
+    assert sin_out["mtp_logits"] is None and sin_out["logits"].shape == (2, 8, 64)
 
-    # Inline tiny HelionLM build + Section 9 validation for deepseek_v4_pro_moe.yaml.
     smoke_cfg: dict[str, Any] = {
         "type": "helion_lm", "vocab_size": 544, "model_dim": 32, "num_layers": 2,
         "num_heads": 4, "num_kv_heads": 2, "ffn_hidden_dim": 64, "max_seq_len": 32,
     }
-    smoke = build_from_config(smoke_cfg, registry=MODELS)
-    assert isinstance(smoke, HelionLM)
+    assert isinstance(build_from_config(smoke_cfg, registry=MODELS), HelionLM)
 
     v4_raw = yaml.safe_load((MODELS_CFG_DIR / "deepseek_v4_pro_moe.yaml").read_text("utf-8"))
     m_name, v4_cfg, merged = SequentialModelExpander().expand(
         v4_raw, RecipeRunner().load_block_defs()
     )
+    assert v4_cfg["nodes"]["dense_layers"]["stack"] == 3
+    assert v4_cfg["nodes"]["moe_layers"]["stack"] == 29
+    assert merged["dense_layer"]["norm_position"] == "pre"
     order = GraphValidator(merged).validate(v4_cfg, level="model", node_path=m_name)
-    assert order == ["embed", "dense_layers", "moe_layers", "norm", "lm_head", "mtp_head"]
+    assert order == ["embed", "dense_layers", "moe_layers", "final_norm", "lm_head", "mtp_head"]

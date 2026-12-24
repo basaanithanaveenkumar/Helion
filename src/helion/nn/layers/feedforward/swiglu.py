@@ -17,19 +17,26 @@ class SwiGLU(nn.Module):
 
     model_dim: int
     hidden_dim: int
+    dropout: float
 
-    def __init__(self, model_dim: int, hidden_dim: int, use_bias: bool = False) -> None:
-        """Validate positive dimensions and create gate, up, and down projections."""
+    def __init__(
+        self, model_dim: int, hidden_dim: int, use_bias: bool = False, dropout: float = 0.0
+    ) -> None:
+        """Validate positive dimensions and create gate, up, down projections and dropout."""
         super().__init__()
         if model_dim <= 0:
             raise ValueError(f"model_dim must be positive, got {model_dim}.")
         if hidden_dim <= 0:
             raise ValueError(f"hidden_dim must be positive, got {hidden_dim}.")
+        if not 0.0 <= dropout < 1.0:
+            raise ValueError(f"dropout must be in [0.0, 1.0), got {dropout}.")
         self.model_dim = model_dim
         self.hidden_dim = hidden_dim
+        self.dropout = dropout
         self.gate = nn.Linear(model_dim, hidden_dim, bias=use_bias)
         self.up = nn.Linear(model_dim, hidden_dim, bias=use_bias)
         self.down = nn.Linear(hidden_dim, model_dim, bias=use_bias)
+        self.drop = nn.Dropout(dropout)
 
     def forward(self, tokens: Tensor) -> Tensor:
         """Apply SwiGLU transformation preserving shape ``(..., model_dim)``."""
@@ -42,5 +49,6 @@ class SwiGLU(nn.Module):
         g = F.silu(g)  # (..., hidden_dim) activation: g * sigmoid(g)
         u = self.up(tokens)  # (..., hidden_dim) linear, no activation
         h = g * u  # (..., hidden_dim) gating: element-wise multiply
-        # Step 2: project back to model_dim.
-        return self.down(h)  # (..., model_dim) linear
+        # Step 2: project back to model_dim and apply dropout.
+        out = self.down(h)  # (..., model_dim) linear
+        return self.drop(out)  # (..., model_dim) dropout (no-op when p=0)

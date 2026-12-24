@@ -30,6 +30,10 @@ class DeepSeekMoE(nn.Module):
         top_k: int,
         num_shared_experts: int = 1,
         use_bias: bool = False,
+        dropout: float = 0.0,
+        router_scoring: str = "sigmoid",
+        router_balancing: str = "bias",
+        router_z_loss_coeff: float = 0.0,
     ) -> None:
         """Validate dimensions and build router, routed experts, and shared experts."""
         super().__init__()
@@ -39,16 +43,21 @@ class DeepSeekMoE(nn.Module):
         self.num_routed_experts = num_routed_experts
         self.num_shared_experts = num_shared_experts
         self.top_k = top_k
-        self.router = TopKRouter(model_dim, num_routed_experts, top_k)
+        self.dropout = dropout
+        self.router = TopKRouter(
+            model_dim, num_routed_experts, top_k,
+            scoring=router_scoring, balancing=router_balancing,
+            router_z_loss_coeff=router_z_loss_coeff,
+        )
         self.routed_experts = nn.ModuleList(
             [
-                SwiGLU(model_dim, expert_hidden_dim, use_bias=use_bias)
+                SwiGLU(model_dim, expert_hidden_dim, use_bias=use_bias, dropout=dropout)
                 for _ in range(num_routed_experts)
             ]
         )
         self.shared_experts = nn.ModuleList(
             [
-                SwiGLU(model_dim, expert_hidden_dim, use_bias=use_bias)
+                SwiGLU(model_dim, expert_hidden_dim, use_bias=use_bias, dropout=dropout)
                 for _ in range(num_shared_experts)
             ]
         )
@@ -91,6 +100,7 @@ class DeepSeekMoE(nn.Module):
         for shared in self.shared_experts:
             output = output + shared(tokens)  # (B, T, D)
         seq_aux_loss = self._compute_seq_aux_loss(routed["router_logits"], indices)  # ()
+        seq_aux_loss = seq_aux_loss + self.router.compute_router_z_loss(routed["router_logits"])
         return {
             "output": output,
             "router_logits": routed["router_logits"],

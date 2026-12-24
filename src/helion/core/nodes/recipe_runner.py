@@ -10,7 +10,7 @@ from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.errors.cycle_error import CycleError
 from helion.core.nodes.graph_validator import GraphValidator
-from helion.core.nodes.sequential_expander import SequentialModelExpander
+from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 
 _ALLOWED_RECIPE_KEYS = {
     "pipeline", "logging", "output_root", "seed", "stages", "evaluation", "visualization",

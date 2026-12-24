@@ -12,6 +12,7 @@ from torch import Tensor
 from torch.optim import Optimizer
 
 from helion.evaluation.gradient_flow_probe import GradientFlowProbe
+from helion.losses.composite.mean_loss import MeanLoss
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
 from helion.losses.objectives.mtp_loss import MtpLoss
 from helion.losses.regularizers.moe_balance_loss import MoeBalanceLoss
@@ -36,6 +37,7 @@ class StepRunner:
         use_fp16 = config.precision == "fp16" and device.type == "cuda"
         self.scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
         self.ce_loss, self.mtp_loss = CrossEntropyLoss(), MtpLoss()
+        self.mean_loss = MeanLoss()
         self.moe_loss = MoeBalanceLoss(coeff=config.moe_aux_coeff)
         self.z_loss = ZLoss(coeff=config.z_loss_coeff)
         self.ponder_loss = PonderLoss(config.ponder_prior_p, config.ponder_loss_coeff)
@@ -50,12 +52,10 @@ class StepRunner:
         return nullcontext()
 
     def _micro_step(self, batch: dict[str, Tensor]) -> dict[str, Any]:
-        input_ids = batch["input_ids"].to(self.device)
-        labels = batch["labels"].to(self.device)
-        raw_mask = batch.get("loss_mask")
-        mask = raw_mask.to(self.device) if raw_mask is not None else None
+        input_ids, labels = batch["input_ids"].to(self.device), batch["labels"].to(self.device)
+        mask = batch["loss_mask"].to(self.device) if "loss_mask" in batch else None
         valid = (labels != -100).float() if mask is None else (labels != -100).float() * mask
-        mtp_offsets: dict[int, Tensor] | None = None
+        mtp_offsets, z_val = None, None
         with self._autocast():
             out = self.model(input_ids)
             logits = out["logits"]
@@ -63,34 +63,35 @@ class StepRunner:
             total_loss = ce_out["loss"]
             if out.get("mtp_logits") is not None:
                 mtp_res = self.mtp_loss(out["mtp_logits"], labels, loss_mask=mask)
-                mtp_offsets = mtp_res["per_offset_loss"]
-                total_loss = total_loss + mtp_res["loss"]
+                mtp_offsets, total_loss = mtp_res["per_offset_loss"], total_loss + mtp_res["loss"]
             aux_moe = out.get("aux_losses", {}).get("moe_balance")
-            aux_moe = out["aux_loss"].sum() if (aux_moe is None and "aux_loss" in out) else aux_moe
+            aux_moe = self.mean_loss(out["aux_loss"])["loss"] if (aux_moe is None and "aux_loss" in out) else aux_moe  # noqa: E501
             if aux_moe is not None and "core_aux_loss" in out:
-                aux_moe = aux_moe + out["core_aux_loss"]
+                aux_moe = aux_moe + self.mean_loss(out["core_aux_loss"])["loss"]
             if aux_moe is not None and self.config.moe_aux_coeff > 0.0:
                 total_loss = total_loss + self.moe_loss(aux_moe)["loss"]
             if self.config.z_loss_coeff > 0.0:
-                total_loss = total_loss + self.z_loss(logits)["loss"]
+                z_val = self.z_loss(logits, labels=labels, loss_mask=mask)["loss"]
+                total_loss = total_loss + z_val
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
                 total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
         self.scaler.scale(total_loss / float(self.config.grad_accum_steps)).backward()
-        preds = logits.detach().argmax(dim=-1)
-        n_err = int(((preds != labels) & (valid > 0)).sum().item())
+        n_err = int(((logits.detach().argmax(dim=-1) != labels) & (valid > 0)).sum().item())
         return {
             "total_loss": float(total_loss.detach().item()),
+            "z_loss": float(z_val.detach().item()) if z_val is not None else 0.0,
             "nll": float(ce_out["per_token_loss"].detach().sum().item()),
             "tokens": float(valid.sum().item()), "errors": n_err,
             "bytes": float(batch["num_bytes"].sum().item()) if "num_bytes" in batch else 0.0,
             "per_token_loss": ce_out["per_token_loss"].detach().cpu(),
             "loss_mask": valid.detach().cpu(), "mtp": mtp_offsets,
-            "diag": out.get("diagnostics", {}),
+            "diag": out.get("diagnostics") or getattr(self.model, "last_diagnostics", {}),
             "domain_id": batch["domain_id"].detach().cpu() if "domain_id" in batch else None,
         }
 
     def _merge_micro_records(self, records: list[dict[str, Any]]) -> dict[str, Any]:
         total_loss = sum(r["total_loss"] for r in records) / float(len(records))
+        z_loss_avg = sum(r["z_loss"] for r in records) / float(len(records))
         total_nll = sum(r["nll"] for r in records)
         total_tok = sum(r["tokens"] for r in records)
         total_err = sum(r["errors"] for r in records)
@@ -109,7 +110,7 @@ class StepRunner:
         act_ratio = self._agg_layer_scalars(records, "act_max_over_rms", max)
         loads = self._agg_expert_loads(records)
         return {
-            "loss": total_loss, "main_loss": total_nll / max(total_tok, 1.0),
+            "loss": total_loss, "z_loss": z_loss_avg, "main_loss": total_nll / max(total_tok, 1.0),
             "total_nll": total_nll, "num_tokens": total_tok, "num_errors": total_err,
             "num_bytes": total_bytes, "per_token_loss": ptl, "loss_mask": mask,
             "domain_id": domain_id, "mtp_per_offset_loss": mtp_avg,

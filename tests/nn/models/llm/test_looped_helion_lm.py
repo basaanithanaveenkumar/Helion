@@ -15,7 +15,7 @@ import helion.nn.layers  # noqa: F401
 from helion.core.builder import build_from_config
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.nodes.recipe_runner import RecipeRunner
-from helion.core.nodes.sequential_expander import SequentialModelExpander
+from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.data.datasets.packed_token_dataset import PackedTokenDataset
 from helion.data.loaders.pretrain_loader import PretrainLoader
@@ -158,7 +158,7 @@ def test_step_runner_and_trainer_integration_with_muon_and_ponder_loss(tmp_path:
 
 
 def test_yaml_configs_and_pretrain_looped_recipe_load_and_build() -> None:
-    """Sequential looped YAMLs expand/validate; LoopedHelionLM builds; pretrain_looped validates."""
+    """Sequential looped YAMLs expand/validate; LoopedHelionLM builds; recipe validates."""
     runner = RecipeRunner(CONFIGS_DIR)
     block_defs = runner.load_block_defs()
     default_cfg = runner.load_yaml(CONFIGS_DIR / "models" / "looped_helion_lm.yaml")
@@ -169,10 +169,19 @@ def test_yaml_configs_and_pretrain_looped_recipe_load_and_build() -> None:
     exp = SequentialModelExpander()
     d_name, d_spec, d_blocks = exp.expand(default_cfg, block_defs)
     a_name, a_spec, a_blocks = exp.expand(adapt_cfg, block_defs)
-    assert d_spec["nodes"]["core"]["use_adaptive_halting"] is False
-    assert a_spec["nodes"]["core"]["use_adaptive_halting"] is True
+    assert d_spec["nodes"]["prelude"]["stack"] == 2 and d_spec["nodes"]["coda"]["stack"] == 2
+    assert d_spec["nodes"]["core"]["type"] == "recurrent_core"
+    assert d_spec["nodes"]["core"]["loop"] == 8
+    assert d_spec["nodes"]["core"]["collect"] == ["aux_loss"]
+    assert a_spec["nodes"]["core"]["type"] == "adaptive_core"
+    assert a_spec["nodes"]["core"]["loop"] == 8
+    assert d_blocks["recurrent_core"]["nodes"]["inject"]["type"] == "normalized_add"
+    assert d_blocks["recurrent_core"]["nodes"]["layers"]["stack"] == 4
+    assert d_blocks["recurrent_core"]["nodes"]["state_norm"]["type"] == "l2_norm"
     assert d_spec["nodes"]["coda"]["collect"] == ["aux_loss"]
-    expected_order = ["embed", "prelude", "core", "coda", "norm", "lm_head", "mtp_head"]
+    assert d_spec["outputs"]["core_aux_loss"]["shape"] == [8, 4]
+    assert a_spec["outputs"]["core_aux_loss"]["shape"] == [8, 4]
+    expected_order = ["embed", "prelude", "core", "coda", "final_norm", "lm_head", "mtp_head"]
     assert GraphValidator(d_blocks).validate(d_spec, "model", d_name) == expected_order
     assert GraphValidator(a_blocks).validate(a_spec, "model", a_name) == expected_order
 

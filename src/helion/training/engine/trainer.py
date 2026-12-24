@@ -162,6 +162,9 @@ class Trainer:
             last_attn = attn.detach().cpu() if attn is not None else last_attn
             self.metric_suite.update(batch_out)
             con_s, tb_s = self.metric_suite.collect(step)
+            if self.config.z_loss_coeff > 0.0 and "z_loss" in batch_out:
+                tb_s["train/loss/z_loss"] = float(batch_out["z_loss"])
+                con_s["train/loss/z_loss"] = float(batch_out["z_loss"])
             if con_s:
                 console.log_scalars(step, con_s)
             if tb_s:

@@ -16,7 +16,7 @@ from helion.core.errors.unknown_type_error import UnknownTypeError
 from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import BLOCKS, LAYERS, MODELS
 
-_ALLOWED_NODE_KEYS = {"inputs", "nodes", "outputs", "direct_layers", "bindings", "level"}
+_ALLOWED_NODE_KEYS = {"inputs", "nodes", "outputs", "direct_layers", "bindings", "level", "norm_position"}  # noqa: E501
 
 
 class GraphValidator:
@@ -26,14 +26,12 @@ class GraphValidator:
         """Store optional YAML-defined block specs for nested resolution."""
         self.block_defs: dict[str, dict[str, Any]] = dict(block_defs or {})
 
-    def _classify_type(self, type_name: str, node_path: str) -> str:
-        if type_name in self.block_defs or type_name in BLOCKS:
+    def _classify_type(self, t: str, path: str) -> str:
+        if t in self.block_defs or t in BLOCKS:
             return "block"
-        if type_name in LAYERS:
-            return "layer"
-        if type_name in MODELS:
-            return "model"
-        raise UnknownTypeError(f"{node_path}: unknown node type '{type_name}'.")
+        if t in LAYERS or t in MODELS:
+            return "layer" if t in LAYERS else "model"
+        raise UnknownTypeError(f"{path}: unknown node type '{t}'.")
 
     def _check_hierarchy(
         self, parent_lvl: str, child_lvl: str, name: str, ctype: str, direct: set[str], path: str
@@ -65,8 +63,7 @@ class GraphValidator:
         if not isinstance(ref, str) or not ref:
             raise UnknownReferenceError(f"{path}, input '{port}': empty reference.")
         if ref.startswith(("model.", "batch.")):
-            msg = f"{path}, input '{port}': '{ref}' is only allowed in losses and metrics."
-            raise UnknownReferenceError(msg)
+            raise UnknownReferenceError(f"{path}, '{port}': '{ref}' is loss/metric only.")
         if "." not in ref:
             if ref not in parent_in:
                 raise UnknownReferenceError(f"{path}, input '{port}': unknown input '{ref}'.")
@@ -84,10 +81,9 @@ class GraphValidator:
         return outs.get(sib_port) or PortSpec(sib_port, ("...",), "floating"), sib
 
     def _check_compat(self, src: PortSpec, dst: PortSpec, path: str, port: str, ref: str) -> None:
+        d_msg = f"{path}, input '{port}': expected '{dst.dtype}' from '{ref}', got '{src.dtype}'."
         if src.dtype != dst.dtype:
-            raise DTypeMismatchError(
-                f"{path}, input '{port}': expected '{dst.dtype}' from '{ref}', got '{src.dtype}'."
-            )
+            raise DTypeMismatchError(d_msg)
         src_el, dst_el = src.shape[:1] == ("...",), dst.shape[:1] == ("...",)
         bad = (
             len(src.shape) - int(src_el) < len(dst.shape) - int(dst_el)
@@ -157,16 +153,19 @@ class GraphValidator:
             self._check_hierarchy(level, c_lvl, name, str(cfg["type"]), direct, path)
             in_p, out_p = self._resolve_ports(str(cfg["type"]), c_lvl)
             outs = {p.name: p for p in out_p}
-            rep, raw_col = int(cfg.get("repeat", 1)), cfg.get("collect")
+            s_n, l_n = cfg.get("stack"), cfg.get("loop")
+            if s_n is not None and l_n is not None:
+                raise ConfigSchemaError(f"{path}.{name}: cannot set both 'stack' and 'loop'.")
+            rep, raw_col = int(s_n or l_n or cfg.get("repeat", 1)), cfg.get("collect")
             if rep < 1 or (raw_col is not None and not isinstance(raw_col, list)):
-                raise ConfigSchemaError(f"{path}.{name}: bad 'repeat' or 'collect' value.")
+                raise ConfigSchemaError(f"{path}.{name}: bad 'stack'/'loop' or 'collect' value.")
             if raw_col and rep <= 1:
-                raise ConfigSchemaError(f"{path}.{name}: 'collect' requires repeat > 1.")
+                raise ConfigSchemaError(f"{path}.{name}: 'collect' requires stack/loop > 1.")
             for col in (raw_col or []):
                 if col not in outs:
                     raise UnknownReferenceError(f"{path}.{name}: collect port '{col}' missing.")
-                outs[col] = PortSpec(col, (rep, *outs[col].shape), outs[col].dtype,
-                                     outs[col].optional)
+                p = outs[col]
+                outs[col] = PortSpec(col, (rep, *p.shape), p.dtype, p.optional)
             in_map[name], out_map[name] = in_p, outs
             for ip in (p for p in in_p if rep > 1 and p.name in outs):
                 self._check_compat(outs[ip.name], ip, f"{path}.{name}", ip.name, "repeat")

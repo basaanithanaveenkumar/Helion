@@ -15,6 +15,7 @@ from helion.nn.layers.looping.halting_gate import HaltingGate
 from helion.nn.layers.looping.input_injection import InputInjection
 from helion.nn.layers.looping.loop_step_embedding import LoopStepEmbedding
 from helion.nn.layers.normalization.l2_norm import L2Norm
+from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
 
 @BLOCKS.register("looped_core")
@@ -28,8 +29,7 @@ class LoopedCore(nn.Module):
     output_ports = (
         PortSpec("output", ("B", "T", "D"), "floating"),
         PortSpec("halting_probs", ("B", "T", "K"), "floating", optional=True),
-        PortSpec("expected_loops", (), "floating"),
-        PortSpec("moe_aux_loss", (), "floating"),
+        PortSpec("expected_loops", (), "floating"), PortSpec("moe_aux_loss", (), "floating"),
     )
 
     def __init__(
@@ -42,34 +42,33 @@ class LoopedCore(nn.Module):
         use_qk_norm: bool = True, use_rope: bool = True, max_seq_len: int = 2048,
         rope_base: float = 10000.0, logit_softcap: float | None = None, dropout: float = 0.0,
         use_bias: bool = False, use_gradient_checkpointing: bool = False,
-        checkpoint_every_n_layers: int = 1,
+        checkpoint_every_n_layers: int = 1, rope: RotaryEmbedding | None = None,
     ) -> None:
         """Build shared decoder stack, injection, L2 norms, step embedding, and halting gate."""
         super().__init__()
-        self._validate_args(
-            num_core_layers, num_loops, truncated_bptt_steps, checkpoint_every_n_layers
-        )
+        self._validate_args(num_core_layers, num_loops, truncated_bptt_steps,
+                            checkpoint_every_n_layers)
         self.num_loops, self.truncated_bptt_steps = num_loops, truncated_bptt_steps
-        self.use_adaptive_halting, self.use_gradient_checkpointing = (
-            use_adaptive_halting, use_gradient_checkpointing
-        )
+        self.use_adaptive_halting = use_adaptive_halting
+        self.use_gradient_checkpointing = use_gradient_checkpointing
         self.checkpoint_every_n_layers = checkpoint_every_n_layers
         self.input_injection = InputInjection(model_dim, mode=injection_mode, use_bias=use_bias)
-        self.pre_loop_norm = L2Norm() if use_loop_l2_norm else None
-        self.post_loop_norm = L2Norm() if use_loop_l2_norm else None
-        self.loop_step_embedding = (
-            LoopStepEmbedding(num_loops, model_dim) if use_loop_step_embedding else None
-        )
-        self.halting_gate = (
-            HaltingGate(model_dim, halting_bias_init) if use_adaptive_halting else None
-        )
+        self.pre_loop_norm: L2Norm | None = L2Norm() if use_loop_l2_norm else None
+        self.post_loop_norm: L2Norm | None = L2Norm() if use_loop_l2_norm else None
+        self.loop_step_embedding = LoopStepEmbedding(num_loops, model_dim) if use_loop_step_embedding else None  # noqa: E501
+        self.halting_gate = HaltingGate(model_dim, halting_bias_init) if use_adaptive_halting else None  # noqa: E501
         self.last_diagnostics: dict[str, Any] = {}
+        self.rope: RotaryEmbedding | None = (
+            rope if (rope is not None or not use_rope)
+            else RotaryEmbedding(model_dim // num_heads, max_seq_len=max_seq_len, base=rope_base)
+        )
         self.core_layers = self._build_core_layers(
             num_core_layers, model_dim=model_dim, num_heads=num_heads, num_kv_heads=num_kv_heads,
             ffn_hidden_dim=ffn_hidden_dim, use_moe=use_moe, num_routed_experts=num_routed_experts,
             num_shared_experts=num_shared_experts, top_k=top_k, expert_hidden_dim=expert_hidden_dim,
             use_qk_norm=use_qk_norm, use_rope=use_rope, max_seq_len=max_seq_len,
             rope_base=rope_base, logit_softcap=logit_softcap, dropout=dropout, use_bias=use_bias,
+            rope=self.rope,
         )
 
     def _build_core_layers(self, n_layers: int, **kw: Any) -> nn.ModuleList:

@@ -94,3 +94,24 @@ def test_invalid_router_hyperparameters_raise_value_error(
     """Spec §5 (M3 TopKRouter): bad dims or top_k outside [1, num_experts] raises ValueError."""
     with pytest.raises(ValueError):
         TopKRouter(model_dim=model_dim, num_experts=num_experts, top_k=top_k)
+
+
+def test_router_softmax_balancing_variants_and_z_loss() -> None:
+    """TopKRouter supports softmax scoring, aux_loss/none balancing, and router z-loss."""
+    torch.manual_seed(434)
+    tokens = torch.randn(2, 4, 8)
+    router = TopKRouter(
+        model_dim=8, num_experts=4, top_k=2,
+        scoring="softmax", balancing="aux_loss", router_z_loss_coeff=1e-3,
+    )
+    res = router(tokens)
+    assert res["gates"].shape == (2, 4, 2)
+    z_loss = router.compute_router_z_loss(res["router_logits"])
+    assert z_loss.shape == () and z_loss.item() > 0.0
+    bias_before = router.expert_bias.clone()
+    router.update_bias(res["expert_load"], rate=0.1)
+    torch.testing.assert_close(router.expert_bias, bias_before)
+    with pytest.raises(ValueError):
+        TopKRouter(8, 4, 2, scoring="invalid")
+    with pytest.raises(ValueError):
+        TopKRouter(8, 4, 2, balancing="invalid")

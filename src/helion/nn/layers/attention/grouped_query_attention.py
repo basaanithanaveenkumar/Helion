@@ -54,8 +54,9 @@ class GroupedQueryAttention(AttentionBase):
         max_seq_len: int = 2048,
         rope_base: float = 10000.0,
         logit_softcap: float | None = None,
+        rope: RotaryEmbedding | None = None,
     ) -> None:
-        """Initialize Q, K, V, output projections, and optional QK-Norm / RoPE."""
+        """Initialize Q, K, V, output projections, and optional QK-Norm / shared RoPE."""
         super().__init__(
             model_dim=model_dim, num_heads=num_heads, dropout=dropout, is_causal=is_causal
         )
@@ -74,11 +75,11 @@ class GroupedQueryAttention(AttentionBase):
         self.output_projection = nn.Linear(model_dim, model_dim, bias=use_bias)
         self.q_norm: RMSNorm | None = RMSNorm(self.head_dim) if use_qk_norm else None
         self.k_norm: RMSNorm | None = RMSNorm(self.head_dim) if use_qk_norm else None
-        self.rope: RotaryEmbedding | None = (
+        default_rope = (
             RotaryEmbedding(self.head_dim, max_seq_len=max_seq_len, base=rope_base)
-            if use_rope
-            else None
+            if (use_rope and rope is None) else None
         )
+        self.rope: RotaryEmbedding | None = (rope or default_rope) if use_rope else None
 
     def _validate_gqa_args(
         self,

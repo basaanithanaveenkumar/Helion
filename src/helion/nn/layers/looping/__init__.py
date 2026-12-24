@@ -1,7 +1,17 @@
 """Layer primitives for looped / recurrent-depth Transformers."""
 
+from helion.nn.layers.looping.concat_projection import ConcatProjection
+from helion.nn.layers.looping.gated_interpolation import GatedInterpolation
 from helion.nn.layers.looping.halting_gate import HaltingGate
 from helion.nn.layers.looping.input_injection import InputInjection
 from helion.nn.layers.looping.loop_step_embedding import LoopStepEmbedding
+from helion.nn.layers.looping.normalized_add import NormalizedAdd
 
-__all__ = ["HaltingGate", "InputInjection", "LoopStepEmbedding"]
+__all__ = [
+    "ConcatProjection",
+    "GatedInterpolation",
+    "HaltingGate",
+    "InputInjection",
+    "LoopStepEmbedding",
+    "NormalizedAdd",
+]
