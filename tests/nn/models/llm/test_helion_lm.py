@@ -8,7 +8,7 @@ import torch
 import yaml
 
 from helion.core.builder import build_from_config
-from helion.core.nodes.sequential_expander import SequentialModelExpander
+from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.nn.models.llm.helion_lm import HelionLM
 
@@ -131,6 +131,8 @@ def test_registry_build_and_v4_pro_moe_yaml_schema() -> None:
     assert moe_ffn["num_routed_experts"] == 384
     assert moe_ffn["top_k"] == 6
     assert moe_ffn["num_shared_experts"] == 1
+    assert smoke_model.rope is not None
+    assert all(b.attention.rope is smoke_model.rope for b in smoke_model.layers)
 
 
 def test_gradient_checkpointing_matches_outputs_and_gradients() -> None:

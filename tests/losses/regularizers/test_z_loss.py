@@ -59,3 +59,18 @@ def test_negative_coeff_raises_value_error() -> None:
     assert ZLoss(coeff=0.0)(torch.randn(2, 3, 8))["loss"].item() == 0.0
     with pytest.raises(ValueError):
         ZLoss(coeff=-1e-4)
+
+
+def test_z_loss_masks_ignored_tokens_and_computes_fp32() -> None:
+    """ZLoss excludes ignored labels (-100) and loss_mask=0 tokens in float32."""
+    reg = ZLoss(coeff=1.0)
+    logits = torch.tensor([[[10.0, 8.0, 2.0], [100.0, 100.0, 100.0]]], dtype=torch.bfloat16)
+    labels = torch.tensor([[0, -100]], dtype=torch.int64)
+    res = reg(logits, labels=labels)
+    expected = torch.logsumexp(logits[:, :1, :].float(), dim=-1).pow(2).mean()
+    assert res["loss"].dtype == torch.float32
+    torch.testing.assert_close(res["loss"], expected, atol=1e-4, rtol=1e-4)
+
+    mask = torch.tensor([[1.0, 0.0]], dtype=torch.float32)
+    res_m = reg(logits, loss_mask=mask)
+    torch.testing.assert_close(res_m["loss"], expected, atol=1e-4, rtol=1e-4)

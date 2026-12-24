@@ -14,7 +14,7 @@ from helion.core.builder import _StrictSafeLoader, build_from_config
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.nodes.graph_module import GraphModule
 from helion.core.nodes.recipe_runner import RecipeRunner
-from helion.core.nodes.sequential_expander import SequentialModelExpander
+from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.data.datasets.packed_token_dataset import PackedTokenDataset
 from helion.data.loaders.pretrain_loader import PretrainLoader

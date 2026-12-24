@@ -52,6 +52,7 @@ class MultiHeadLatentAttention(AttentionBase):
         use_bias: bool = False,
         max_seq_len: int = 2048,
         rope_base: float = 10000.0,
+        rope: RotaryEmbedding | None = None,
     ) -> None:
         """Initialize low-rank KV/Q projections, RMSNorms, decoupled RoPE, and output head."""
         super().__init__(model_dim, num_heads, dropout=dropout, is_causal=is_causal)
@@ -64,7 +65,11 @@ class MultiHeadLatentAttention(AttentionBase):
         self.max_seq_len, self.rope_base = max_seq_len, rope_base
         self.qk_head_dim = qk_nope_head_dim + qk_rope_head_dim
         self._init_projections(model_dim, num_heads, use_bias)
-        self.rope = RotaryEmbedding(qk_rope_head_dim, max_seq_len=max_seq_len, base=rope_base)
+        self.rope = (
+            rope
+            if rope is not None
+            else RotaryEmbedding(qk_rope_head_dim, max_seq_len=max_seq_len, base=rope_base)
+        )
 
     def _validate_dims(
         self,

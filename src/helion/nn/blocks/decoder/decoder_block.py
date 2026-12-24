@@ -12,6 +12,7 @@ from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
 from helion.nn.layers.attention.grouped_query_attention import GroupedQueryAttention
 from helion.nn.layers.feedforward.swiglu import SwiGLU
 from helion.nn.layers.normalization.rms_norm import RMSNorm
+from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
 
 @BLOCKS.register("decoder_block")
@@ -33,23 +34,13 @@ class DecoderBlock(nn.Module):
     )
 
     def __init__(
-        self,
-        model_dim: int,
-        num_heads: int,
-        num_kv_heads: int,
-        ffn_hidden_dim: int,
-        use_moe: bool = False,
-        num_routed_experts: int = 16,
-        num_shared_experts: int = 1,
-        top_k: int = 2,
-        expert_hidden_dim: int | None = None,
-        use_qk_norm: bool = True,
-        use_rope: bool = True,
-        max_seq_len: int = 2048,
-        rope_base: float = 10000.0,
-        logit_softcap: float | None = None,
-        dropout: float = 0.0,
-        use_bias: bool = False,
+        self, model_dim: int, num_heads: int, num_kv_heads: int, ffn_hidden_dim: int,
+        use_moe: bool = False, num_routed_experts: int = 16, num_shared_experts: int = 1,
+        top_k: int = 2, expert_hidden_dim: int | None = None, use_qk_norm: bool = True,
+        use_rope: bool = True, max_seq_len: int = 2048, rope_base: float = 10000.0,
+        logit_softcap: float | None = None, dropout: float = 0.0, use_bias: bool = False,
+        rope: RotaryEmbedding | None = None, router_scoring: str = "sigmoid",
+        router_balancing: str = "bias", router_z_loss_coeff: float = 0.0,
     ) -> None:
         """Initialize attention norm, GQA, FFN norm, and SwiGLU or DeepSeekMoE FFN."""
         super().__init__()
@@ -59,7 +50,7 @@ class DecoderBlock(nn.Module):
             model_dim=model_dim, num_heads=num_heads, num_kv_heads=num_kv_heads,
             dropout=dropout, is_causal=True, use_bias=use_bias, use_qk_norm=use_qk_norm,
             use_rope=use_rope, max_seq_len=max_seq_len, rope_base=rope_base,
-            logit_softcap=logit_softcap,
+            logit_softcap=logit_softcap, rope=rope,
         )
         self.ffn_norm = RMSNorm(model_dim)
         if use_moe:
@@ -67,10 +58,14 @@ class DecoderBlock(nn.Module):
             self.ffn: nn.Module = DeepSeekMoE(
                 model_dim=model_dim, expert_hidden_dim=exp_dim,
                 num_routed_experts=num_routed_experts, top_k=top_k,
-                num_shared_experts=num_shared_experts, use_bias=use_bias,
+                num_shared_experts=num_shared_experts, use_bias=use_bias, dropout=dropout,
+                router_scoring=router_scoring, router_balancing=router_balancing,
+                router_z_loss_coeff=router_z_loss_coeff,
             )
         else:
-            self.ffn = SwiGLU(model_dim=model_dim, hidden_dim=ffn_hidden_dim, use_bias=use_bias)
+            self.ffn = SwiGLU(
+                model_dim=model_dim, hidden_dim=ffn_hidden_dim, use_bias=use_bias, dropout=dropout
+            )
 
     def forward(
         self,

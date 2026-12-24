@@ -15,7 +15,7 @@ import helion.nn.layers  # noqa: F401
 from helion.core.builder import build_from_config
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.nodes.recipe_runner import RecipeRunner
-from helion.core.nodes.sequential_expander import SequentialModelExpander
+from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.data.datasets.packed_token_dataset import PackedTokenDataset
 from helion.data.loaders.pretrain_loader import PretrainLoader

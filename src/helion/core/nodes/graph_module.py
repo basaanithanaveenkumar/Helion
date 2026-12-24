@@ -10,15 +10,16 @@ from torch.utils.checkpoint import checkpoint
 
 from helion.core.errors.unexpected_input_error import UnexpectedInputError
 from helion.core.errors.unknown_type_error import UnknownTypeError
+from helion.core.nodes.graph_diagnostics import GraphDiagnostics
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.ports.port_spec import PortSpec
 from helion.core.ports.port_validator import PortValidator
 from helion.core.registry import BLOCKS, LAYERS, MODELS
+from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
-_RESERVED = {
-    "type", "inputs", "stack", "loop", "repeat", "share_weights",
-    "use_gradient_checkpointing", "collect",
-}
+_RESERVED = {"type", "inputs", "stack", "loop", "repeat", "share_weights",
+             "use_gradient_checkpointing", "collect"}
+_ROPE_CACHE_T = dict[tuple[int, int, float], RotaryEmbedding]
 
 
 class GraphModule(nn.Module):
@@ -28,6 +29,7 @@ class GraphModule(nn.Module):
         self, spec: dict[str, Any], level: str = "model", node_path: str = "model",
         block_defs: Mapping[str, dict[str, Any]] | None = None, attach_hooks: bool = True,
         use_gradient_checkpointing: bool = False, checkpoint_every_n_layers: int = 1,
+        rope_cache: _ROPE_CACHE_T | None = None, diagnostics: GraphDiagnostics | None = None,
     ) -> None:
         """Validate ``spec``, instantiate child modules in topological order, and attach hooks."""
         super().__init__()
@@ -35,6 +37,9 @@ class GraphModule(nn.Module):
         self.block_defs = dict(block_defs or {})
         self.use_gradient_checkpointing = use_gradient_checkpointing
         self.checkpoint_every_n_layers = checkpoint_every_n_layers
+        self.rope_cache: _ROPE_CACHE_T = rope_cache if rope_cache is not None else {}
+        self.diagnostics = diagnostics if diagnostics is not None else GraphDiagnostics()
+        self.last_diagnostics: dict[str, Any] = {}
         self.exec_order = GraphValidator(self.block_defs).validate(spec, level, node_path)
         self.nodes_cfg: dict[str, dict[str, Any]] = spec["nodes"]
         self.outputs_cfg: dict[str, dict[str, Any]] = spec.get("outputs", {})
@@ -48,6 +53,18 @@ class GraphModule(nn.Module):
         )
         self._build_children(attach_hooks)
 
+    def _shared_rope(self, type_name: str, kw: dict[str, Any]) -> RotaryEmbedding | None:
+        if type_name == "grouped_query_attention" and bool(kw.get("use_rope", False)):
+            hdim = int(kw["model_dim"]) // int(kw["num_heads"])
+        elif type_name == "multi_head_latent_attention":
+            hdim = int(kw["qk_rope_head_dim"])
+        else:
+            return None
+        key = (hdim, int(kw.get("max_seq_len", 2048)), float(kw.get("rope_base", 10000.0)))
+        if key not in self.rope_cache:
+            self.rope_cache[key] = RotaryEmbedding(*key)
+        return self.rope_cache[key]
+
     def _instantiate_one(
         self, cfg: dict[str, Any], child_path: str, attach_hooks: bool
     ) -> nn.Module:
@@ -60,20 +77,19 @@ class GraphModule(nn.Module):
                 block_defs=self.block_defs, attach_hooks=attach_hooks,
                 use_gradient_checkpointing=sub_ckpt,
                 checkpoint_every_n_layers=self.checkpoint_every_n_layers,
+                rope_cache=self.rope_cache, diagnostics=self.diagnostics,
             )
             if attach_hooks and (sub_mod.input_ports or sub_mod.output_ports):
-                PortValidator.attach_hooks(
-                    sub_mod, sub_mod.input_ports, sub_mod.output_ports, child_path
-                )
+                PortValidator.attach_hooks(sub_mod, sub_mod.input_ports, sub_mod.output_ports, child_path)  # noqa: E501
             return sub_mod
         for reg in (BLOCKS, LAYERS, MODELS):
             if type_name in reg:
                 mod = reg.build({"type": type_name, **kwargs})
-                if attach_hooks:
-                    in_p = tuple(getattr(mod, "input_ports", ()))
-                    out_p = tuple(getattr(mod, "output_ports", ()))
-                    if in_p or out_p:
-                        PortValidator.attach_hooks(mod, in_p, out_p, child_path)
+                if (shared := self._shared_rope(type_name, kwargs)) is not None:
+                    mod.rope = shared
+                in_p, out_p = getattr(mod, "input_ports", ()), getattr(mod, "output_ports", ())
+                if attach_hooks and (in_p or out_p):
+                    PortValidator.attach_hooks(mod, tuple(in_p), tuple(out_p), child_path)
                 return mod
         raise UnknownTypeError(f"{child_path}: unknown node type '{type_name}'.")
 
@@ -109,25 +125,23 @@ class GraphModule(nn.Module):
         out_ports: tuple[PortSpec, ...] = tuple(getattr(mod, "output_ports", ()))
         if isinstance(raw, Tensor):
             env[f"{node_name}.{out_ports[0].name if out_ports else 'output'}"] = raw
+        elif isinstance(raw, Mapping) and len(out_ports) == 1 and raw and all(isinstance(k, int) for k in raw):  # noqa: E501
+            env[f"{node_name}.{out_ports[0].name}"] = raw
         elif isinstance(raw, Mapping):
-            if len(out_ports) == 1 and raw and all(isinstance(k, int) for k in raw):
-                env[f"{node_name}.{out_ports[0].name}"] = raw
-            else:
-                for k, v in raw.items():
-                    env[f"{node_name}.{k}"] = v
+            env.update({f"{node_name}.{k}": v for k, v in raw.items()})
         elif isinstance(raw, tuple) and out_ports:
-            for p, v in zip(out_ports, raw, strict=True):
-                env[f"{node_name}.{p.name}"] = v
+            env.update({f"{node_name}.{p.name}": v for p, v in zip(out_ports, raw, strict=True)})
 
     def _call_mod(self, mod: nn.Module, kwargs: dict[str, Any], use_ckpt: bool) -> Any:
         if use_ckpt and self.training and torch.is_grad_enabled() and kwargs:
-            keys = tuple(kwargs.keys())
-            vals = tuple(kwargs[k] for k in keys)
-            return checkpoint(
-                lambda *vs, m=mod, ks=keys: m(**dict(zip(ks, vs, strict=True))),
-                *vals, use_reentrant=False,
-            )
-        return mod(**kwargs)
+            keys, vals = tuple(kwargs.keys()), tuple(kwargs[k] for k in kwargs)
+            raw = checkpoint(lambda *vs, m=mod, ks=keys: m(**dict(zip(ks, vs, strict=True))),
+                             *vals, use_reentrant=False)
+        else:
+            raw = mod(**kwargs)
+        if not isinstance(mod, GraphModule):
+            self.diagnostics.record(raw)
+        return raw
 
     def _bind_call_inputs(self, args: tuple[Any, ...], inputs: dict[str, Any]) -> dict[str, Any]:
         env: dict[str, Any] = dict(inputs)
@@ -171,13 +185,14 @@ class GraphModule(nn.Module):
 
     def forward(self, *args: Any, **inputs: Any) -> dict[str, Any]:
         """Execute validated node graph in topological order and return declared outputs."""
-        # Step 1: bind declared parent inputs (positional or keyword).
+        # Step 1: reset diagnostics at model root and bind declared parent inputs.
+        if self.level == "model":
+            self.diagnostics.reset()
         env = self._bind_call_inputs(args, inputs)
         # Step 2: evaluate child nodes sequentially (handling repeat chains + checkpointing).
         for name in self.exec_order:
             self._run_node(name, env)
+        if self.level == "model":
+            self.last_diagnostics = self.diagnostics.to_dict()
         # Step 3: return declared graph outputs matching parent output contract.
-        return {
-            out_name: self._resolve_val(out["from"], env)
-            for out_name, out in self.outputs_cfg.items()
-        }
+        return {n: self._resolve_val(o["from"], env) for n, o in self.outputs_cfg.items()}

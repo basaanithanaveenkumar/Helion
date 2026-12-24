@@ -10,7 +10,7 @@ import yaml
 from helion.core.builder import build_from_config
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.nodes.recipe_runner import RecipeRunner
-from helion.core.nodes.sequential_expander import SequentialModelExpander
+from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.losses.composite.weighted_sum import WeightedSum
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss

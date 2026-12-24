@@ -15,7 +15,7 @@ from helion.core.errors.unknown_type_error import UnknownTypeError
 from helion.core.nodes.graph_module import GraphModule
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.nodes.recipe_runner import RecipeRunner
-from helion.core.nodes.sequential_expander import SequentialModelExpander
+from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 
 CONFIGS_DIR = Path(__file__).resolve().parents[3] / "configs"
 _FLT_3D: dict[str, Any] = {"shape": ["B", "T", "D"], "dtype": "floating"}

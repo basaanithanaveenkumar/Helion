@@ -14,6 +14,7 @@ from helion.nn.blocks.heads.mtp_head import MtpHead
 from helion.nn.blocks.looping.looped_core import LoopedCore
 from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
 from helion.nn.layers.embedding.token_embedding import TokenEmbedding
+from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 from helion.nn.layers.positional.sinusoidal_encoding import SinusoidalEncoding
 
 
@@ -56,15 +57,18 @@ class LoopedHelionLM(nn.Module):
             rope_base=kw["rope_base"], logit_softcap=kw["logit_softcap"],
             dropout=kw["dropout"], use_bias=kw["use_bias"],
         )
+        self.rope: RotaryEmbedding | None = (
+            RotaryEmbedding(kw["model_dim"] // kw["num_heads"], kw["max_seq_len"], kw["rope_base"])
+            if kw["positional_encoding"] == "rope" else None
+        )
+        blk_kw["rope"] = self.rope
         self.embedding = TokenEmbedding(kw["vocab_size"], kw["model_dim"])
         self.sinusoidal_pe: SinusoidalEncoding | None = (
             SinusoidalEncoding(kw["model_dim"], kw["max_seq_len"], kw["rope_base"])
             if kw["positional_encoding"] == "sinusoidal" else None
         )
-        self.prelude = nn.ModuleList([
-            DecoderBlock(use_moe=kw["prelude_use_moe"], **blk_kw)
-            for _ in range(kw["num_prelude_layers"])
-        ])
+        self.prelude = nn.ModuleList([DecoderBlock(use_moe=kw["prelude_use_moe"], **blk_kw)
+                                      for _ in range(kw["num_prelude_layers"])])
         self.core = LoopedCore(
             num_core_layers=kw["num_core_layers"], num_loops=kw["num_loops"],
             injection_mode=kw["injection_mode"], use_loop_l2_norm=kw["use_loop_l2_norm"],
@@ -75,16 +79,13 @@ class LoopedHelionLM(nn.Module):
             use_gradient_checkpointing=kw["use_gradient_checkpointing"],
             checkpoint_every_n_layers=kw["checkpoint_every_n_layers"], **blk_kw,
         )
-        self.coda = nn.ModuleList([
-            DecoderBlock(use_moe=kw["coda_use_moe"], **blk_kw)
-            for _ in range(kw["num_coda_layers"])
-        ])
+        self.coda = nn.ModuleList([DecoderBlock(use_moe=kw["coda_use_moe"], **blk_kw)
+                                   for _ in range(kw["num_coda_layers"])])
         tie_w = self.embedding.weight if kw["tie_embeddings"] else None
         self.lm_head = CausalLmHead(kw["model_dim"], kw["vocab_size"], tie_weight=tie_w)
-        self.mtp_head: MtpHead | None = (
-            MtpHead(kw["model_dim"], kw["vocab_size"], num_offsets=kw["mtp_num_offsets"])
-            if kw["use_mtp_head"] else None
-        )
+        self.mtp_head: MtpHead | None = (MtpHead(kw["model_dim"], kw["vocab_size"],
+                                                 num_offsets=kw["mtp_num_offsets"])
+                                         if kw["use_mtp_head"] else None)
 
     def _validate_args(self, n_pre: int, n_coda: int, pos_enc: str) -> None:
         if n_pre < 0:

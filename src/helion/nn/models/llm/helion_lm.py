@@ -13,6 +13,7 @@ from helion.nn.blocks.heads.causal_lm_head import CausalLmHead
 from helion.nn.blocks.heads.mtp_head import MtpHead
 from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
 from helion.nn.layers.embedding.token_embedding import TokenEmbedding
+from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 from helion.nn.layers.positional.sinusoidal_encoding import SinusoidalEncoding
 
 
@@ -36,22 +37,22 @@ class HelionLM(nn.Module):
         super().__init__()
         self._validate_args(num_layers, positional_encoding)
         if checkpoint_every_n_layers < 1:
-            raise ValueError(
-                f"checkpoint_every_n_layers must be >= 1, got {checkpoint_every_n_layers}."
-            )
+            raise ValueError(f"checkpoint_every_n_layers must be >= 1, got {checkpoint_every_n_layers}.")  # noqa: E501
         self.vocab_size, self.model_dim = vocab_size, model_dim
         self.positional_encoding, self.use_mtp_head = positional_encoding, use_mtp_head
         self.use_gradient_checkpointing = use_gradient_checkpointing
         self.checkpoint_every_n_layers = checkpoint_every_n_layers
         self.embedding = TokenEmbedding(vocab_size, model_dim)
         self.sinusoidal_pe = self._build_pe(positional_encoding, model_dim, max_seq_len, rope_base)
+        self.rope: RotaryEmbedding | None = (RotaryEmbedding(model_dim // num_heads, max_seq_len,
+                                             rope_base) if positional_encoding == "rope" else None)
         self.layers = self._build_layers(
             num_layers, first_k_dense_layers, model_dim=model_dim, num_heads=num_heads,
             num_kv_heads=num_kv_heads, ffn_hidden_dim=ffn_hidden_dim,
             num_routed_experts=num_routed_experts, num_shared_experts=num_shared_experts,
             top_k=top_k, expert_hidden_dim=expert_hidden_dim, use_qk_norm=use_qk_norm,
-            use_rope=(positional_encoding == "rope"), max_seq_len=max_seq_len,
-            rope_base=rope_base, logit_softcap=logit_softcap, dropout=dropout, use_bias=use_bias,
+            use_rope=(positional_encoding == "rope"), max_seq_len=max_seq_len, rope_base=rope_base,
+            logit_softcap=logit_softcap, dropout=dropout, use_bias=use_bias, rope=self.rope,
         )
         tie_w = self.embedding.weight if tie_embeddings else None
         self.lm_head = CausalLmHead(model_dim, vocab_size, tie_weight=tie_w)
