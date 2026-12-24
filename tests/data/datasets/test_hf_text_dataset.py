@@ -98,3 +98,51 @@ def test_from_yaml_rejects_duplicate_keys_or_unknown_fields(tmp_path: Path) -> N
     )
     with pytest.raises((ConfigSchemaError, pydantic.ValidationError, ValueError)):
         HfTextDataset.from_yaml(bad_yaml, policy=policy)
+
+
+def test_jsonl_fallback_handles_arrow_capacity_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HfTextDataset falls back to streaming gzip JSONL on PyArrow ArrowInvalid CAPACITY errors."""
+    import gzip
+    import io
+    import json
+    import sys
+    import types
+
+    class ArrowInvalid(Exception):
+        pass
+
+    def _failing_load_dataset(*args: object, **kwargs: object) -> object:
+        raise ArrowInvalid("CAPACITY: This parser can't support a document that big")
+
+    payload = (
+        json.dumps({"text": "def ok(): return 1", "language": "Python", "licenses": ["mit"]})
+        + "\n"
+        + "{not valid json}\n"
+        + json.dumps({"text": "x = 2", "language": "Python", "licenses": ["gpl-3.0"]})
+        + "\n"
+    ).encode("utf-8")
+    gz_bytes = gzip.compress(payload)
+
+    class _FakeFs:
+        def glob(self, pattern: str) -> list[str]:
+            return ["datasets/org/fake/shard-0000.json.gz"]
+
+        def open(self, path: str, mode: str = "rb") -> io.BytesIO:
+            return io.BytesIO(gz_bytes)
+
+    fake_ds_mod = types.ModuleType("datasets")
+    fake_ds_mod.load_dataset = _failing_load_dataset  # type: ignore[attr-defined]
+    fake_hub_mod = types.ModuleType("huggingface_hub")
+    fake_hub_mod.HfFileSystem = _FakeFs  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "datasets", fake_ds_mod)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub_mod)
+
+    policy = LicensePolicy.from_yaml(POLICY_YAML)
+    ds = HfTextDataset(
+        name="fake_code", hf_repo="org/fake", license="apache-2.0", domain="code",
+        license_field="licenses", filters={"language": "Python"}, policy=policy,
+    )
+    rows = list(ds)
+    assert len(rows) == 1
+    assert rows[0]["text"] == "def ok(): return 1"
+    assert rows[0]["domain"] == "code"

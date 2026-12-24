@@ -23,9 +23,21 @@ class LicenseFilter:
             else None
         )
 
+    @staticmethod
+    def lookup_field(record: dict[str, Any], field: str) -> Any:
+        """Read a top-level or dotted nested key (e.g. ``metadata.language``) from ``record``."""
+        if field in record:
+            return record[field]
+        cur: Any = record
+        for part in field.split("."):
+            if not isinstance(cur, dict) or part not in cur:
+                return None
+            cur = cur[part]
+        return cur
+
     def __call__(self, record: dict[str, Any]) -> bool:
         """Return True iff the record has non-empty licenses and all pass policy/override."""
-        raw = record.get(self.license_field)
+        raw = self.lookup_field(record, self.license_field)
         if isinstance(raw, str):
             licenses = [raw] if raw.strip() else []
         elif isinstance(raw, (list, tuple, set)):

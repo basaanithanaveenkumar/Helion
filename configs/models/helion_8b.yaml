@@ -1,0 +1,81 @@
+# Helion 8B — d_model=2048, vocab=65536, untied embeddings, 36L (9 hybrid MoE units, d_exp=2304, top-3+1).
+defaults:
+  model_dim: 2048
+  vocab_size: 65536
+  max_seq_len: 4096
+  num_layers: 36
+  positional_encoding: {type: rope, theta: 10000.0}
+
+blocks:
+  swa_1024_moe:
+    type: transformer_layer
+    operation_order: [norm, self_attn, norm, ffn]
+    ops:
+      norm: {type: rms_norm, eps: 1.0e-6}
+      self_attn:
+        type: sliding_window_attention
+        num_heads: 16
+        num_kv_heads: 4
+        window_size: 1024
+        is_causal: true
+        qk_norm: true
+        use_output_gate: true
+        bias: false
+        dropout: 0.0
+      ffn:
+        type: moe_ffn
+        num_routed_experts: 16
+        num_shared_experts: 1
+        top_k: 3
+        expert_hidden_dim: 2304
+        routed_scaling_factor: 1.0
+        max_loops: 4
+        router: {scoring: sigmoid, balancing: bias, z_loss_coeff: 0.0}
+        bias: false
+        dropout: 0.0
+
+  swa_2048_moe:
+    base: swa_1024_moe
+    overrides:
+      ops.self_attn.window_size: 2048
+
+  mla_moe:
+    base: swa_1024_moe
+    overrides:
+      ops.self_attn:
+        type: multi_head_latent_attention
+        num_heads: 16
+        kv_lora_rank: 384
+        qk_nope_head_dim: 96
+        qk_rope_head_dim: 32
+        v_head_dim: 128
+        is_causal: true
+        qk_norm: true
+        use_output_gate: true
+        positional_encoding: {type: rope, theta: 100000.0}
+        bias: false
+        dropout: 0.0
+
+  moe_unit:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: swa_0, type: swa_1024_moe}
+      - {name: swa_1, type: swa_1024_moe}
+      - {name: swa_2, type: swa_2048_moe}
+      - {name: mla_3, type: mla_moe}
+    outputs:
+      tokens: {from: mla_3.tokens, shape: [B, T, D], dtype: floating}
+      aux_loss: {from: mla_3.aux_loss, shape: [], dtype: floating}
+
+models:
+  helion_8b:
+    inputs:
+      token_ids: {shape: [B, T], dtype: int64}
+    sequence:
+      - {name: embed, type: token_embedding_block}
+      - {name: units, type: moe_unit, stack: 9, collect: [aux_loss]}
+      - {name: final_norm, type: output_norm, eps: 1.0e-6}
+      - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false, logit_softcap: null}
+    outputs:
+      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
+      aux_loss: {from: units.aux_loss, shape: [9], dtype: floating}

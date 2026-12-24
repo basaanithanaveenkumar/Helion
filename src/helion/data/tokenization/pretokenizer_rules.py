@@ -2,9 +2,9 @@
 
 from tokenizers import Regex, pre_tokenizers
 
-# Single-digit splitting (\p{N}), preserved multi-space indentation, optional leading-space words,
-# punctuation, and newlines.
-STAGE1_PATTERN: str = r"\p{N}|[ ]{2,}| ?\p{L}+|\r?\n|[^\s\p{L}\p{N}]+"
+# Single-digit splitting (\p{N}), preserved multi-space and tab indentation, optional
+# leading-space words, punctuation, and newlines.
+STAGE1_PATTERN: str = r"\p{N}|[ ]{2,}|\t+| ?\p{L}+|\r?\n|[^\s\p{L}\p{N}]+"
 
 # Stage 2 (SuperBPE): drops whitespace boundary splitting while keeping digit and newline splits.
 STAGE2_PATTERN: str = r"\p{N}|\r?\n"

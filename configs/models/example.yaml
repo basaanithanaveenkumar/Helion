@@ -13,7 +13,7 @@
 
 defaults:
   model_dim: 256
-  vocab_size: 4096
+  vocab_size: 65536
   max_seq_len: 512
   num_layers: 6
   positional_encoding: {type: rope, theta: 10000.0}
