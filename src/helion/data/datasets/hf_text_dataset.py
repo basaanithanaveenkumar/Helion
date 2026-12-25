@@ -25,6 +25,11 @@ _JSONL_SUFFIXES = (".json", ".jsonl", ".json.gz", ".jsonl.gz")
 class HfTextDataset:
     """Streams records from a Hugging Face dataset after enforcing ``LicensePolicy``."""
 
+    _SPEC_KEYS = frozenset({
+        "name", "hf_repo", "license", "domain", "subset", "data_dir", "split",
+        "text_field", "builder", "data_files", "requires_hf_token", "license_field",
+        "requires_attribution", "enabled", "filters",
+    })
     spec: DatasetSpec
     policy: LicensePolicy
 
@@ -37,7 +42,10 @@ class HfTextDataset:
         subset: str | None = None,
         data_dir: str | None = None,
         split: str = "train",
-        text_field: str = "text",
+        text_field: str | list[str] = "text",
+        builder: str | None = None,
+        data_files: str | list[str] | None = None,
+        requires_hf_token: bool = False,
         license_field: str | None = None,
         requires_attribution: bool = False,
         enabled: bool = True,
@@ -49,7 +57,8 @@ class HfTextDataset:
         self.policy = policy if policy is not None else LicensePolicy.from_yaml()
         self.spec = DatasetSpec(
             type="hf_text", name=name, hf_repo=hf_repo, subset=subset, data_dir=data_dir,
-            split=split, text_field=text_field, domain=domain, license=license,
+            split=split, text_field=text_field, builder=builder, data_files=data_files,
+            requires_hf_token=requires_hf_token, domain=domain, license=license,
             license_field=license_field, requires_attribution=requires_attribution,
             enabled=enabled, filters=dict(filters or {}),
         )
@@ -82,13 +91,7 @@ class HfTextDataset:
         spec = DatasetSpec(**raw)
         if not spec.hf_repo:
             raise ConfigSchemaError(f"Dataset YAML missing 'hf_repo': {yaml_path}")
-        return cls(
-            name=spec.name, hf_repo=spec.hf_repo, license=spec.license, domain=spec.domain,
-            subset=spec.subset, data_dir=spec.data_dir, split=spec.split,
-            text_field=spec.text_field, license_field=spec.license_field,
-            requires_attribution=spec.requires_attribution, enabled=spec.enabled,
-            filters=spec.filters, policy=policy, max_bytes=max_bytes,
-        )
+        return cls(**spec.model_dump(include=cls._SPEC_KEYS), policy=policy, max_bytes=max_bytes)
 
     def _passes_filters(self, record: dict[str, Any], text: str) -> bool:
         """Apply optional score, language, tier, min_chars, and per-record license filters."""
@@ -112,13 +115,12 @@ class HfTextDataset:
 
     def _format_record(self, record: dict[str, Any]) -> dict[str, Any] | None:
         """Extract text, apply filters, and format a yielded dataset dict (or None)."""
-        raw_text = record.get(self.spec.text_field)
-        if isinstance(raw_text, list):
-            text = "\n".join(str(item) for item in raw_text)
-        elif isinstance(raw_text, str):
-            text = raw_text
+        if isinstance(self.spec.text_field, list):
+            parts = [str(record[k]) for k in self.spec.text_field if record.get(k)]
+            text = "\n\n".join(parts)
         else:
-            return None
+            raw_text = record.get(self.spec.text_field)
+            text = "\n".join(str(x) for x in raw_text) if isinstance(raw_text, list) else (raw_text if isinstance(raw_text, str) else "")  # noqa: E501
         if not text.strip() or not self._passes_filters(record, text):
             return None
         return {
@@ -176,8 +178,11 @@ class HfTextDataset:
         if self.spec.filters.get("shard_globs"):
             yield from self._iter_jsonl_fallback(bytes_yielded)
             return
+        source = self.spec.builder or self.spec.hf_repo
+        if self.spec.data_files is not None:
+            kwargs["data_files"] = self.spec.data_files
         try:
-            for record in load_dataset(self.spec.hf_repo, **kwargs):
+            for record in load_dataset(source, **kwargs):
                 if (item := self._format_record(record)) is None:
                     continue
                 if self.max_bytes is not None and bytes_yielded >= self.max_bytes:

@@ -5,6 +5,7 @@ import threading
 from collections.abc import Sequence
 from pathlib import Path
 
+import torch
 import yaml
 from loguru import logger
 
@@ -78,6 +79,7 @@ def _build_rolling_train_loader(
         cache_dir=cfg.train_cache_dir,
         budget_gb=cfg.rolling_budget_gb,
         shard_tokens=cfg.rolling_shard_tokens,
+        poll_seconds=cfg.rolling_poll_seconds,
         seed=cfg.seed,
     )
     stop_event = threading.Event()
@@ -94,8 +96,13 @@ def _build_rolling_train_loader(
         seq_len=cfg.seq_len + 1,
         batch_size=cfg.batch_size,
         budget_gb=cfg.rolling_budget_gb,
+        poll_seconds=cfg.rolling_poll_seconds,
     )
-    loader = RollingBatchLoader(rolling_ds)
+    loader = RollingBatchLoader(
+        rolling_ds,
+        prefetch_batches=cfg.rolling_prefetch_batches,
+        pin_memory=torch.cuda.is_available(),
+    )
     return loader, stop_event, thread
 
 
@@ -134,7 +141,12 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
             ).ensure_ready()
         train_ds = PackedTokenDataset(cfg.train_cache_dir)
         train_loader = PretrainLoader(
-            train_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=True
+            train_ds,
+            batch_size=cfg.batch_size,
+            seed=cfg.seed,
+            shuffle=True,
+            num_workers=cfg.num_workers,
+            pin_memory=torch.cuda.is_available(),
         )
     val_loader = None
     if cfg.val_cache_dir and not cfg.use_rolling_cache:

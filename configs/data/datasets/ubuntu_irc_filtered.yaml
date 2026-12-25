@@ -1,0 +1,11 @@
+# Note: verify exact HF text_field name when streaming online.
+type: hf_text
+name: ubuntu_irc_filtered
+hf_repo: common-pile/ubuntu_irc_filtered
+subset: null
+split: train
+text_field: text
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

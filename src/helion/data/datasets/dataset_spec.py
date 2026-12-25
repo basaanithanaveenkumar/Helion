@@ -14,7 +14,10 @@ class DatasetSpec(StrictModel):
     subset: str | None = None
     data_dir: str | None = None
     split: str = "train"
-    text_field: str = "text"
+    text_field: str | list[str] = "text"
+    builder: str | None = None
+    data_files: str | list[str] | None = None
+    requires_hf_token: bool = False
     domain: str = "english"
     license: str
     license_field: str | None = None

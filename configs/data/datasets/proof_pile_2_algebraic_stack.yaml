@@ -1,0 +1,13 @@
+# Note: uses json builder with data_files glob to bypass legacy .py dataset script.
+type: hf_text
+name: proof_pile_2_algebraic_stack
+hf_repo: EleutherAI/proof-pile-2
+subset: null
+split: train
+builder: json
+data_files: "hf://datasets/EleutherAI/proof-pile-2/algebraic-stack/**/*.jsonl.zst"
+text_field: text
+domain: math
+license: apache-2.0
+requires_attribution: false
+filters: {}
