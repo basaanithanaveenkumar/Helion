@@ -1,0 +1,13 @@
+# Note: concatenate `instruction` and `solution` on the fly when streaming.
+type: hf_text
+name: codex_7m_non_thinking
+hf_repo: Modotte/CodeX-7M-Non-Thinking
+subset: null
+split: train
+text_field:
+  - instruction
+  - solution
+domain: code
+license: apache-2.0
+requires_attribution: false
+filters: {}

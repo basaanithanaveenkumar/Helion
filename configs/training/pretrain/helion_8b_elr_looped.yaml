@@ -74,7 +74,7 @@ training:
   data_mix_config: configs/data/mixes/pretrain.yaml
   use_rolling_cache: true
   rolling_budget_gb: 50.0
-  rolling_shard_tokens: 1000000
+  rolling_shard_tokens: 4000000
   auto_prepare_data: true
   seq_len: 8192
   metrics_config: configs/metrics/pretrain.yaml

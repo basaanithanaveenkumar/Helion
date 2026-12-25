@@ -1,0 +1,11 @@
+# Note: verify exact HF text_field name when streaming online.
+type: hf_text
+name: opc_fineweb_code_corpus
+hf_repo: OpenCoder-LLM/opc-fineweb-code-corpus
+subset: null
+split: train
+text_field: text
+domain: code
+license: odc-by
+requires_attribution: true
+filters: {}

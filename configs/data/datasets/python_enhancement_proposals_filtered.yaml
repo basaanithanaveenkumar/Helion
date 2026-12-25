@@ -1,0 +1,11 @@
+# Note: verify exact HF text_field name when streaming online.
+type: hf_text
+name: python_enhancement_proposals_filtered
+hf_repo: common-pile/python_enhancement_proposals_filtered
+subset: null
+split: train
+text_field: text
+domain: code
+license: cc0
+requires_attribution: false
+filters: {}

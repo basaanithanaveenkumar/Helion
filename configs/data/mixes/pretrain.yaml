@@ -15,6 +15,26 @@ stages:
       fraction: 1.0
     - dataset: ultradata_math
       fraction: 1.0
+    - dataset: stackv2
+      fraction: 1.0
+    - dataset: stackv2_html_filtered
+      fraction: 1.0
+    - dataset: github_archive_filtered
+      fraction: 1.0
+    - dataset: python_enhancement_proposals_filtered
+      fraction: 1.0
+    - dataset: ubuntu_irc_filtered
+      fraction: 1.0
+    - dataset: opc_fineweb_code_corpus
+      fraction: 1.0
+    - dataset: codex_7m_non_thinking
+      fraction: 1.0
+    - dataset: opc_annealing_corpus
+      fraction: 1.0
+    - dataset: proof_pile_2_algebraic_stack
+      fraction: 1.0
+    - dataset: starcoderdata_python
+      fraction: 1.0
 validation:
   split: validation
   held_out_fraction: 0.02
@@ -36,3 +56,23 @@ validation:
       domain: code
     - dataset: ultradata_math
       domain: math
+    - dataset: stackv2
+      domain: code
+    - dataset: stackv2_html_filtered
+      domain: code
+    - dataset: github_archive_filtered
+      domain: code
+    - dataset: python_enhancement_proposals_filtered
+      domain: code
+    - dataset: ubuntu_irc_filtered
+      domain: code
+    - dataset: opc_fineweb_code_corpus
+      domain: code
+    - dataset: codex_7m_non_thinking
+      domain: code
+    - dataset: opc_annealing_corpus
+      domain: code
+    - dataset: proof_pile_2_algebraic_stack
+      domain: math
+    - dataset: starcoderdata_python
+      domain: code

@@ -1,0 +1,23 @@
+# Note: gated=auto; accept agreement on Hugging Face and pass HF_TOKEN.
+type: hf_text
+name: starcoderdata_python
+hf_repo: bigcode/starcoderdata
+subset: null
+split: train
+data_dir: python
+text_field: content
+domain: code
+license: apache-2.0
+license_field: max_stars_repo_licenses
+requires_attribution: false
+requires_hf_token: true
+filters:
+  allowed_record_licenses:
+    - cc0
+    - 0bsd
+    - mit
+    - apache-2.0
+    - bsd-2-clause
+    - bsd-3-clause
+    - isc
+    - unlicense
