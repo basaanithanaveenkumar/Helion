@@ -32,7 +32,8 @@ def test_train_config_loads_pretrain_yaml() -> None:
     assert cfg.use_gradient_checkpointing is True
     assert cfg.optimizer is not None and cfg.optimizer["type"] == "muon"
     assert cfg.save_every_steps == 10000
-    assert cfg.z_loss_coeff == 0.0
+    assert cfg.moe_aux_coeff == 0.01
+    assert cfg.z_loss_coeff == 0.0001
     assert cfg.best_metrics["val/domain_loss/code"] == "min"
 
 

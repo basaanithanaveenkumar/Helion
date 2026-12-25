@@ -174,3 +174,31 @@ def test_step_runner_strict_grad_flow_detects_disconnected_param() -> None:
     runner = _make_runner(model, cfg)
     with pytest.raises(GradientFlowError):
         runner.run_step(1, lambda: _make_distinct_microbatch(1), 0.0)
+
+
+def test_step_runner_weights_grad_accum_by_valid_tokens() -> None:
+    """Requirement: unequal valid token counts across micro-batches match one combined batch."""
+    mb1, mb2 = _make_distinct_microbatch(1), _make_distinct_microbatch(2)
+    combined = {k: torch.cat([mb1[k], mb2[k]], dim=0) for k in mb1}
+
+    torch.manual_seed(42)
+    model_accum = _build_tiny_model()
+    init_state = {k: v.detach().clone() for k, v in model_accum.state_dict().items()}
+    cfg_accum = TrainConfig(precision="fp32", max_steps=4, grad_accum_steps=2, lr=1e-3)
+    batches = iter([mb1, mb2])
+    loss_accum, _, _, _ = _make_runner(model_accum, cfg_accum).run_step(
+        step=1, next_batch_fn=lambda: next(batches), data_wait_seconds=0.0
+    )
+
+    model_full = _build_tiny_model()
+    model_full.load_state_dict(init_state)
+    cfg_full = TrainConfig(precision="fp32", max_steps=4, grad_accum_steps=1, lr=1e-3)
+    loss_full, _, _, _ = _make_runner(model_full, cfg_full).run_step(
+        step=1, next_batch_fn=lambda: combined, data_wait_seconds=0.0
+    )
+
+    assert loss_accum == pytest.approx(loss_full, rel=1e-5, abs=1e-6)
+    for (name, p_a), (_, p_f) in zip(
+        model_accum.named_parameters(), model_full.named_parameters(), strict=True
+    ):
+        assert torch.allclose(p_a, p_f, rtol=1e-4, atol=1e-5), f"Mismatch in {name}"

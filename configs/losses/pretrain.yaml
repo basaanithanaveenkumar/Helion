@@ -1,4 +1,13 @@
 # Section 9.3 loss graph: weights are applied once on `total` (weighted_sum).
+#
+# Reference loss formula (starting points relative to next-token CE = 1.0):
+#   L = 1.0 * L_CE + sum(lambda_i * L_aux,i)
+#   - next_token (CE):                 1.0
+#   - mtp (DeepSeek-V3):               0.3
+#   - z_loss (PaLM):                   0.0001 (1e-4)
+#   - router / core_router (ST-MoE):   0.001
+#   - moe_balance (Switch Transformer): 0.01
+# Cross-entropy is averaged over valid target tokens (excluding padding/masks).
 losses:
   next_token:
     type: cross_entropy
@@ -43,8 +52,8 @@ losses:
         z_loss: losses.z_loss.loss
     weights:
       next_token: 1.0
-      mtp: 0.0
+      mtp: 0.3
       router: 0.001
       core_router: 0.001
-      moe_balance: 0.001
-      z_loss: 0.0
+      moe_balance: 0.01
+      z_loss: 0.0001
