@@ -1,0 +1,127 @@
+# Helion 512M Looped MoE (Pi-Co Looped MoE ablation: 8K, d_model=1024, 17 unique / 29 effective).
+# Stack: 3 dense prelude -> 12-layer MoE core [2:8:2] (loop x2 = 24) -> 2 dense coda (~512.63M tied).
+defaults:
+  model_dim: 1024
+  vocab_size: 65536
+  max_seq_len: 8192
+  num_layers: 17
+  effective_depth: 29
+  positional_encoding: {type: rope, theta: 10000.0}
+
+blocks:
+  swa_1024_dense:
+    type: transformer_layer
+    operation_order: [norm, self_attn, norm, ffn]
+    ops:
+      norm: {type: rms_norm, eps: 1.0e-6}
+      self_attn:
+        type: sliding_window_attention
+        num_heads: 16
+        num_kv_heads: 4
+        window_size: 1024
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        output_gate: {type: sigmoid, position: post_sdpa}
+        flash_attention: auto
+        bias: false
+        dropout: 0.0
+      ffn: {type: swiglu_ffn, hidden_dim: 2816, bias: false, dropout: 0.0}
+
+  swa_2048_dense:
+    base: swa_1024_dense
+    overrides:
+      ops.self_attn.window_size: 2048
+
+  swa_1024_moe:
+    base: swa_1024_dense
+    overrides:
+      ops.ffn:
+        type: moe_ffn
+        num_routed_experts: 8
+        num_shared_experts: 1
+        top_k: 2
+        expert_hidden_dim: 1024
+        routed_scaling_factor: 1.0
+        max_loops: 4
+        router: {scoring: sigmoid, balancing: bias}
+        bias: false
+        dropout: 0.0
+
+  swa_2048_moe:
+    base: swa_1024_moe
+    overrides:
+      ops.self_attn.window_size: 2048
+
+  gqa_moe:
+    base: swa_1024_moe
+    overrides:
+      ops.self_attn:
+        type: grouped_query_attention
+        num_heads: 16
+        num_kv_heads: 4
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        output_gate: {type: sigmoid, position: post_sdpa}
+        flash_attention: auto
+        bias: false
+        dropout: 0.0
+
+  prelude_dense:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: swa_1024, type: swa_1024_dense, stack: 2}
+      - {name: swa_2048, type: swa_2048_dense}
+    outputs: {tokens: {from: swa_2048.tokens, shape: [B, T, D], dtype: floating}}
+
+  core_moe_12:
+    inputs:
+      state: {shape: [B, T, D], dtype: floating}
+      input: {shape: [B, T, D], dtype: floating}
+    sequence:
+      - {name: inject, type: normalized_add, eps: 1.0e-6, scale: 1.0, inputs: {state: state, input: input}}
+      - {name: l0, type: swa_1024_moe, stack: 2}
+      - {name: l2, type: swa_2048_moe}
+      - {name: l3, type: swa_1024_moe, stack: 2}
+      - {name: l5, type: gqa_moe}
+      - {name: l6, type: swa_1024_moe, stack: 2}
+      - {name: l8, type: swa_2048_moe}
+      - {name: l9, type: swa_1024_moe, stack: 2}
+      - {name: l11, type: gqa_moe}
+      - {name: state_norm, type: l2_norm, eps: 1.0e-6, scale: 1.0}
+    outputs:
+      state: {from: state_norm.output, shape: [B, T, D], dtype: floating}
+      l0_aux_loss: {from: l0.aux_loss, shape: [], dtype: floating}
+      l2_aux_loss: {from: l2.aux_loss, shape: [], dtype: floating}
+      l5_aux_loss: {from: l5.aux_loss, shape: [], dtype: floating}
+      l8_aux_loss: {from: l8.aux_loss, shape: [], dtype: floating}
+      l11_aux_loss: {from: l11.aux_loss, shape: [], dtype: floating}
+
+  coda_dense:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: swa_2048, type: swa_2048_dense}
+      - {name: swa_1024, type: swa_1024_dense}
+    outputs: {tokens: {from: swa_1024.tokens, shape: [B, T, D], dtype: floating}}
+
+models:
+  helion_512m_moe_looped:
+    inputs:
+      token_ids: {shape: [B, T], dtype: int64}
+    sequence:
+      - {name: embed, type: token_embedding_block}
+      - {name: prelude, type: prelude_dense}
+      - name: core
+        type: core_moe_12
+        loop: 2
+        inputs: {state: prelude.tokens, input: prelude.tokens}
+        collect: [l0_aux_loss, l2_aux_loss, l5_aux_loss, l8_aux_loss, l11_aux_loss]
+      - {name: coda, type: coda_dense, inputs: {tokens: core.state}}
+      - {name: final_norm, type: output_norm, eps: 1.0e-6}
+      - {name: lm_head, type: causal_lm_head, tie_embeddings: true, use_norm: false, logit_softcap: null}
+    outputs:
+      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
+      core_l0_aux_loss: {from: core.l0_aux_loss, shape: [2], dtype: floating}
+      core_l2_aux_loss: {from: core.l2_aux_loss, shape: [2], dtype: floating}
+      core_l5_aux_loss: {from: core.l5_aux_loss, shape: [2], dtype: floating}
+      core_l8_aux_loss: {from: core.l8_aux_loss, shape: [2], dtype: floating}
+      core_l11_aux_loss: {from: core.l11_aux_loss, shape: [2], dtype: floating}
