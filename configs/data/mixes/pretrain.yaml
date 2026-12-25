@@ -1,19 +1,20 @@
 name: pretrain
+mode: full
 seed: 42
 stages:
   stable:
     - dataset: common_corpus
-      weight: 0.25
+      fraction: 1.0
     - dataset: cosmopedia
-      weight: 0.20
+      fraction: 1.0
     - dataset: mixturevitae
-      weight: 0.20
+      fraction: 1.0
     - dataset: stackv2_edu_python
-      weight: 0.15
+      fraction: 1.0
     - dataset: ultradata_code
-      weight: 0.10
+      fraction: 1.0
     - dataset: ultradata_math
-      weight: 0.10
+      fraction: 1.0
 validation:
   split: validation
   held_out_fraction: 0.02

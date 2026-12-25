@@ -207,6 +207,8 @@ class Trainer:
                 self.ckpt_manager.save_step(
                     step, self._build_state(step), self.config.model_dump(by_alias=True)
                 )
+                if hasattr(self.train_loader, "on_checkpoint"):
+                    self.train_loader.on_checkpoint(step + 1)
         self._render_plots(steps, losses, val_steps, val_losses, last_grads, last_attn)
         return {
             "final_step": final_step, "loss_history": losses,
