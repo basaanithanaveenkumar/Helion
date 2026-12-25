@@ -1,6 +1,7 @@
 """CLI entry point ``helion-train`` for launching and resuming pretraining runs."""
 
 import argparse
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -18,7 +19,12 @@ from helion.core.nodes.recipe_runner import RecipeRunner
 from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 from helion.core.registry import MODELS
 from helion.data.datasets.packed_token_dataset import PackedTokenDataset
+from helion.data.datasets.rolling_token_dataset import RollingTokenDataset
 from helion.data.loaders.pretrain_loader import PretrainLoader
+from helion.data.loaders.rolling_batch_loader import RollingBatchLoader
+from helion.data.packing.full_dataset_streamer import FullDatasetStreamer
+from helion.data.packing.rolling_producer import RollingProducer
+from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.logging_utils.exception_handler import ExceptionHandler
 from helion.logging_utils.metric_suite import MetricSuite
 from helion.training.engine.train_config import TrainConfig
@@ -61,6 +67,38 @@ def _load_train_config(path: str | Path) -> TrainConfig:
     return TrainConfig.from_yaml(yaml_path)
 
 
+def _build_rolling_train_loader(
+    cfg: TrainConfig,
+) -> tuple[RollingBatchLoader, threading.Event, threading.Thread]:
+    """Start a background ``RollingProducer`` and return a paired ``RollingBatchLoader``."""
+    tok = HelionTokenizer.load(cfg.tokenizer_path)
+    streamer = FullDatasetStreamer(cfg.data_mix_config)
+    sources = streamer.build_sources(split="train")
+    producer = RollingProducer(
+        cache_dir=cfg.train_cache_dir,
+        budget_gb=cfg.rolling_budget_gb,
+        shard_tokens=cfg.rolling_shard_tokens,
+        seed=cfg.seed,
+    )
+    stop_event = threading.Event()
+    eos_id = getattr(tok, "eos_id", None)
+    thread = threading.Thread(
+        target=producer.produce,
+        args=(sources, tok.encode),
+        kwargs={"eos_id": eos_id, "stop_event": stop_event},
+        daemon=True,
+    )
+    thread.start()
+    rolling_ds = RollingTokenDataset(
+        cache_dir=cfg.train_cache_dir,
+        seq_len=cfg.seq_len + 1,
+        batch_size=cfg.batch_size,
+        budget_gb=cfg.rolling_budget_gb,
+    )
+    loader = RollingBatchLoader(rolling_ds)
+    return loader, stop_event, thread
+
+
 def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     """Parse ``--config``, ``--resume``, ``--max-steps`` and execute ``Trainer.train()``."""
     args = _build_parser().parse_args(argv)
@@ -76,19 +114,30 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     if not cfg.model_config_path:
         raise ConfigSchemaError("TrainConfig must specify 'model_config'.")
     model = _load_model_from_yaml(cfg.model_config_path)
-    if cfg.auto_prepare_data:
-        PretrainPreparer(
-            train_cache_dir=cfg.train_cache_dir,
-            val_cache_dir=cfg.val_cache_dir,
-            tokenizer_path=cfg.tokenizer_path,
-            data_mix_path=cfg.data_mix_config,
-            seq_len=cfg.seq_len,
-            seed=cfg.seed,
-        ).ensure_ready()
-    train_ds = PackedTokenDataset(cfg.train_cache_dir)
-    train_loader = PretrainLoader(train_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=True)
+    stop_event: threading.Event | None = None
+    producer_thread: threading.Thread | None = None
+    if cfg.use_rolling_cache:
+        logger.info(
+            f"Enabling rolling full-dataset cache at '{cfg.train_cache_dir}' "
+            f"(budget={cfg.rolling_budget_gb}GB, shard_tokens={cfg.rolling_shard_tokens})."
+        )
+        train_loader, stop_event, producer_thread = _build_rolling_train_loader(cfg)
+    else:
+        if cfg.auto_prepare_data:
+            PretrainPreparer(
+                train_cache_dir=cfg.train_cache_dir,
+                val_cache_dir=cfg.val_cache_dir,
+                tokenizer_path=cfg.tokenizer_path,
+                data_mix_path=cfg.data_mix_config,
+                seq_len=cfg.seq_len,
+                seed=cfg.seed,
+            ).ensure_ready()
+        train_ds = PackedTokenDataset(cfg.train_cache_dir)
+        train_loader = PretrainLoader(
+            train_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=True
+        )
     val_loader = None
-    if cfg.val_cache_dir:
+    if cfg.val_cache_dir and not cfg.use_rolling_cache:
         val_dir = Path(cfg.val_cache_dir)
         if not val_dir.is_dir():
             raise FileNotFoundError(f"Validation cache directory not found: {val_dir}")
@@ -105,7 +154,13 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
         val_loader=val_loader,
         metric_suite=suite,
     )
-    summary = trainer.train()
+    try:
+        summary = trainer.train()
+    finally:
+        if stop_event is not None:
+            stop_event.set()
+        if producer_thread is not None:
+            producer_thread.join(timeout=5.0)
     logger.info(f"Training completed at step {summary['final_step']} -> {summary['ckpt_dir']}.")
     return 0
 
