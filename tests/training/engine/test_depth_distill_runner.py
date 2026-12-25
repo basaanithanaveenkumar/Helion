@@ -58,6 +58,7 @@ def test_depth_distill_runner_step_updates_weights_and_teacher_no_grad() -> None
         "loss",
         "distill_loss",
         "ce_loss",
+        "learning_rate",
         "grad_norm",
         "student_loops",
         "teacher_loops",

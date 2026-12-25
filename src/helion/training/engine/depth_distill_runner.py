@@ -84,10 +84,12 @@ class DepthDistillRunner:
         grad_norm = float(torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip).item())
         self.scaler.step(self.optimizer)
         self.scaler.update()
+        lr = float(self.optimizer.param_groups[0]["lr"])
         return {
             "loss": float(total_loss.detach().item()),
             "distill_loss": float(distill_loss.detach().item()),
             "ce_loss": float(ce_loss.detach().item()),
+            "learning_rate": lr,
             "grad_norm": grad_norm,
             "student_loops": float(self.config.student_loops),
             "teacher_loops": float(self.config.teacher_loops),
