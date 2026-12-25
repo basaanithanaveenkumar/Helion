@@ -13,8 +13,8 @@ from helion.data.packing.full_dataset_streamer import FullDatasetStreamer
 from helion.data.packing.rolling_producer import RollingProducer
 
 
-def test_reads_pretrain_mix_full_mode_and_sixteen_datasets() -> None:
-    """Real pretrain.yaml has mode=full, all 16 datasets, and 2% held-out validation."""
+def test_reads_pretrain_mix_full_mode_and_thirteen_datasets() -> None:
+    """Real pretrain.yaml has mode=full, all 13 datasets, and 2% held-out validation."""
     mix_path = Path("configs/data/mixes/pretrain.yaml")
     raw = yaml.safe_load(mix_path.read_text(encoding="utf-8"))
     assert raw["mode"] == "full"
@@ -28,12 +28,9 @@ def test_reads_pretrain_mix_full_mode_and_sixteen_datasets() -> None:
         "ultradata_code",
         "ultradata_math",
         "stackv2",
-        "stackv2_html_filtered",
         "github_archive_filtered",
         "python_enhancement_proposals_filtered",
-        "ubuntu_irc_filtered",
         "opc_fineweb_code_corpus",
-        "codex_7m_non_thinking",
         "opc_annealing_corpus",
         "proof_pile_2_algebraic_stack",
         "starcoderdata_python",
