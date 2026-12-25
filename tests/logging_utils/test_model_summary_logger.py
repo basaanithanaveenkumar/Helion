@@ -1,4 +1,4 @@
-"""Unit tests for ModelSummaryLogger parameter grouping and startup YAML logging."""
+"""Unit tests for ModelSummaryLogger parameter grouping, tied detection, and YAML logging."""
 
 import torch.nn as nn
 from loguru import logger
@@ -7,8 +7,8 @@ from helion.logging_utils.model_summary_logger import ModelSummaryLogger
 from helion.training.engine.train_config import TrainConfig
 
 
-def test_model_summary_logger_groups_trainable_and_frozen_and_logs_yaml() -> None:
-    """Groups top-level module params accurately and emits YAML hyperparameters."""
+def test_model_summary_logger_formats_table_and_tied_weights() -> None:
+    """Groups params, detects tied storage, formats box table, and emits YAML hyperparameters."""
 
     class _Stub(nn.Module):
         def __init__(self) -> None:
@@ -16,20 +16,25 @@ def test_model_summary_logger_groups_trainable_and_frozen_and_logs_yaml() -> Non
             self.embed = nn.Embedding(10, 4)
             self.head = nn.Linear(4, 2, bias=False)
             self.head.weight.requires_grad = False
+            self.tied = nn.Linear(4, 10, bias=False)
+            self.tied.weight = self.embed.weight
 
-    summary = ModelSummaryLogger.summarize_parameters(_Stub())
+    stub = _Stub()
+    summary = ModelSummaryLogger.summarize_parameters(stub)
     assert summary["embed"] == (40, 0)
     assert summary["head"] == (0, 8)
+    assert summary["tied"] == (40, 0)
 
     messages: list[str] = []
     hid = logger.add(messages.append, format="{message}")
     try:
-        ModelSummaryLogger.log_startup(_Stub(), TrainConfig(max_steps=123, pure_bf16=True))
+        ModelSummaryLogger.log_startup(stub, TrainConfig(max_steps=123, pure_bf16=True))
     finally:
         logger.remove(hid)
     joined = "\n".join(messages)
     assert "max_steps: 123" in joined
     assert "pure_bf16: true" in joined
-    assert "embed: trainable=40 | non_trainable=0" in joined
-    assert "head: trainable=0 | non_trainable=8" in joined
-    assert "TOTAL: trainable=40 | non_trainable=8 | all=48" in joined
+    assert "Model Parameter Summary" in joined
+    assert "embed" in joined and "40" in joined
+    assert "tied -> embed" in joined
+    assert "TOTAL (uniq)" in joined and "│           40 │             8 │ 100.0% │" in joined
