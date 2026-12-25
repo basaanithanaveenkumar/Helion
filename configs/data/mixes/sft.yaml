@@ -1,0 +1,39 @@
+name: sft
+seed: 42
+anneal_start_fraction: 0.0
+stages:
+  stable:
+    - dataset: smoltalk2
+      weight: 0.30
+    - dataset: mixture_of_thoughts
+      weight: 0.25
+    - dataset: nemotron_sft_math_v4
+      weight: 0.15
+    - dataset: nemotron_sft_swe_v3
+      weight: 0.12
+    - dataset: nemotron_agentic_v1
+      weight: 0.10
+    - dataset: nemotron_sft_cuda_v1
+      weight: 0.03
+    - dataset: ultrachat_200k
+      weight: 0.05
+  anneal:
+    - dataset: smoltalk2
+      weight: 0.35
+    - dataset: mixture_of_thoughts
+      weight: 0.25
+    - dataset: openr1_math_220k
+      weight: 0.15
+    - dataset: nemotron_sft_swe_v3
+      weight: 0.15
+    - dataset: nemotron_agentic_v1
+      weight: 0.10
+validation:
+  split: validation
+  held_out_fraction: 0.01
+  cache_dir: data/cache/tokens/pretrain_val
+  domains: [english, code, math]
+  sources:
+    - {dataset: fineweb_edu, domain: english}
+    - {dataset: stackv2_edu_python, domain: code}
+    - {dataset: finemath_3plus, domain: math}

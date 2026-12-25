@@ -1,0 +1,11 @@
+# Stage 3 SFT: Open-R1 Mixture-of-Thoughts (~350K long-CoT traces, Apache-2.0).
+type: hf_text
+name: mixture_of_thoughts
+hf_repo: open-r1/Mixture-of-Thoughts
+subset: all
+split: train
+text_field: messages
+domain: math
+license: apache-2.0
+requires_attribution: false
+filters: {}

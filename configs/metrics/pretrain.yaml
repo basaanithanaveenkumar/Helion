@@ -1,91 +1,130 @@
-# Config-driven metric selection for Helion pretraining.
+# Config-driven 3-tier staggered metric selection for Helion pretraining.
 # Every metric is registered in METRICS and explicitly declares console vs TensorBoard logging.
+# Tier 1 (every 10 steps): hot-loop heartbeat.
+# Tier 2 (every 200-500 steps): internal stability & quantization probes.
+# Conditional tags (every 100-250 steps): MoE / MTP / loop stats.
 metrics:
+  # --- Tier 1: Training Losses & Quality (every 100 steps) ---
+  - type: loss_ce
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 100
+  - type: next_token_error_rate
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 100
+  - type: perplexity
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 100
   - type: bits_per_byte
     log_console: true
     log_tensorboard: true
-    every_n_steps: 10
-  - type: perplexity
-    log_console: false
+    every_n_steps: 100
+  - type: learning_rate
+    log_console: true
     log_tensorboard: true
-    every_n_steps: 10
-  - type: next_token_error_rate
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
-  - type: domain_loss
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
-  - type: mtp_offset_loss
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
+    every_n_steps: 100
+  # --- System & Stability Heartbeat (every 500 steps) ---
   - type: gradient_norm
     log_console: true
     log_tensorboard: true
-    every_n_steps: 10
-  - type: update_to_weight_ratio
+    every_n_steps: 500
+  - type: clip_fraction
     log_console: false
     log_tensorboard: true
-    every_n_steps: 10
-  - type: learning_rate
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
+    every_n_steps: 500
+    params:
+      max_grad_norm: 1.0
+      window: 100
   - type: non_finite_count
     log_console: true
     log_tensorboard: true
-    every_n_steps: 10
-  - type: loss_spike
+    every_n_steps: 500
+  - type: valid_token_fraction
     log_console: false
     log_tensorboard: true
-    every_n_steps: 10
-    params:
-      spike_factor: 3.0
-  - type: attention_logit_max
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
-  - type: activation_stats
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
-  - type: expert_load
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
-  - type: domain_mix
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
+    every_n_steps: 500
   - type: throughput
     log_console: true
     log_tensorboard: true
-    every_n_steps: 10
+    every_n_steps: 500
   - type: peak_memory
     log_console: true
     log_tensorboard: true
-    every_n_steps: 10
+    every_n_steps: 500
   - type: data_loader_wait
     log_console: false
     log_tensorboard: true
-    every_n_steps: 10
-  - type: tokens_seen
-    log_console: false
+    every_n_steps: 500
+  - type: step_window_time
+    log_console: true
     log_tensorboard: true
-    every_n_steps: 10
-  - type: estimated_flops
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
-  - type: gpu_utilization
-    log_console: false
-    log_tensorboard: true
-    every_n_steps: 10
+    every_n_steps: 2000
     params:
-      gpu_poll_seconds: 2.0
+      window_steps: 2000
+  - type: sample_window_time
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 500
+    params:
+      window_samples: 1000
+  # --- Tier 2: Internal Stability & Quantization Probes (every 250-500 steps) ---
+  - type: attention_logit_max
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 250
+  - type: activation_stats
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 250
+  - type: update_to_weight_ratio
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 250
+  - type: loss_spike
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 250
+    params:
+      spike_factor: 3.0
+  - type: quantization_health
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 500
+  # --- Conditional Architecture Tags (every 100-250 steps) ---
+  - type: expert_load
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 100
+  - type: mtp_offset_loss
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 100
   - type: expected_loop_depth
     log_console: false
     log_tensorboard: true
-    every_n_steps: 10
+    every_n_steps: 100
+  # --- Domain mix / counters (low cadence) ---
+  - type: domain_loss
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 250
+  - type: domain_mix
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 500
+  - type: tokens_seen
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 100
+  - type: estimated_flops
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 500
+  - type: gpu_utilization
+    log_console: false
+    log_tensorboard: true
+    every_n_steps: 100
+    params:
+      gpu_poll_seconds: 2.0

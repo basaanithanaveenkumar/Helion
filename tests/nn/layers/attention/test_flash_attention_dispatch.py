@@ -29,3 +29,16 @@ def test_select_backend_cpu_uses_sdpa_and_runs_causal() -> None:
     out = dispatch.forward(q, k, v, is_causal=True)
     assert out.shape == (2, 4, 8, 16)
     assert torch.isfinite(out).all()
+
+
+def test_sdpa_bool_attn_mask_matches_causal() -> None:
+    """Passing a lower-triangular bool attn_mask matches is_causal=True on SDPA."""
+    torch.manual_seed(7)
+    dispatch = FlashAttentionDispatch(torch.device("cpu"), mode="sdpa", layer_name="swa")
+    q = torch.randn(2, 4, 8, 16)
+    k = torch.randn(2, 4, 8, 16)
+    v = torch.randn(2, 4, 8, 16)
+    causal_bool = torch.tril(torch.ones(8, 8, dtype=torch.bool))[None, None, :, :]
+    out_causal = dispatch.forward(q, k, v, is_causal=True)
+    out_masked = dispatch.forward(q, k, v, is_causal=True, attn_mask=causal_bool)
+    torch.testing.assert_close(out_masked, out_causal, atol=1e-6, rtol=1e-6)

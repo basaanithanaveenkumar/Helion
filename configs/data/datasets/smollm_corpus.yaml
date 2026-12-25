@@ -1,0 +1,11 @@
+# Stage 1 Pretraining: HuggingFaceTB SmolLM corpus (~265B tokens, ODC-By 1.0).
+type: hf_text
+name: smollm_corpus
+hf_repo: HuggingFaceTB/smollm-corpus
+subset: fineweb-edu-dedup
+split: train
+text_field: text
+domain: english
+license: odc-by
+requires_attribution: true
+filters: {}

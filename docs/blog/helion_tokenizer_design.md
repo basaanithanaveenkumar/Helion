@@ -14,6 +14,13 @@ We switched Helion's pre-tokenizer to the **Mistral Tekken pattern** (`Byte-Leve
 - **Math:** `3.2861` → **`3.5693` bytes/token** (**+8.62%**)
 - **Overall:** **`4.0335` bytes/token**, **`65,043 / 65,280` (99.64%)** regular slots used, **`0` unfilled slots**, **`7/7`** lossless round-trip & prompt-injection checks passed.
 
+## How
+1. **Stream & clean once to disk:** Pull 5 GB each from `fineweb_edu`, `stackv2_edu_python` (Python shards `0074..0082` via streaming JSONL fallback), and `finemath_3plus`. Cap every document at **8 KB**, drop lines with **>200 consecutive non-whitespace characters**, and split out **50 MB/domain** held-out data (`100`th-doc stride).
+2. **Train in Rust without Python buffering:** Call Hugging Face `tokenizers`' `backend.train(files=...)` with `TEKKEN_PATTERN`, `ByteLevel(add_prefix_space=False, use_regex=False)`, `normalizer=None`, `vocab_size=65280`, `min_frequency=50`.
+3. **Append the contiguous special block:** Attach the 256 special/reserved slots at `65,280..65,535` with `lstrip=rstrip=normalized=False` and `special=True`.
+4. **Verify & freeze:** Measure held-out bytes/token, single-threaded encode throughput, unused regular slots (`99.64%` used), tail tokens (`65,080..65,279`), and 7 lossless round-trip + prompt-injection checks. Pin `TEKKEN_PATTERN`, `data_hash`, `min_frequency`, and `seed` in `outputs/tokenizer_final/manifest.json`.
+5. **Reuse automatically:** `PretrainPreparer` loads `outputs/tokenizer_final/tokenizer.json` directly so pretraining never retrains or drifts.
+
 ---
 
 ## Building the Idea From Scratch
@@ -36,6 +43,16 @@ flowchart LR
     D --> E["BPE Merges (0..65,279)"]
     E --> F["Special/Reserved Block (65,280..65,535)"]
 ```
+
+## Core Design Principles (Checklist)
+- **Lossless:** `decode(encode(x))` returns exact `x` across Unicode, math, Indic/CJK, emoji, code indentation, and control bytes.
+- **Representative:** Balanced `5 GB / 5 GB / 5 GB` English, Python, and Math sample matching our pretraining domains.
+- **Efficient, not bloated:** `65,536` gives high compression across 1B–8B without wasting 33–54% of smaller models on embeddings.
+- **No silent normalization:** Explicitly `normalizer: null` (never NFKC).
+- **Safe special tokens:** 256 contiguous tail slots (`id >= 65280`), user text never encodes into them, `lstrip=rstrip=normalized=False`.
+- **Clean input hygiene:** 8 KB doc cap, >200-char non-whitespace junk line filter, `min_frequency=50`.
+- **Reproducible & frozen early:** `TEKKEN_PATTERN`, `data_hash`, `min_frequency`, and `seed` pinned in `manifest.json`.
+- **Hardware-aligned:** `65,536` is an exact multiple of 64, 128, and 512 for tensor-core efficiency.
 
 ## Key Design Decisions & Why
 
@@ -75,6 +92,59 @@ At `15 GB` with `min_frequency=50`, the final regular tokens are clean domain en
 - Math/LaTeX: `\displaystyle`, `Ġ\}$`, `Monte`, `Coverage`, `Composition`
 - Code/Systems: `Ġbfs`, `Ġenums`, `.configs`, `.servers`, `controllers`, `_ADD`, `_SPEC`, `_trig`
 - Prose/Science: `Ġflavonoids`, `ĠMonterey`, `Ġpodcasts`, `Ġattainable`, `Ġcivilized`, `Ġpurposeful`
+
+## Separate Commands (Tokenizer Never Trains Inside Pretraining)
+`PretrainPreparer` **only loads** the frozen tokenizer (`outputs/tokenizer_final/tokenizer.json`) and raises `FileNotFoundError` if it is missing. Run these steps separately:
+
+```bash
+# 1. Train a single 64k Byte-Level Tekken tokenizer
+uv run helion-tokenizer train --config configs/tokenizer/train.yaml
+
+# 2. Optional Stage 1 comparison study (16k / 32k / 64k / 128k)
+uv run helion-tokenizer study --config configs/tokenizer/stage1_study.yaml
+
+# 3. Pack offline memmap token shards using the frozen tokenizer
+uv run helion-tokenizer pack --config configs/tokenizer/pack.yaml
+
+# 4. Run pretraining (reuses outputs/tokenizer_final/tokenizer.json automatically)
+uv run helion-train --config configs/training/pretrain/config.yaml
+```
+
+## Baseline Comparison vs. Qwen2.5 (2.3× Larger Vocab)
+Measured on the identical first `2 MB`/domain of held-out `fineweb_edu`, `stackv2_edu_python`, and `finemath_3plus`:
+
+| Domain | Helion Pure Tekken (`65,536`) | Qwen2.5 (`151,665`) | Diff |
+| :--- | ---: | ---: | ---: |
+| **English** | **`4.7028` B/tok** | `4.7197` B/tok | `-0.36%` |
+| **Python Code** | **`3.9101` B/tok** | `4.0270` B/tok | `-2.90%` |
+| **Math** | **`3.5081` B/tok** | `3.5292` B/tok | `-0.60%` |
+
+At **43% of Qwen2.5's vocabulary size**, Helion Pure Tekken 64k is virtually tied on English and Math.
+
+## Non-English Leakage Audit (`0..65,279`)
+Scanning decoded regular tokens in `outputs/tokenizer_final/tokenizer.json` caught **`1,433` non-English tokens (2.20% of the regular vocab)**:
+
+| Script | Count | Action |
+| :--- | ---: | :--- |
+| CJK (Han/Kana/Hangul) | `1,057` | Filter non-English docs/comments before retraining |
+| Cyrillic | `276` | Filter non-English docs/comments before retraining |
+| Arabic | `45` | Filter non-English docs/comments before retraining |
+| Devanagari | `55` | Filter non-English docs/comments before retraining |
+| **Greek / Math** | **`90`** | **KEEP** (needed for math/science; never ASCII-only!) |
+
+## 60 GB Benchmark Status (In Progress)
+We have extended the local stratified corpus to **60.00 GB total** (preserving the original 5 GB prefixes and 50 MB/domain held-out sets untouched):
+
+| Domain | Corpus File | Total Size (Bytes) | New Docs Added | Extension Time |
+| :--- | :--- | ---: | ---: | ---: |
+| English | `data/cache/tokenizer_corpus/english.txt` | `20,000,000,637` | `5,578,461` | `1,567.1s` |
+| Python Code | `data/cache/tokenizer_corpus/code.txt` | `20,000,001,394` | `6,124,358` | `2,533.8s` |
+| Math | `data/cache/tokenizer_corpus/math.txt` | `20,000,004,007` | `5,334,712` | `1,769.8s` |
+
+- **Next (pending execution — paused on command permission timeout):**
+  1. Train & evaluate `tekken_64k` (`65,280` regular merges, `min_frequency=100`) and `super_bpe_64k` (`60,280` Stage 1 + up to `5,000` Stage 2 merges) on the full 60 GB corpus (`outputs/tokenizer_compare_60gb/`).
+  2. Run the ~51M-param tied-embedding `HelionLM` (`bf16`, RTX 3060) proxy bits-per-byte (BPB) comparison on identical byte slices (`15 MB/domain` train, `1.5 MB/domain` val).
+- **No 60 GB training or BPB numbers exist yet**; they will be added here as soon as those two scripts run.
 
 ## Honest Limits & Open Work
 - **SuperBPE A/B not yet finished:** Our pure-Python Stage 2 `MergeContinuation` trainer ran for 25+ minutes on 60 MB before a server restart stopped it. Pure Tekken is frozen as the low-risk production default; a fast Rust/C++ Stage 2 A/B test (`60,280 Tekken + 5,000 SuperBPE`) remains open.

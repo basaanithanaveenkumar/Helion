@@ -20,3 +20,7 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
    Introduces `LoopedHelionLM` (`2 + 4x8 + 2`, parameter-free `add` injection, pre/post `L2Norm`, truncated BPTT=4, opt-in adaptive halting) with measured RTX 3060 `bf16` comparison numbers.
 8. **[Designing & Freezing Helion's 64k Byte-Level Tekken Tokenizer](helion_tokenizer_design.md)**
    Explains switching to the Mistral Tekken regex, pinning manifests, no NFKC normalization, 15 GB (5 GB × 3) training, held-out results (`4.71` EN / `3.98` Code / `3.57` Math B/tok; `99.64%` vocab used), tail inspection, and honest limits.
+9. **[Fitting 8K-Context `helion_1b` Pretraining on a 12 GB RTX 3060](fitting_8k_pretrain_on_12gb.md)**
+   Walks through cutting transient 8K VRAM spikes from `4.00 GiB` (eager attention) to `2.00 GiB` (unchunked CE) to `256.00 MiB` (chunked `fp32` CE), optional fused-kernel `weights` ports, gradient checkpointing, and the remaining `fp32` master-weight/optimizer budget.
+10. **[Bounded Rolling Token Cache & Pi-Co (512M) Token Budget](rolling_token_cache_and_pico_tokens.md)**
+    Explains `RollingManifest`, `RollingProducer`, and `RollingTokenDataset` (`budget_gb`, SHA-256 `manifest.jsonl`, evict-after-checkpoint safety, `stall_s`), plus the updated `20,000`-step (`1.31B` token) Pi-Co ablation schedule and Chinchilla reference.

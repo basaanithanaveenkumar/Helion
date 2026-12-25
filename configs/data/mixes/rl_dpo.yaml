@@ -1,0 +1,31 @@
+name: rl_dpo
+seed: 42
+anneal_start_fraction: 0.0
+stages:
+  stable:
+    - dataset: helpsteer3
+      weight: 0.30
+    - dataset: ultrafeedback_binarized
+      weight: 0.25
+    - dataset: dapo_math_17k
+      weight: 0.20
+    - dataset: verifiable_coding_python
+      weight: 0.15
+    - dataset: nemotron_rl_nano_blend
+      weight: 0.10
+  anneal:
+    - dataset: dapo_math_17k
+      weight: 0.40
+    - dataset: verifiable_coding_python
+      weight: 0.35
+    - dataset: nemotron_rl_nano_blend
+      weight: 0.25
+validation:
+  split: validation
+  held_out_fraction: 0.01
+  cache_dir: data/cache/tokens/pretrain_val
+  domains: [english, code, math]
+  sources:
+    - {dataset: fineweb_edu, domain: english}
+    - {dataset: stackv2_edu_python, domain: code}
+    - {dataset: finemath_3plus, domain: math}

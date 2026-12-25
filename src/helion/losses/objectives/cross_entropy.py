@@ -1,5 +1,6 @@
 """Masked cross-entropy objective returning scalar loss and per-token losses."""
 
+import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
@@ -22,10 +23,11 @@ class CrossEntropyLoss(nn.Module):
         PortSpec("per_token_loss", ("B", "T"), "floating"),
     )
 
-    def __init__(self, ignore_index: int = -100) -> None:
-        """Configure ignored label index."""
+    def __init__(self, ignore_index: int = -100, chunk_size: int = 1024) -> None:
+        """Configure ignored label index and fp32 logit chunk size to bound peak VRAM."""
         super().__init__()
         self.ignore_index = ignore_index
+        self.chunk_size = chunk_size
 
     def forward(
         self,
@@ -34,13 +36,26 @@ class CrossEntropyLoss(nn.Module):
         loss_mask: Tensor | None = None,
     ) -> dict[str, Tensor]:
         """Return ``{"loss": (), "per_token_loss": (B, T)}``."""
-        # Step 1: compute unreduced cross-entropy in float32 for numerical stability.
+        # Step 1: compute unreduced cross-entropy in float32 (chunked to cap peak VRAM).
         batch_size, seq_len, vocab_size = logits.shape
-        flat_logits = logits.float().reshape(-1, vocab_size)  # (B * T, V)
+        flat_logits = logits.reshape(-1, vocab_size)  # (B * T, V)
         flat_labels = labels.long().reshape(-1)  # (B * T,)
-        raw_loss = F.cross_entropy(
-            flat_logits, flat_labels, ignore_index=self.ignore_index, reduction="none"
-        )  # (B * T,)
+        num_tokens = flat_logits.size(0)
+        if self.chunk_size > 0 and num_tokens > self.chunk_size:
+            chunks = [
+                F.cross_entropy(
+                    flat_logits[start : start + self.chunk_size].float(),
+                    flat_labels[start : start + self.chunk_size],
+                    ignore_index=self.ignore_index,
+                    reduction="none",
+                )
+                for start in range(0, num_tokens, self.chunk_size)
+            ]
+            raw_loss = torch.cat(chunks, dim=0)  # (B * T,)
+        else:
+            raw_loss = F.cross_entropy(
+                flat_logits.float(), flat_labels, ignore_index=self.ignore_index, reduction="none"
+            )  # (B * T,)
         per_token = raw_loss.view(batch_size, seq_len)  # (B, T)
         # Step 2: combine ignore_index validity mask with optional user loss_mask.
         valid = (labels != self.ignore_index).float()  # (B, T)

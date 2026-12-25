@@ -1,0 +1,11 @@
+# Stage 3 SFT: NVIDIA Nemotron-SFT-SWE-v3 (238K trajectories, CC-BY-4.0).
+type: hf_text
+name: nemotron_sft_swe_v3
+hf_repo: nvidia/Nemotron-SFT-SWE-v3
+subset: null
+split: train
+text_field: messages
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

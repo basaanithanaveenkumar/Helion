@@ -1,0 +1,11 @@
+# Tier 1 Nemotron: CC-BY-4.0 math dialogues derived from ODC-By OpenWebMath.
+type: hf_text
+name: nemotron_mind
+hf_repo: nvidia/Nemotron-MIND
+subset: null
+split: train
+text_field: text
+domain: math
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

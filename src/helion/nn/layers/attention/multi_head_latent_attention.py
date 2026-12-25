@@ -23,7 +23,7 @@ class MultiHeadLatentAttention(AttentionBase):
     )
     output_ports = (
         PortSpec("output", ("B", "T", "D"), "floating"),
-        PortSpec("weights", ("B", "H", "T", "T"), "floating"),
+        PortSpec("weights", ("B", "H", "T", "T"), "floating", optional=True),
         PortSpec("kv_latent", ("B", "T", "R"), "floating"),
         PortSpec("query", ("B", "H", "T", "d_qk"), "floating"),
         PortSpec("key", ("B", "H", "T", "d_qk"), "floating"),
@@ -142,19 +142,29 @@ class MultiHeadLatentAttention(AttentionBase):
         # Step 2: compute decoupled RoPE query and compressed KV tensors.
         query = self._project_query(tokens)  # (B, H, T, d_nope + d_rope)
         kv_latent, key, value = self._project_kv(tokens)  # (B,T,r), (B,H,T,d_qk), (B,H,T,d_v)
-        # Step 3: build causal and optional user masks.
-        causal_mask = (
-            self._build_causal_mask(seq_len, tokens.device, tokens.dtype)
-            if self.is_causal
-            else None
-        )  # (1, 1, T, T) or None
-        user_mask = self._prepare_mask(
-            attention_mask, batch_size, seq_len, tokens.device, tokens.dtype
-        )  # (B, H, T, T) or None
-        combined_mask = self._combine_masks(causal_mask, user_mask)  # (B, H, T, T) or None
-        # Step 4: compute scaled dot-product attention and project output.
-        scale = 1.0 / math.sqrt(self.qk_head_dim)
-        attended, weights = self._compute_attention(query, key, value, scale, mask=combined_mask)
+        # Step 3: run fused FA4/FA2/SDPA on CUDA when no external mask is requested.
+        use_fast = (
+            query.is_cuda and attention_mask is None and self.fa_dispatch.mode != "off"
+        )
+        if use_fast:
+            drop_p = self.dropout if self.training else 0.0
+            attended = self.fa_dispatch.forward(
+                query, key, value, is_causal=self.is_causal, dropout_p=drop_p
+            )  # (B, H, T, d_v)
+            weights = query.new_empty(0)  # placeholder; fused kernel does not materialize (B,H,T,T)
+        else:
+            causal_mask = (
+                self._build_causal_mask(seq_len, tokens.device, tokens.dtype)
+                if self.is_causal
+                else None
+            )  # (1, 1, T, T) or None
+            user_mask = self._prepare_mask(
+                attention_mask, batch_size, seq_len, tokens.device, tokens.dtype
+            )  # (B, H, T, T) or None
+            combined_mask = self._combine_masks(causal_mask, user_mask)  # (B, H, T, T) or None
+            scale = 1.0 / math.sqrt(self.qk_head_dim)
+            attended, weights = self._compute_attention(query, key, value, scale, mask=combined_mask)  # noqa: E501
+        # Step 4: merge heads, apply optional sigmoid gate, and project output.
         merged = attended.transpose(1, 2).contiguous().view(batch_size, seq_len, -1)  # (B,T,H*d_v)
         if self.output_gate is not None:
             merged = merged * torch.sigmoid(self.output_gate(tokens))  # (B, T, H*d_v) sigmoid gate

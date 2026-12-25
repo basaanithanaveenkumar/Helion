@@ -1,0 +1,11 @@
+# Stage 4 DPO/APO: HuggingFaceH4 UltraFeedback Binarized (~64K pairs, MIT).
+type: hf_text
+name: ultrafeedback_binarized
+hf_repo: HuggingFaceH4/ultrafeedback_binarized
+subset: null
+split: train_prefs
+text_field: chosen
+domain: english
+license: mit
+requires_attribution: false
+filters: {}

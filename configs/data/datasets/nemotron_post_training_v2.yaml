@@ -1,0 +1,23 @@
+# Tier 2 Nemotron: CC-BY-4.0 post-training SFT/RL (filter out CC-BY-SA StackOverflow rows).
+# Disabled by default: gated HF repo + review Qwen/DeepSeek teacher notices before commercial release.
+type: hf_text
+name: nemotron_post_training_v2
+hf_repo: nvidia/Nemotron-Post-Training-Dataset-v2
+subset: null
+split: train
+text_field: messages
+domain: english
+license: cc-by-4.0
+license_field: license
+enabled: false
+requires_attribution: true
+filters:
+  allowed_record_licenses:
+    - cc0
+    - public-domain
+    - mit
+    - apache-2.0
+    - bsd-2-clause
+    - bsd-3-clause
+    - odc-by
+    - cc-by-4.0

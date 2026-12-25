@@ -15,9 +15,11 @@ from helion.logging_utils.console_logger import ConsoleLogger
 from helion.logging_utils.log_setup import configure_logging
 from helion.logging_utils.logging_config import LoggingConfig
 from helion.logging_utils.metric_suite import MetricSuite
+from helion.logging_utils.model_summary_logger import ModelSummaryLogger
 from helion.logging_utils.tensor_board_logger import TensorBoardLogger
 from helion.training.checkpointing.checkpoint_manager import CheckpointManager
 from helion.training.checkpointing.rng_state import RngState
+from helion.training.engine.model_preparer import ModelPreparer
 from helion.training.engine.step_runner import StepRunner
 from helion.training.engine.train_config import TrainConfig
 from helion.training.optimizers import AdamWBuilder, MuonBuilder  # noqa: F401
@@ -39,6 +41,9 @@ class Trainer:
             "total_steps": config.max_steps, "warmup_fraction": config.warmup_fraction,
             "min_lr_ratio": config.min_lr_ratio,
         }
+        if sched_cfg.get("type") == "warmup_cosine":
+            sched_cfg.setdefault("base_lr", opt_cfg.get("lr", config.lr))
+            sched_cfg.setdefault("total_steps", config.max_steps)
         return OPTIMIZERS.build(opt_cfg).build(self.model), SCHEDULES.build(sched_cfg)
 
     def __init__(
@@ -54,10 +59,7 @@ class Trainer:
         self.output_dir = Path(config.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         RngState.seed_all(config.seed)
-        self.model = model.to(self.device)
-        for attr in ("use_gradient_checkpointing", "checkpoint_every_n_layers"):
-            if hasattr(self.model, attr):
-                setattr(self.model, attr, getattr(config, attr))
+        self.model = ModelPreparer.prepare(model, config, self.device)
         self.train_loader, self.val_loader = train_loader, val_loader
         self.domain_names = domain_names or self._infer_domain_names(train_loader)
         self.optimizer, self.scheduler = self._init_opt_and_schedule(config)
@@ -191,6 +193,7 @@ class Trainer:
         console, tb = ConsoleLogger("train"), TensorBoardLogger(self.output_dir / "tb")
         self.metric_suite.start()
         start_step = self._restore(self.config.resume_from) if self.config.resume_from else 0
+        ModelSummaryLogger.log_startup(self.model, self.config)
         logger.info(f"Starting Helion training from step {start_step} to {self.config.max_steps}.")
         try:
             return self._run_loop(start_step, console, tb)

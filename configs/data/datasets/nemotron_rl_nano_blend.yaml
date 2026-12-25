@@ -1,0 +1,11 @@
+# Stage 4 RLVR: NVIDIA Nemotron-3-Nano RL training blend (58K prompts, CC-BY-4.0).
+type: hf_text
+name: nemotron_rl_nano_blend
+hf_repo: nvidia/Nemotron-3-Nano-RL-Training-Blend
+subset: null
+split: train
+text_field: prompt
+domain: english
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

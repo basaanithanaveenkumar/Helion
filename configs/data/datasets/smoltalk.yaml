@@ -1,0 +1,11 @@
+# Stage 3 SFT: HuggingFaceTB SmolTalk (~1.1M conversations, Apache-2.0).
+type: hf_text
+name: smoltalk
+hf_repo: HuggingFaceTB/smoltalk
+subset: all
+split: train
+text_field: messages
+domain: english
+license: apache-2.0
+requires_attribution: false
+filters: {}

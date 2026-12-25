@@ -32,6 +32,12 @@ dev = [
 eval = [
     "lm-eval>=0.4",
 ]
+fa2 = [
+    "flash-attn>=2.7; sys_platform == 'linux'",
+]
+fa4 = [
+    "flash-attn-4>=4.0.0b1; sys_platform == 'linux'",
+]
 
 [project.scripts]
 helion-train = "helion.cli.train:main"

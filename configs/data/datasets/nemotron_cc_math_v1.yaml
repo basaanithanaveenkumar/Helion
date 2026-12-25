@@ -1,0 +1,13 @@
+# Tier 3 Nemotron: NVIDIA Open Data License (133B math tokens; gated HF repo).
+# Commercial model training & ownership allowed; NO raw dataset redistribution.
+type: hf_text
+name: nemotron_cc_math_v1
+hf_repo: nvidia/Nemotron-CC-Math-v1
+subset: null
+split: train
+text_field: text
+domain: math
+license: gated
+enabled: false
+requires_attribution: true
+filters: {}

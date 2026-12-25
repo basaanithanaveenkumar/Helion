@@ -1,0 +1,11 @@
+# Stage 2 Mid-Training: HuggingFaceFW FinePhrase synthetic rephrased web corpus (ODC-By 1.0).
+type: hf_text
+name: finephrase
+hf_repo: HuggingFaceFW/finephrase
+subset: null
+split: train
+text_field: text
+domain: english
+license: odc-by
+requires_attribution: true
+filters: {}

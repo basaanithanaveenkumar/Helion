@@ -130,6 +130,8 @@ class PortValidator:
         cls, val: Any, spec: PortSpec, bindings: dict[str, int], node_path: str
     ) -> None:
         if isinstance(val, Tensor):
+            if spec.optional and val.numel() == 0:
+                return
             cls.check_tensor(val, spec, bindings, node_path, source=node_path)
         elif isinstance(val, Mapping):
             for item in val.values():

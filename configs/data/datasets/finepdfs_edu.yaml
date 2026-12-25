@@ -1,0 +1,11 @@
+# Stage 2 Mid-Training: HuggingFaceFW FinePDFs-Edu (49.5M+ docs, ODC-By 1.0).
+type: hf_text
+name: finepdfs_edu
+hf_repo: HuggingFaceFW/finepdfs-edu
+subset: null
+split: train
+text_field: text
+domain: english
+license: odc-by
+requires_attribution: true
+filters: {}

@@ -1,0 +1,11 @@
+# Stage 1 Pretraining: HuggingFaceFW FineWeb-2 multilingual (~20T tokens, ODC-By 1.0).
+type: hf_text
+name: fineweb_2
+hf_repo: HuggingFaceFW/fineweb-2
+subset: null
+split: train
+text_field: text
+domain: english
+license: odc-by
+requires_attribution: true
+filters: {}

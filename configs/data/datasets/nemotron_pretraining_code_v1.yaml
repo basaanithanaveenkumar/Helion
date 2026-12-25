@@ -1,0 +1,13 @@
+# Tier 3 Nemotron: NVIDIA Open Data License (curated GitHub + synthetic code; gated HF repo).
+# Commercial model training & ownership allowed; NO raw dataset redistribution.
+type: hf_text
+name: nemotron_pretraining_code_v1
+hf_repo: nvidia/Nemotron-Pretraining-Code-v1
+subset: null
+split: train
+text_field: text
+domain: code
+license: gated
+enabled: false
+requires_attribution: true
+filters: {}

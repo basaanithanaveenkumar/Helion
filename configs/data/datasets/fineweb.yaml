@@ -1,0 +1,11 @@
+# Stage 1 Pretraining: HuggingFaceFW FineWeb (15T+ tokens, ODC-By 1.0).
+type: hf_text
+name: fineweb
+hf_repo: HuggingFaceFW/fineweb
+subset: sample-10BT
+split: train
+text_field: text
+domain: english
+license: odc-by
+requires_attribution: true
+filters: {}

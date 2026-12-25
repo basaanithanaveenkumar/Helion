@@ -81,6 +81,7 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
             val_cache_dir=cfg.val_cache_dir,
             tokenizer_path=cfg.tokenizer_path,
             data_mix_path=cfg.data_mix_config,
+            seq_len=cfg.seq_len,
             seed=cfg.seed,
         ).ensure_ready()
     train_ds = PackedTokenDataset(cfg.train_cache_dir)

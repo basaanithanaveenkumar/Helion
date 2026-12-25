@@ -190,3 +190,21 @@ def test_trainer_strict_grad_flow_catches_orphan_parameter(tmp_path: Path) -> No
     )
     with pytest.raises(GradientFlowError):
         Trainer(config=cfg, model=model, train_loader=train_loader, device="cpu").train()
+
+
+def test_trainer_pure_bf16_casts_weights_and_validates_precision(tmp_path: Path) -> None:
+    """pure_bf16=True casts model weights to bfloat16 and rejects non-bf16 precision."""
+    train_loader = _build_synthetic_loader(tmp_path / "bf16_cache", "train")
+    bad_cfg = TrainConfig(
+        precision="fp32", pure_bf16=True, max_steps=1, output_dir=str(tmp_path / "bad_bf16")
+    )
+    with pytest.raises(ValueError, match="pure_bf16=True requires precision='bf16'"):
+        Trainer(config=bad_cfg, model=_build_tiny_lm(), train_loader=train_loader, device="cpu")
+
+    ok_cfg = TrainConfig(
+        precision="bf16", pure_bf16=True, max_steps=1, output_dir=str(tmp_path / "ok_bf16")
+    )
+    trainer = Trainer(
+        config=ok_cfg, model=_build_tiny_lm(), train_loader=train_loader, device="cpu"
+    )
+    assert all(p.dtype == torch.bfloat16 for p in trainer.model.parameters())

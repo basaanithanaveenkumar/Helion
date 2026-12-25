@@ -62,14 +62,12 @@ blocks:
   moe_unit:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
-      - {name: swa_0, type: swa_1024_moe}
-      - {name: swa_1, type: swa_1024_moe}
+      - {name: swa_1024, type: swa_1024_moe, stack: 2}
       - {name: swa_2, type: swa_2048_moe}
       - {name: mla_3, type: mla_moe}
     outputs:
       tokens: {from: mla_3.tokens, shape: [B, T, D], dtype: floating}
-      swa_0_aux_loss: {from: swa_0.aux_loss, shape: [], dtype: floating}
-      swa_1_aux_loss: {from: swa_1.aux_loss, shape: [], dtype: floating}
+      swa_1024_aux_loss: {from: swa_1024.aux_loss, shape: [], dtype: floating}
       swa_2_aux_loss: {from: swa_2.aux_loss, shape: [], dtype: floating}
       mla_3_aux_loss: {from: mla_3.aux_loss, shape: [], dtype: floating}
 
@@ -82,12 +80,11 @@ models:
       - name: units
         type: moe_unit
         stack: 6
-        collect: [swa_0_aux_loss, swa_1_aux_loss, swa_2_aux_loss, mla_3_aux_loss]
+        collect: [swa_1024_aux_loss, swa_2_aux_loss, mla_3_aux_loss]
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
       - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false, logit_softcap: null}
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
-      swa_0_aux_loss: {from: units.swa_0_aux_loss, shape: [6], dtype: floating}
-      swa_1_aux_loss: {from: units.swa_1_aux_loss, shape: [6], dtype: floating}
+      swa_1024_aux_loss: {from: units.swa_1024_aux_loss, shape: [6], dtype: floating}
       swa_2_aux_loss: {from: units.swa_2_aux_loss, shape: [6], dtype: floating}
       mla_3_aux_loss: {from: units.mla_3_aux_loss, shape: [6], dtype: floating}

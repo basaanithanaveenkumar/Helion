@@ -148,3 +148,23 @@ def test_z_loss_penalizes_large_output_logits_proportionally() -> None:
     assert float(z_loss_1x) > 0.0
     assert float(z_loss_1x) == pytest.approx(float(1e-4 * expected_lse_sq), rel=1e-5)
     assert float(z_loss_2x) == pytest.approx(2.0 * float(z_loss_1x), rel=1e-5)
+
+
+def test_gradient_flow_probe_ignores_unrouted_moe_experts() -> None:
+    """Sparse MoE experts with zero routed tokens are reported without failing strict check."""
+
+    class _SparseMoeStub(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.active = nn.Linear(4, 4, bias=False)
+            self.routed_experts = nn.ModuleList([nn.Linear(4, 4, bias=False)])
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.active(x)
+
+    stub = _SparseMoeStub()
+    stub(torch.randn(2, 4)).sum().backward()
+    report = GradientFlowProbe(strict=True).inspect(stub)
+    assert report["is_healthy"] is True
+    assert "routed_experts.0.weight" in report["unrouted_expert_params"]
+    assert "routed_experts.0.weight" in report["missing_grad_params"]

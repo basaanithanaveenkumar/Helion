@@ -21,6 +21,9 @@ class TrainConfig(StrictModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
     precision: Literal["bf16", "fp16", "fp32"] = "bf16"
+    pure_bf16: bool = False  # Cast weights/grads/states to bf16 (fits 1B on 12 GB GPUs).
+    # Attention kernel override: auto (FA4->FA2->SDPA), fa4, fa2, sdpa, off, or null (per-layer).
+    flash_attention: Literal["auto", "fa4", "fa2", "sdpa", "off"] | None = None
     optimizer: dict[str, Any] | None = None
     schedule: dict[str, Any] | None = None
     max_steps: int = Field(default=1000, ge=1)
@@ -46,9 +49,10 @@ class TrainConfig(StrictModel):
     model_config_path: str | None = Field(default=None, alias="model_config")
     train_cache_dir: str = "data/cache/tokens/train"
     val_cache_dir: str | None = None
-    tokenizer_path: str = "outputs/tokenizer_study/v65536/tokenizer.json"
+    tokenizer_path: str = "outputs/tokenizer_final/tokenizer.json"
     data_mix_config: str = "configs/data/mixes/pretrain.yaml"
     auto_prepare_data: bool = True
+    seq_len: int = Field(default=8192, ge=1)
     metrics_config: str = "configs/metrics/pretrain.yaml"
     use_compile: bool = False
     use_gradient_checkpointing: bool = False

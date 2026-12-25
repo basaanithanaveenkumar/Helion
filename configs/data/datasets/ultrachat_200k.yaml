@@ -1,0 +1,11 @@
+# Stage 3 SFT: HuggingFaceH4 UltraChat 200k filtered dialogues (MIT).
+type: hf_text
+name: ultrachat_200k
+hf_repo: HuggingFaceH4/ultrachat_200k
+subset: null
+split: train_sft
+text_field: messages
+domain: english
+license: mit
+requires_attribution: false
+filters: {}

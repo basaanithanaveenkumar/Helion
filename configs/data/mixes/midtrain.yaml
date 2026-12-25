@@ -1,0 +1,33 @@
+name: midtrain
+seed: 42
+anneal_start_fraction: 0.0
+stages:
+  stable:
+    - dataset: finepdfs_edu
+      weight: 0.25
+    - dataset: finemath_4plus
+      weight: 0.20
+    - dataset: nemotron_mind
+      weight: 0.20
+    - dataset: stack_edu
+      weight: 0.20
+    - dataset: finephrase
+      weight: 0.15
+  anneal:
+    - dataset: finepdfs_edu
+      weight: 0.25
+    - dataset: finemath_4plus
+      weight: 0.25
+    - dataset: nemotron_mind
+      weight: 0.25
+    - dataset: stack_edu
+      weight: 0.25
+validation:
+  split: validation
+  held_out_fraction: 0.01
+  cache_dir: data/cache/tokens/pretrain_val
+  domains: [english, code, math]
+  sources:
+    - {dataset: fineweb_edu, domain: english}
+    - {dataset: stackv2_edu_python, domain: code}
+    - {dataset: finemath_3plus, domain: math}

@@ -1,0 +1,106 @@
+# Helion 512M Looped Dense (Pi-Co Looped ablation: 8K, d_model=1024, 36 unique / 60 effective).
+# Stack: 6 dense prelude -> 24-layer dense core (loop x2 = 48) -> 6 dense coda (~510.74M tied).
+defaults:
+  model_dim: 1024
+  vocab_size: 65536
+  max_seq_len: 8192
+  num_layers: 36
+  effective_depth: 60
+  positional_encoding: {type: rope, theta: 10000.0}
+
+blocks:
+  swa_1024_dense:
+    type: transformer_layer
+    operation_order: [norm, self_attn, norm, ffn]
+    ops:
+      norm: {type: rms_norm, eps: 1.0e-6}
+      self_attn:
+        type: sliding_window_attention
+        num_heads: 16
+        num_kv_heads: 4
+        window_size: 1024
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        output_gate: {type: sigmoid, position: post_sdpa}
+        flash_attention: auto
+        bias: false
+        dropout: 0.0
+      ffn: {type: swiglu_ffn, hidden_dim: 2816, bias: false, dropout: 0.0}
+
+  swa_2048_dense:
+    base: swa_1024_dense
+    overrides:
+      ops.self_attn.window_size: 2048
+
+  gqa_dense:
+    base: swa_1024_dense
+    overrides:
+      ops.self_attn:
+        type: grouped_query_attention
+        num_heads: 16
+        num_kv_heads: 4
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        output_gate: {type: sigmoid, position: post_sdpa}
+        flash_attention: auto
+        bias: false
+        dropout: 0.0
+
+  unit_12:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: l0, type: swa_1024_dense, stack: 2}
+      - {name: l2, type: swa_2048_dense}
+      - {name: l3, type: swa_1024_dense, stack: 2}
+      - {name: l5, type: gqa_dense}
+      - {name: l6, type: swa_1024_dense, stack: 2}
+      - {name: l8, type: swa_2048_dense}
+      - {name: l9, type: swa_1024_dense, stack: 2}
+      - {name: l11, type: gqa_dense}
+    outputs: {tokens: {from: l11.tokens, shape: [B, T, D], dtype: floating}}
+
+  prelude_6:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: l0, type: swa_1024_dense, stack: 2}
+      - {name: l2, type: swa_2048_dense}
+      - {name: l3, type: swa_1024_dense, stack: 2}
+      - {name: l5, type: gqa_dense}
+    outputs: {tokens: {from: l5.tokens, shape: [B, T, D], dtype: floating}}
+
+  core_dense_24:
+    inputs:
+      state: {shape: [B, T, D], dtype: floating}
+      input: {shape: [B, T, D], dtype: floating}
+    sequence:
+      - {name: inject, type: normalized_add, eps: 1.0e-6, scale: 1.0, inputs: {state: state, input: input}}
+      - {name: units, type: unit_12, stack: 2}
+      - {name: state_norm, type: l2_norm, eps: 1.0e-6, scale: 1.0}
+    outputs:
+      state: {from: state_norm.output, shape: [B, T, D], dtype: floating}
+
+  coda_6:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: l0, type: swa_1024_dense, stack: 2}
+      - {name: l2, type: swa_2048_dense}
+      - {name: l3, type: swa_1024_dense, stack: 2}
+      - {name: l5, type: gqa_dense}
+    outputs: {tokens: {from: l5.tokens, shape: [B, T, D], dtype: floating}}
+
+models:
+  helion_512m_looped:
+    inputs:
+      token_ids: {shape: [B, T], dtype: int64}
+    sequence:
+      - {name: embed, type: token_embedding_block}
+      - {name: prelude, type: prelude_6}
+      - name: core
+        type: core_dense_24
+        loop: 2
+        inputs: {state: prelude.tokens, input: prelude.tokens}
+      - {name: coda, type: coda_6, inputs: {tokens: core.state}}
+      - {name: final_norm, type: output_norm, eps: 1.0e-6}
+      - {name: lm_head, type: causal_lm_head, tie_embeddings: true, use_norm: false, logit_softcap: null}
+    outputs:
+      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}

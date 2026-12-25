@@ -1,0 +1,11 @@
+# Verified permissive math web pretraining corpus (~14.7B tokens, ODC-By 1.0).
+type: hf_text
+name: open_web_math
+hf_repo: open-web-math/open-web-math
+subset: null
+split: train
+text_field: text
+domain: math
+license: odc-by
+requires_attribution: true
+filters: {}
