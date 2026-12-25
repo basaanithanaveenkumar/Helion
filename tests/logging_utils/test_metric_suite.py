@@ -18,17 +18,21 @@ def test_metric_suite_loads_production_pretrain_yaml() -> None:
     suite = MetricSuite.from_yaml("configs/metrics/pretrain.yaml")
     try:
         suite.update({"loss": 2.0, "num_tokens": 16, "num_bytes": 32, "grad_norm": 1.0})
-        # every_n_steps is 10 in pretrain.yaml: step 1 emits nothing, step 10 emits scalars.
+        # Losses emit every 100 steps; system/stability metrics emit every 500 steps.
         console_s1, tb_s1 = suite.collect(step=1)
         assert console_s1 == {}
         assert tb_s1 == {}
 
-        console_s10, tb_s10 = suite.collect(step=10)
-        assert "bits_per_byte" in console_s10
-        assert "train/loss_total" in console_s10
-        assert "perplexity" in console_s10
-        assert "perplexity" in tb_s10
-        assert "optim/clip_fraction" in tb_s10
+        console_s100, tb_s100 = suite.collect(step=100)
+        assert "bits_per_byte" in console_s100
+        assert "train/loss_total" in console_s100
+        assert "perplexity" in console_s100
+        assert "perplexity" in tb_s100
+        assert "gradient_norm/total" not in console_s100
+
+        console_s500, tb_s500 = suite.collect(step=500)
+        assert "gradient_norm/total" in console_s500
+        assert "optim/clip_fraction" in tb_s500
     finally:
         suite.close()
 

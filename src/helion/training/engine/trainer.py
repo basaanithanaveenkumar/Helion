@@ -15,6 +15,7 @@ from helion.logging_utils.console_logger import ConsoleLogger
 from helion.logging_utils.log_setup import configure_logging
 from helion.logging_utils.logging_config import LoggingConfig
 from helion.logging_utils.metric_suite import MetricSuite
+from helion.logging_utils.model_summary_logger import ModelSummaryLogger
 from helion.logging_utils.tensor_board_logger import TensorBoardLogger
 from helion.training.checkpointing.checkpoint_manager import CheckpointManager
 from helion.training.checkpointing.rng_state import RngState
@@ -192,6 +193,7 @@ class Trainer:
         console, tb = ConsoleLogger("train"), TensorBoardLogger(self.output_dir / "tb")
         self.metric_suite.start()
         start_step = self._restore(self.config.resume_from) if self.config.resume_from else 0
+        ModelSummaryLogger.log_startup(self.model, self.config)
         logger.info(f"Starting Helion training from step {start_step} to {self.config.max_steps}.")
         try:
             return self._run_loop(start_step, console, tb)
