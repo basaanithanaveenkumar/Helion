@@ -53,7 +53,7 @@ def test_command_builders_include_drive_mount_and_train_copy(tmp_path: Path) -> 
     train_cmd = launcher.build_train_command()
     assert train_cmd[:6] == ["colab", "--auth=oauth2", "ssh", "-s", "s1", "--"]
     shell_body = train_cmd[-1]
-    assert "python -m helion.cli.run --config configs/recipes/pretrain.yaml" in shell_body
+    assert "python -m helion.cli.run --config configs/training/pretrain/config.yaml" in shell_body
     assert cfg.drive_output_dir in shell_body
 
     tpu_cfg = ColabConfig(gpu=None, tpu="v2-8", high_mem=False, save_to_drive=False)

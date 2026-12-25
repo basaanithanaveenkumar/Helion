@@ -188,6 +188,6 @@ def test_yaml_configs_and_pretrain_looped_recipe_load_and_build() -> None:
     tiny_cfg = {"type": "looped_helion_lm", **_tiny_looped_kwargs()}
     assert isinstance(build_from_config(tiny_cfg, registry=MODELS), LoopedHelionLM)
 
-    recipe = runner.load_recipe(CONFIGS_DIR / "recipes" / "pretrain_looped.yaml")
+    recipe = runner.load_recipe(CONFIGS_DIR / "training" / "pretrain_looped" / "config.yaml")
     assert recipe["stages"]["pretrain"]["model"] == "looped_helion_lm"
     runner.validate_recipe(recipe)

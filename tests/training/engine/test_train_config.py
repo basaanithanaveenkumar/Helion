@@ -21,10 +21,13 @@ def test_train_config_defaults_match_spec() -> None:
 
 
 def test_train_config_loads_pretrain_yaml() -> None:
-    """Requirement: §9.1 & M4 TrainConfig — loads configs/training/pretrain.yaml."""
-    cfg = TrainConfig.from_yaml("configs/training/pretrain.yaml")
+    """Requirement: §9.1 & M4 TrainConfig — loads configs/training/pretrain/config.yaml."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    raw = RecipeRunner().load_recipe("configs/training/pretrain/config.yaml")
+    cfg = TrainConfig(**raw["training"])
     assert cfg.precision == "bf16"
-    assert cfg.model_config_path == "configs/models/deepseek_v4_pro_moe.yaml"
+    assert cfg.model_config_path == "configs/models/helion_1b.yaml"
     assert cfg.use_gradient_checkpointing is True
     assert cfg.optimizer is not None and cfg.optimizer["type"] == "muon"
     assert cfg.save_every_steps == 10000

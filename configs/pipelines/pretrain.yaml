@@ -1,7 +1,0 @@
-# Section 9.4 pretraining pipeline order.
-pipeline:
-  generate: {enabled: false}
-  preprocess: {after: [generate]}
-  pretrain: {after: [preprocess]}
-  evaluate: {after: [pretrain]}
-  visualize: {after: [evaluate]}

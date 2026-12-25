@@ -49,10 +49,21 @@ def _load_model_from_yaml(path: str | Path) -> object:
     return build_from_config(data, registry=MODELS)
 
 
+def _load_train_config(path: str | Path) -> TrainConfig:
+    yaml_path = Path(path)
+    raw = yaml.load(yaml_path.read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
+    if isinstance(raw, dict) and ("stages" in raw or "base" in raw):
+        resolved = RecipeRunner().load_recipe(yaml_path)
+        training_dict = resolved.get("training")
+        if isinstance(training_dict, dict):
+            return TrainConfig(**training_dict)
+    return TrainConfig.from_yaml(yaml_path)
+
+
 def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     """Parse ``--config``, ``--resume``, ``--max-steps`` and execute ``Trainer.train()``."""
     args = _build_parser().parse_args(argv)
-    cfg = TrainConfig.from_yaml(args.config)
+    cfg = _load_train_config(args.config)
     overrides: dict[str, object] = {}
     if args.resume is not None:
         overrides["resume_from"] = args.resume
