@@ -1,44 +1,38 @@
-# Helion 7B MoE ELR Hybrid Looped (8K, d_model=2048, 6+20+6=32L, 37.5% non-looped, k=2/4).
+# Helion 7B MoE ELR Hybrid Looped (8K, d_model=2048, 10+20+10=40L, 50.0% non-looped / 50.0% looped, k=2/4).
 defaults:
   model_dim: 2048
   vocab_size: 65536
   max_seq_len: 8192
-  num_layers: 32
-  effective_depth: 52
+  num_layers: 40
+  effective_depth: 60
   positional_encoding: {type: rope, theta: 10000.0}
-
 blocks:
   dense_gqa_layer:
     type: transformer_layer
     operation_order: [norm, self_attn, norm, ffn]
     ops:
-      norm: {type: rms_norm, eps: 1.0e-6}
+      norm: {type: rms_norm, eps: 1.0e-06}
       self_attn:
         type: grouped_query_attention
         num_heads: 16
         num_kv_heads: 4
         is_causal: true
-        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        qk_norm: {type: rms_norm, eps: 1.0e-06}
         bias: false
         dropout: 0.0
-      ffn:
-        type: swiglu_ffn
-        hidden_dim: 6144
-        bias: false
-        dropout: 0.0
-
+      ffn: {type: swiglu_ffn, hidden_dim: 6144, bias: false, dropout: 0.0}
   swa_1024_core:
     type: transformer_layer
     operation_order: [norm, self_attn, norm, ffn]
     ops:
-      norm: {type: rms_norm, eps: 1.0e-6}
+      norm: {type: rms_norm, eps: 1.0e-06}
       self_attn:
         type: sliding_window_attention
         num_heads: 16
         num_kv_heads: 4
         window_size: 1024
         is_causal: true
-        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        qk_norm: {type: rms_norm, eps: 1.0e-06}
         output_gate: {type: sigmoid, position: post_sdpa}
         flash_attention: auto
         bias: false
@@ -54,12 +48,9 @@ blocks:
         router: {scoring: sigmoid, balancing: bias}
         bias: false
         dropout: 0.0
-
   swa_2048_core:
     base: swa_1024_core
-    overrides:
-      ops.self_attn.window_size: 2048
-
+    overrides: {ops.self_attn.window_size: 2048}
   gqa_core:
     base: swa_1024_core
     overrides:
@@ -68,82 +59,209 @@ blocks:
         num_heads: 16
         num_kv_heads: 4
         is_causal: true
-        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        qk_norm: {type: rms_norm, eps: 1.0e-06}
         bias: false
         dropout: 0.0
-
   hybrid_core_unit:
-    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    inputs:
+      tokens:
+        shape: [B, T, D]
+        dtype: floating
     sequence:
-      - {name: s1_a, type: swa_1024_core, stack: 2, collect: [aux_loss]}
-      - {name: s2_a, type: swa_2048_core}
-      - {name: s1_b, type: swa_1024_core, stack: 2, collect: [aux_loss]}
-      - {name: gqa_a, type: gqa_core}
-      - {name: s1_c, type: swa_1024_core}
-      - {name: s2_b, type: swa_2048_core}
-      - {name: s1_d, type: swa_1024_core}
-      - {name: gqa_b, type: gqa_core}
+    - name: s1_a
+      type: swa_1024_core
+      stack: 2
+      collect: [aux_loss]
+    - {name: s2_a, type: swa_2048_core}
+    - name: s1_b
+      type: swa_1024_core
+      stack: 2
+      collect: [aux_loss]
+    - {name: gqa_a, type: gqa_core}
+    - {name: s1_c, type: swa_1024_core}
+    - {name: s2_b, type: swa_2048_core}
+    - {name: s1_d, type: swa_1024_core}
+    - {name: gqa_b, type: gqa_core}
     outputs:
-      tokens: {from: gqa_b.tokens, shape: [B, T, D], dtype: floating}
-      s1_a_aux_loss: {from: s1_a.aux_loss, shape: [2], dtype: floating}
-      s2_a_aux_loss: {from: s2_a.aux_loss, shape: [], dtype: floating}
-      s1_b_aux_loss: {from: s1_b.aux_loss, shape: [2], dtype: floating}
-      gqa_a_aux_loss: {from: gqa_a.aux_loss, shape: [], dtype: floating}
-      s1_c_aux_loss: {from: s1_c.aux_loss, shape: [], dtype: floating}
-      s2_b_aux_loss: {from: s2_b.aux_loss, shape: [], dtype: floating}
-      s1_d_aux_loss: {from: s1_d.aux_loss, shape: [], dtype: floating}
-      gqa_b_aux_loss: {from: gqa_b.aux_loss, shape: [], dtype: floating}
-
+      tokens:
+        from: gqa_b.tokens
+        shape: [B, T, D]
+        dtype: floating
+      s1_a_aux_loss:
+        from: s1_a.aux_loss
+        shape: [2]
+        dtype: floating
+      s2_a_aux_loss:
+        from: s2_a.aux_loss
+        shape: []
+        dtype: floating
+      s1_b_aux_loss:
+        from: s1_b.aux_loss
+        shape: [2]
+        dtype: floating
+      gqa_a_aux_loss:
+        from: gqa_a.aux_loss
+        shape: []
+        dtype: floating
+      s1_c_aux_loss:
+        from: s1_c.aux_loss
+        shape: []
+        dtype: floating
+      s2_b_aux_loss:
+        from: s2_b.aux_loss
+        shape: []
+        dtype: floating
+      s1_d_aux_loss:
+        from: s1_d.aux_loss
+        shape: []
+        dtype: floating
+      gqa_b_aux_loss:
+        from: gqa_b.aux_loss
+        shape: []
+        dtype: floating
   hybrid_core_20l:
-    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    inputs:
+      tokens:
+        shape: [B, T, D]
+        dtype: floating
     sequence:
-      - name: units
-        type: hybrid_core_unit
-        stack: 2
-        collect:
-          - s1_a_aux_loss
-          - s2_a_aux_loss
-          - s1_b_aux_loss
-          - gqa_a_aux_loss
-          - s1_c_aux_loss
-          - s2_b_aux_loss
-          - s1_d_aux_loss
-          - gqa_b_aux_loss
+    - name: units
+      type: hybrid_core_unit
+      stack: 2
+      collect: [s1_a_aux_loss, s2_a_aux_loss, s1_b_aux_loss, gqa_a_aux_loss, s1_c_aux_loss,
+        s2_b_aux_loss, s1_d_aux_loss, gqa_b_aux_loss]
     outputs:
-      tokens: {from: units.tokens, shape: [B, T, D], dtype: floating}
-      s1_a_aux_loss: {from: units.s1_a_aux_loss, shape: [2, 2], dtype: floating}
-      s2_a_aux_loss: {from: units.s2_a_aux_loss, shape: [2], dtype: floating}
-      s1_b_aux_loss: {from: units.s1_b_aux_loss, shape: [2, 2], dtype: floating}
-      gqa_a_aux_loss: {from: units.gqa_a_aux_loss, shape: [2], dtype: floating}
-      s1_c_aux_loss: {from: units.s1_c_aux_loss, shape: [2], dtype: floating}
-      s2_b_aux_loss: {from: units.s2_b_aux_loss, shape: [2], dtype: floating}
-      s1_d_aux_loss: {from: units.s1_d_aux_loss, shape: [2], dtype: floating}
-      gqa_b_aux_loss: {from: units.gqa_b_aux_loss, shape: [2], dtype: floating}
-
+      tokens:
+        from: units.tokens
+        shape: [B, T, D]
+        dtype: floating
+      s1_a_aux_loss:
+        from: units.s1_a_aux_loss
+        shape: [2, 2]
+        dtype: floating
+      s2_a_aux_loss:
+        from: units.s2_a_aux_loss
+        shape: [2]
+        dtype: floating
+      s1_b_aux_loss:
+        from: units.s1_b_aux_loss
+        shape: [2, 2]
+        dtype: floating
+      gqa_a_aux_loss:
+        from: units.gqa_a_aux_loss
+        shape: [2]
+        dtype: floating
+      s1_c_aux_loss:
+        from: units.s1_c_aux_loss
+        shape: [2]
+        dtype: floating
+      s2_b_aux_loss:
+        from: units.s2_b_aux_loss
+        shape: [2]
+        dtype: floating
+      s1_d_aux_loss:
+        from: units.s1_d_aux_loss
+        shape: [2]
+        dtype: floating
+      gqa_b_aux_loss:
+        from: units.gqa_b_aux_loss
+        shape: [2]
+        dtype: floating
+  swa_1024_dense:
+    type: transformer_layer
+    operation_order: [norm, self_attn, norm, ffn]
+    ops:
+      norm: {type: rms_norm, eps: 1.0e-06}
+      self_attn:
+        type: sliding_window_attention
+        num_heads: 16
+        num_kv_heads: 4
+        window_size: 1024
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-06}
+        output_gate: {type: sigmoid, position: post_sdpa}
+        flash_attention: auto
+        bias: false
+        dropout: 0.0
+      ffn: {type: swiglu_ffn, hidden_dim: 6144, bias: false, dropout: 0.0}
+  swa_2048_dense:
+    base: swa_1024_dense
+    overrides: {ops.self_attn.window_size: 2048}
+  hybrid_edge_unit:
+    inputs:
+      tokens:
+        shape: [B, T, D]
+        dtype: floating
+    sequence:
+    - {name: s1, type: swa_1024_dense}
+    - {name: s2, type: swa_2048_dense}
+    - {name: gqa, type: dense_gqa_layer}
+    outputs:
+      tokens:
+        from: gqa.tokens
+        shape: [B, T, D]
+        dtype: floating
+  edge_block:
+    inputs:
+      tokens:
+        shape: [B, T, D]
+        dtype: floating
+    sequence:
+    - {name: edge_u, type: hybrid_edge_unit, stack: 3}
+    - {name: edge_s1, type: swa_1024_dense}
+    outputs:
+      tokens:
+        from: edge_s1.tokens
+        shape: [B, T, D]
+        dtype: floating
 models:
   helion_7b_moe_elr_looped:
     inputs:
-      token_ids: {shape: [B, T], dtype: int64}
+      token_ids:
+        shape: [B, T]
+        dtype: int64
     sequence:
-      - {name: embed, type: token_embedding_block}
-      - {name: prelude, type: dense_gqa_layer, stack: 6}
-      - name: core
-        type: hybrid_core_20l
-        loop: 2
-        loop_mode: elr
-        max_loops: 4
-        d_cond: 256
-        use_gradient_checkpointing: true
-      - {name: coda, type: dense_gqa_layer, stack: 6}
-      - {name: final_norm, type: output_norm, eps: 1.0e-6}
-      - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false}
+    - {name: embed, type: token_embedding_block}
+    - {name: prelude, type: edge_block}
+    - {name: core, type: hybrid_core_20l, loop: 2, loop_mode: elr, max_loops: 4, d_cond: 256,
+      use_gradient_checkpointing: true}
+    - {name: coda, type: edge_block}
+    - {name: final_norm, type: output_norm, eps: 1.0e-06}
+    - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false}
     outputs:
-      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
-      s1_a_aux_loss: {from: core.s1_a_aux_loss, shape: [2, 2], dtype: floating}
-      s2_a_aux_loss: {from: core.s2_a_aux_loss, shape: [2], dtype: floating}
-      s1_b_aux_loss: {from: core.s1_b_aux_loss, shape: [2, 2], dtype: floating}
-      gqa_a_aux_loss: {from: core.gqa_a_aux_loss, shape: [2], dtype: floating}
-      s1_c_aux_loss: {from: core.s1_c_aux_loss, shape: [2], dtype: floating}
-      s2_b_aux_loss: {from: core.s2_b_aux_loss, shape: [2], dtype: floating}
-      s1_d_aux_loss: {from: core.s1_d_aux_loss, shape: [2], dtype: floating}
-      gqa_b_aux_loss: {from: core.gqa_b_aux_loss, shape: [2], dtype: floating}
+      logits:
+        from: lm_head.logits
+        shape: [B, T, V]
+        dtype: floating
+      s1_a_aux_loss:
+        from: core.s1_a_aux_loss
+        shape: [2, 2]
+        dtype: floating
+      s2_a_aux_loss:
+        from: core.s2_a_aux_loss
+        shape: [2]
+        dtype: floating
+      s1_b_aux_loss:
+        from: core.s1_b_aux_loss
+        shape: [2, 2]
+        dtype: floating
+      gqa_a_aux_loss:
+        from: core.gqa_a_aux_loss
+        shape: [2]
+        dtype: floating
+      s1_c_aux_loss:
+        from: core.s1_c_aux_loss
+        shape: [2]
+        dtype: floating
+      s2_b_aux_loss:
+        from: core.s2_b_aux_loss
+        shape: [2]
+        dtype: floating
+      s1_d_aux_loss:
+        from: core.s1_d_aux_loss
+        shape: [2]
+        dtype: floating
+      gqa_b_aux_loss:
+        from: core.gqa_b_aux_loss
+        shape: [2]
+        dtype: floating

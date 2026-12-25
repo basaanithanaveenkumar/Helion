@@ -1,10 +1,10 @@
-# Helion 2B ELR Hybrid Looped Dense (8K, d_model=2048, 9+20+9=38L, 47.4% non-looped, k=2/4).
+# Helion 2B ELR Hybrid Looped Dense (8K, d_model=2048, 10+20+10=40L, 50.0% non-looped / 50.0% looped, k=2/4).
 defaults:
   model_dim: 2048
   vocab_size: 65536
   max_seq_len: 8192
-  num_layers: 38
-  effective_depth: 58
+  num_layers: 40
+  effective_depth: 60
   positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
@@ -56,6 +56,14 @@ blocks:
     outputs:
       tokens: {from: gqa.tokens, shape: [B, T, D], dtype: floating}
 
+  edge_block:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: edge_u, type: hybrid_edge_unit, stack: 3}
+      - {name: edge_s1, type: swa_1024_dense}
+    outputs:
+      tokens: {from: edge_s1.tokens, shape: [B, T, D], dtype: floating}
+
   hybrid_core_unit:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
@@ -83,7 +91,7 @@ models:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
       - {name: embed, type: token_embedding_block}
-      - {name: prelude, type: hybrid_edge_unit, stack: 3}
+      - {name: prelude, type: edge_block}
       - name: core
         type: hybrid_core_20l
         loop: 2
@@ -91,7 +99,7 @@ models:
         max_loops: 4
         d_cond: 256
         use_gradient_checkpointing: true
-      - {name: coda, type: hybrid_edge_unit, stack: 3}
+      - {name: coda, type: edge_block}
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
       - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false}
     outputs:
