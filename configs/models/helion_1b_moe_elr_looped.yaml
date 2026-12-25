@@ -1,33 +1,14 @@
-# Helion 1B MoE ELR Hybrid Looped (8K, d_model=1024, 6+10+6=22L, 54.5% non-looped, k=2/4).
+# Helion 1B MoE ELR Hybrid Looped (8K, d_model=1024, 5+10+5=20L, 50.0% non-looped / 50.0% looped, k=2/4).
 defaults:
   model_dim: 1024
   vocab_size: 65536
   max_seq_len: 8192
-  num_layers: 22
-  effective_depth: 32
+  num_layers: 20
+  effective_depth: 30
   positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
-  dense_gqa_layer:
-    type: transformer_layer
-    operation_order: [norm, self_attn, norm, ffn]
-    ops:
-      norm: {type: rms_norm, eps: 1.0e-6}
-      self_attn:
-        type: grouped_query_attention
-        num_heads: 16
-        num_kv_heads: 4
-        is_causal: true
-        qk_norm: {type: rms_norm, eps: 1.0e-6}
-        bias: false
-        dropout: 0.0
-      ffn:
-        type: swiglu_ffn
-        hidden_dim: 2816
-        bias: false
-        dropout: 0.0
-
-  swa_1024_core:
+  swa_1024_dense:
     type: transformer_layer
     operation_order: [norm, self_attn, norm, ffn]
     ops:
@@ -44,11 +25,37 @@ blocks:
         bias: false
         dropout: 0.0
       ffn:
+        type: swiglu_ffn
+        hidden_dim: 2816
+        bias: false
+        dropout: 0.0
+
+  swa_2048_dense:
+    base: swa_1024_dense
+    overrides:
+      ops.self_attn.window_size: 2048
+
+  dense_gqa_layer:
+    base: swa_1024_dense
+    overrides:
+      ops.self_attn:
+        type: grouped_query_attention
+        num_heads: 16
+        num_kv_heads: 4
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        bias: false
+        dropout: 0.0
+
+  swa_1024_core:
+    base: swa_1024_dense
+    overrides:
+      ops.ffn:
         type: moe_ffn
         num_routed_experts: 16
         num_shared_experts: 1
         top_k: 2
-        expert_hidden_dim: 1024
+        expert_hidden_dim: 1536
         routed_scaling_factor: 1.0
         max_loops: 4
         router: {scoring: sigmoid, balancing: bias}
@@ -71,6 +78,24 @@ blocks:
         qk_norm: {type: rms_norm, eps: 1.0e-6}
         bias: false
         dropout: 0.0
+
+  hybrid_edge_unit:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: s1, type: swa_1024_dense}
+      - {name: s2, type: swa_2048_dense}
+      - {name: gqa, type: dense_gqa_layer}
+    outputs:
+      tokens: {from: gqa.tokens, shape: [B, T, D], dtype: floating}
+
+  edge_block:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: edge_u, type: hybrid_edge_unit}
+      - {name: edge_s1, type: swa_1024_dense}
+      - {name: edge_s2, type: swa_2048_dense}
+    outputs:
+      tokens: {from: edge_s2.tokens, shape: [B, T, D], dtype: floating}
 
   hybrid_core_unit:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
@@ -100,7 +125,7 @@ models:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
       - {name: embed, type: token_embedding_block}
-      - {name: prelude, type: dense_gqa_layer, stack: 6}
+      - {name: prelude, type: edge_block}
       - name: core
         type: hybrid_core_unit
         loop: 2
@@ -108,9 +133,9 @@ models:
         max_loops: 4
         d_cond: 128
         use_gradient_checkpointing: true
-      - {name: coda, type: dense_gqa_layer, stack: 6}
+      - {name: coda, type: edge_block}
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
-      - {name: lm_head, type: causal_lm_head, tie_embeddings: true, use_norm: false}
+      - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false}
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
       s1_a_aux_loss: {from: core.s1_a_aux_loss, shape: [2], dtype: floating}

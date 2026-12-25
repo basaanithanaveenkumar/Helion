@@ -53,7 +53,12 @@ class StepRunner:
             phase = ((step - 1) // self.config.mixed_depth_phase_steps) % 2
             return 1 if phase == 0 else self._loop_rng.randint(1, int(self.model.max_loops))
         warmup_end = self.total_steps * self.config.mixed_depth_warmup_fraction
-        return 1 if step <= warmup_end else self._loop_rng.randint(1, int(self.model.max_loops))
+        if step <= warmup_end:
+            return 1
+        k_max, p1 = int(self.model.max_loops), self.config.mixed_depth_k1_prob
+        if p1 is not None and k_max > 1:
+            return 1 if self._loop_rng.random() < p1 else self._loop_rng.randint(2, k_max)
+        return self._loop_rng.randint(1, k_max)
 
     def _autocast(self) -> Any:
         if self.device.type == "cuda" and self.config.precision in ("bf16", "fp16"):

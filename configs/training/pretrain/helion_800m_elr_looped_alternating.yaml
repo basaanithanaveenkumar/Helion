@@ -52,6 +52,7 @@ training:
   use_mixed_depth_loops: true
   mixed_depth_mode: alternating
   mixed_depth_warmup_fraction: 0.5
+  mixed_depth_k1_prob: 0.4
   mixed_depth_phase_steps: 1000
   use_compile: false
   strict_grad_flow: true
