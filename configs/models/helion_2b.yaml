@@ -52,8 +52,7 @@ blocks:
   hybrid_unit:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
-      - {name: swa_0, type: swa_1024_layer}
-      - {name: swa_1, type: swa_1024_layer}
+      - {name: swa_1024, type: swa_1024_layer, stack: 2}
       - {name: swa_2, type: swa_2048_layer}
       - {name: mla_3, type: mla_layer}
     outputs: {tokens: {from: mla_3.tokens, shape: [B, T, D], dtype: floating}}
