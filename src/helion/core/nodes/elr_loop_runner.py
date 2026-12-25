@@ -7,6 +7,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from helion.core.errors.config_schema_error import ConfigSchemaError
+from helion.core.nodes.elr_sublayer_modulator import ElrSublayerModulator
 from helion.core.ports.port_spec import PortSpec
 from helion.nn.layers.looping.adaptive_delta_update import AdaptiveDeltaUpdate
 from helion.nn.layers.looping.entry_modulation import EntryModulation
@@ -23,6 +24,7 @@ class ElrLoopRunner(nn.Module):
         num_loops: int,
         max_loops: int | None = None,
         d_cond: int = 256,
+        low_rank: int = 16,
     ) -> None:
         """Initialize ELR conditioning layers around the shared ``block`` module."""
         super().__init__()
@@ -38,6 +40,7 @@ class ElrLoopRunner(nn.Module):
         self.num_loops = num_loops
         self.max_loops = k_max
         self.d_cond = d_cond
+        self.low_rank = low_rank
         self.input_ports: tuple[PortSpec, ...] = tuple(getattr(block, "input_ports", ()))
         self.output_ports: tuple[PortSpec, ...] = tuple(getattr(block, "output_ports", ()))
         self.primary_in = self.input_ports[0].name if self.input_ports else "tokens"
@@ -45,6 +48,7 @@ class ElrLoopRunner(nn.Module):
         self.loop_conditioner = LoopConditioner(d_cond=d_cond, max_loops=k_max)
         self.entry_modulation = EntryModulation(model_dim=model_dim, d_cond=d_cond)
         self.adaptive_delta = AdaptiveDeltaUpdate(model_dim=model_dim, d_cond=d_cond)
+        ElrSublayerModulator.attach(self.block, model_dim, d_cond, low_rank)
 
     @staticmethod
     def validate_config(entry: Mapping[str, Any], loop_n: int | None, path: str) -> None:
@@ -54,10 +58,13 @@ class ElrLoopRunner(nn.Module):
         if loop_n is None or lm != "elr":
             raise ConfigSchemaError(f"{path}: 'loop_mode' requires 'loop' and value 'elr'.")
         ml, dc = entry.get("max_loops", loop_n), entry.get("d_cond", 256)
+        lr = entry.get("low_rank", 16)
         if not isinstance(ml, int) or ml < loop_n:
             raise ConfigSchemaError(f"{path}: 'max_loops' must be int >= loop ({loop_n}).")
         if not isinstance(dc, int) or dc <= 0:
             raise ConfigSchemaError(f"{path}: 'd_cond' must be positive int.")
+        if not isinstance(lr, int) or lr <= 0:
+            raise ConfigSchemaError(f"{path}: 'low_rank' must be positive int.")
 
     @classmethod
     def from_node_cfg(
@@ -66,7 +73,7 @@ class ElrLoopRunner(nn.Module):
         """Build an ``ElrLoopRunner`` from a validated graph node mapping."""
         return cls(
             block, int(cfg["elr_model_dim"]), int(loop_n or 1),
-            cfg.get("max_loops"), int(cfg.get("d_cond", 256)),
+            cfg.get("max_loops"), int(cfg.get("d_cond", 256)), int(cfg.get("low_rank", 16)),
         )
 
     def _accumulate_aux(
@@ -79,8 +86,8 @@ class ElrLoopRunner(nn.Module):
                 aux_acc[key] = aux_acc[key] + val if key in aux_acc else val
 
     def forward(
-        self, *args: Any, num_loops: int | None = None, **kwargs: Any
-    ) -> dict[str, Any]:
+        self, *args: Any, num_loops: int | None = None, return_cond: bool = False, **kwargs: Any
+    ) -> dict[str, Any] | tuple[dict[str, Any], Tensor]:
         """Run ``k`` ELR-conditioned iterations over ``self.block`` and return outputs."""
         k = self.num_loops if num_loops is None else num_loops
         if not (1 <= k <= self.max_loops):
@@ -91,17 +98,23 @@ class ElrLoopRunner(nn.Module):
         state = h_in  # (B, T, D)
         last_out: dict[str, Any] = {}
         aux_acc: dict[str, Tensor] = {}
+        use_sublayer_cond = ElrSublayerModulator.is_modulated(self.block)
+        last_cond: Tensor = self.loop_conditioner(1, k, self.max_loops)  # (1, 1, C)
         # Step 1: iterate conditioned entry modulation -> shared block -> adaptive delta update.
         for loop_idx in range(1, k + 1):
             c_i = self.loop_conditioner(loop_idx, k, self.max_loops)  # (1, 1, C)
             s_tilde = state + h_in  # (B, T, D)
             z_i = self.entry_modulation(s_tilde, h_in, c_i, loop_idx=loop_idx)  # (B, T, D)
             iter_kw = {**kwargs, self.primary_in: z_i}
+            if use_sublayer_cond:
+                iter_kw["cond"] = c_i
             raw = self.block(**iter_kw)
             raw_map = raw if isinstance(raw, Mapping) else {self.primary_out: raw}
             candidate: Tensor = raw_map[self.primary_out]  # (B, T, D)
             state = self.adaptive_delta(state, candidate, s_tilde, c_i, loop_idx=loop_idx)  # (B, T, D)  # noqa: E501
             last_out = dict(raw_map)
+            last_cond = c_i
             self._accumulate_aux(aux_acc, raw_map)
         # Step 2: return final state on primary port plus accumulated scalar aux losses.
-        return {**last_out, **aux_acc, self.primary_out: state}
+        out = {**last_out, **aux_acc, self.primary_out: state}
+        return (out, last_cond) if return_cond else out
