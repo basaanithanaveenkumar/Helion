@@ -152,11 +152,14 @@ def test_elr_loop_runner_tbptt_default_and_validation() -> None:
 
     block = _TokensLinear()
     runner = ElrLoopRunner(block, model_dim=8, num_loops=2, max_loops=4, d_cond=16)
-    assert runner.truncated_bptt_steps == 2
+    assert runner.truncated_bptt_steps is None
     with pytest.raises(ValueError, match="truncated_bptt_steps"):
         ElrLoopRunner(block, model_dim=8, num_loops=2, max_loops=4, truncated_bptt_steps=0)
-    runner.train()
+    tbptt_runner = ElrLoopRunner(
+        block, model_dim=8, num_loops=2, max_loops=4, d_cond=16, truncated_bptt_steps=2
+    )
+    tbptt_runner.train()
     x = torch.randn(1, 3, 8, requires_grad=True)
-    out = runner(tokens=x, num_loops=4)
+    out = tbptt_runner(tokens=x, num_loops=4)
     out["tokens"].sum().backward()
     assert x.grad is not None and torch.isfinite(x.grad).all()

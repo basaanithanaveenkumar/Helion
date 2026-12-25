@@ -25,7 +25,7 @@ class ElrLoopRunner(nn.Module):
         max_loops: int | None = None,
         d_cond: int = 256,
         low_rank: int = 16,
-        truncated_bptt_steps: int | None = 2,
+        truncated_bptt_steps: int | None = None,
     ) -> None:
         """Initialize ELR conditioning layers around the shared ``block`` module."""
         super().__init__()
