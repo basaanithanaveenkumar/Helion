@@ -14,6 +14,13 @@ We switched Helion's pre-tokenizer to the **Mistral Tekken pattern** (`Byte-Leve
 - **Math:** `3.2861` → **`3.5693` bytes/token** (**+8.62%**)
 - **Overall:** **`4.0335` bytes/token**, **`65,043 / 65,280` (99.64%)** regular slots used, **`0` unfilled slots**, **`7/7`** lossless round-trip & prompt-injection checks passed.
 
+## How
+1. **Stream & clean once to disk:** Pull 5 GB each from `fineweb_edu`, `stackv2_edu_python` (Python shards `0074..0082` via streaming JSONL fallback), and `finemath_3plus`. Cap every document at **8 KB**, drop lines with **>200 consecutive non-whitespace characters**, and split out **50 MB/domain** held-out data (`100`th-doc stride).
+2. **Train in Rust without Python buffering:** Call Hugging Face `tokenizers`' `backend.train(files=...)` with `TEKKEN_PATTERN`, `ByteLevel(add_prefix_space=False, use_regex=False)`, `normalizer=None`, `vocab_size=65280`, `min_frequency=50`.
+3. **Append the contiguous special block:** Attach the 256 special/reserved slots at `65,280..65,535` with `lstrip=rstrip=normalized=False` and `special=True`.
+4. **Verify & freeze:** Measure held-out bytes/token, single-threaded encode throughput, unused regular slots (`99.64%` used), tail tokens (`65,080..65,279`), and 7 lossless round-trip + prompt-injection checks. Pin `TEKKEN_PATTERN`, `data_hash`, `min_frequency`, and `seed` in `outputs/tokenizer_final/manifest.json`.
+5. **Reuse automatically:** `PretrainPreparer` loads `outputs/tokenizer_final/tokenizer.json` directly so pretraining never retrains or drifts.
+
 ---
 
 ## Building the Idea From Scratch
@@ -36,6 +43,16 @@ flowchart LR
     D --> E["BPE Merges (0..65,279)"]
     E --> F["Special/Reserved Block (65,280..65,535)"]
 ```
+
+## Core Design Principles (Checklist)
+- **Lossless:** `decode(encode(x))` returns exact `x` across Unicode, math, Indic/CJK, emoji, code indentation, and control bytes.
+- **Representative:** Balanced `5 GB / 5 GB / 5 GB` English, Python, and Math sample matching our pretraining domains.
+- **Efficient, not bloated:** `65,536` gives high compression across 1B–8B without wasting 33–54% of smaller models on embeddings.
+- **No silent normalization:** Explicitly `normalizer: null` (never NFKC).
+- **Safe special tokens:** 256 contiguous tail slots (`id >= 65280`), user text never encodes into them, `lstrip=rstrip=normalized=False`.
+- **Clean input hygiene:** 8 KB doc cap, >200-char non-whitespace junk line filter, `min_frequency=50`.
+- **Reproducible & frozen early:** `TEKKEN_PATTERN`, `data_hash`, `min_frequency`, and `seed` pinned in `manifest.json`.
+- **Hardware-aligned:** `65,536` is an exact multiple of 64, 128, and 512 for tensor-core efficiency.
 
 ## Key Design Decisions & Why
 
