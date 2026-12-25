@@ -23,9 +23,15 @@ validation:
     - code
     - math
   sources:
-    - dataset: fineweb_edu
+    - dataset: common_corpus
+      domain: english
+    - dataset: cosmopedia
+      domain: english
+    - dataset: mixturevitae
       domain: english
     - dataset: stackv2_edu_python
       domain: code
-    - dataset: finemath_3plus
+    - dataset: ultradata_code
+      domain: code
+    - dataset: ultradata_math
       domain: math
