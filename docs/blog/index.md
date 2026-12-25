@@ -38,3 +38,5 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
     Documents `helion_800m_fp8.yaml`, `Fp8Context` (`delayed_scaling` / `block_scaling` / `current_scaling`), the fail-fast `SM89+` `RuntimeError` guard on RTX 3060 (`SM86`), and the pending per-module FP8 exclusion wiring (`embed`, `lm_head`, norms, MoE routers).
 17. **[BF16 + 8-bit Muon: Quantized Momentum + 8-bit Auxiliary AdamW](bf16_muon_8bit.md)**
     Covers `helion_800m_bf16_muon8bit.yaml` and `Muon8Bit` inspired by `bitsandbytes` issue #1973 (`13.63 GB` vs `23.73 GB` allocated, `−43%`, `−26%` peak on `Qwen3-4B-Base` `bf16`), Newton-Schulz orthogonalization, and local MIT packages `ext_pkgs/bitsandbytes` and `thirdparty/grokfast`.
+18. **[Benchmarking Helion's 60 GB SuperBPE-64k Tokenizer](super_bpe_64k_benchmark.md)**
+    Documents the 60 GB (`20 GB × 3`) tokenizer comparison (`super_bpe_64k_60gb`: `5.4332` EN / `4.2696` Code / `3.9534` Math B/tok; `+15.6% / +9.0% / +12.7%` vs 15 GB baseline), the 256 reserved special tokens, freezing under `artifacts/tokenizer/super_bpe_64k/`, and the `tekken_64k_60gb` code regression.

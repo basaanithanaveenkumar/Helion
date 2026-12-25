@@ -1,0 +1,107 @@
+"""ELR loop runner wrapping a shared GraphModule core with AdaLN loop control."""
+
+from collections.abc import Mapping
+from typing import Any
+
+import torch.nn as nn
+from torch import Tensor
+
+from helion.core.errors.config_schema_error import ConfigSchemaError
+from helion.core.ports.port_spec import PortSpec
+from helion.nn.layers.looping.adaptive_delta_update import AdaptiveDeltaUpdate
+from helion.nn.layers.looping.entry_modulation import EntryModulation
+from helion.nn.layers.looping.loop_conditioner import LoopConditioner
+
+
+class ElrLoopRunner(nn.Module):
+    """Runs a shared core block for ``k`` ELR loops with entry/delta conditioning."""
+
+    def __init__(
+        self,
+        block: nn.Module,
+        model_dim: int,
+        num_loops: int,
+        max_loops: int | None = None,
+        d_cond: int = 256,
+    ) -> None:
+        """Initialize ELR conditioning layers around the shared ``block`` module."""
+        super().__init__()
+        k_max = num_loops if max_loops is None else max_loops
+        if model_dim <= 0:
+            raise ValueError(f"model_dim must be positive, got {model_dim}.")
+        if d_cond <= 0:
+            raise ValueError(f"d_cond must be positive, got {d_cond}.")
+        if k_max < 1 or not (1 <= num_loops <= k_max):
+            raise ValueError(f"Expected 1 <= num_loops <= max_loops ({k_max}), got {num_loops}.")
+        self.block = block
+        self.model_dim = model_dim
+        self.num_loops = num_loops
+        self.max_loops = k_max
+        self.d_cond = d_cond
+        self.input_ports: tuple[PortSpec, ...] = tuple(getattr(block, "input_ports", ()))
+        self.output_ports: tuple[PortSpec, ...] = tuple(getattr(block, "output_ports", ()))
+        self.primary_in = self.input_ports[0].name if self.input_ports else "tokens"
+        self.primary_out = self.output_ports[0].name if self.output_ports else "tokens"
+        self.loop_conditioner = LoopConditioner(d_cond=d_cond, max_loops=k_max)
+        self.entry_modulation = EntryModulation(model_dim=model_dim, d_cond=d_cond)
+        self.adaptive_delta = AdaptiveDeltaUpdate(model_dim=model_dim, d_cond=d_cond)
+
+    @staticmethod
+    def validate_config(entry: Mapping[str, Any], loop_n: int | None, path: str) -> None:
+        """Validate ``loop_mode: elr`` metadata on a sequence entry."""
+        if (lm := entry.get("loop_mode")) is None:
+            return
+        if loop_n is None or lm != "elr":
+            raise ConfigSchemaError(f"{path}: 'loop_mode' requires 'loop' and value 'elr'.")
+        ml, dc = entry.get("max_loops", loop_n), entry.get("d_cond", 256)
+        if not isinstance(ml, int) or ml < loop_n:
+            raise ConfigSchemaError(f"{path}: 'max_loops' must be int >= loop ({loop_n}).")
+        if not isinstance(dc, int) or dc <= 0:
+            raise ConfigSchemaError(f"{path}: 'd_cond' must be positive int.")
+
+    @classmethod
+    def from_node_cfg(
+        cls, block: nn.Module, cfg: Mapping[str, Any], loop_n: int | None
+    ) -> "ElrLoopRunner":
+        """Build an ``ElrLoopRunner`` from a validated graph node mapping."""
+        return cls(
+            block, int(cfg["elr_model_dim"]), int(loop_n or 1),
+            cfg.get("max_loops"), int(cfg.get("d_cond", 256)),
+        )
+
+    def _accumulate_aux(
+        self, aux_acc: dict[str, Tensor], raw_out: Mapping[str, Any]
+    ) -> None:
+        for key, val in raw_out.items():
+            if key == self.primary_out or not isinstance(val, Tensor) or not val.is_floating_point():  # noqa: E501
+                continue
+            if val.ndim == 0 or "aux_loss" in key:
+                aux_acc[key] = aux_acc[key] + val if key in aux_acc else val
+
+    def forward(
+        self, *args: Any, num_loops: int | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Run ``k`` ELR-conditioned iterations over ``self.block`` and return outputs."""
+        k = self.num_loops if num_loops is None else num_loops
+        if not (1 <= k <= self.max_loops):
+            raise ValueError(f"Expected 1 <= num_loops <= {self.max_loops}, got {k}.")
+        if args:
+            kwargs = {self.primary_in: args[0], **kwargs}
+        h_in: Tensor = kwargs[self.primary_in]  # (B, T, D)
+        state = h_in  # (B, T, D)
+        last_out: dict[str, Any] = {}
+        aux_acc: dict[str, Tensor] = {}
+        # Step 1: iterate conditioned entry modulation -> shared block -> adaptive delta update.
+        for loop_idx in range(1, k + 1):
+            c_i = self.loop_conditioner(loop_idx, k, self.max_loops)  # (1, 1, C)
+            s_tilde = state + h_in  # (B, T, D)
+            z_i = self.entry_modulation(s_tilde, h_in, c_i, loop_idx=loop_idx)  # (B, T, D)
+            iter_kw = {**kwargs, self.primary_in: z_i}
+            raw = self.block(**iter_kw)
+            raw_map = raw if isinstance(raw, Mapping) else {self.primary_out: raw}
+            candidate: Tensor = raw_map[self.primary_out]  # (B, T, D)
+            state = self.adaptive_delta(state, candidate, s_tilde, c_i, loop_idx=loop_idx)  # (B, T, D)  # noqa: E501
+            last_out = dict(raw_map)
+            self._accumulate_aux(aux_acc, raw_map)
+        # Step 2: return final state on primary port plus accumulated scalar aux losses.
+        return {**last_out, **aux_acc, self.primary_out: state}

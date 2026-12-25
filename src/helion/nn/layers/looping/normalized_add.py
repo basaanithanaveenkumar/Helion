@@ -1,4 +1,4 @@
-"""Dory 1.0-style normalized-add input injection for recurrent-depth models."""
+"""ELR-style normalized-add input injection for recurrent-depth models."""
 
 import torch.nn as nn
 import torch.nn.functional as F

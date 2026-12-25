@@ -4,14 +4,14 @@ import math
 
 import torch
 
-from helion.nn.models.llm.dory_looped_lm import DoryLoopedLM
+from helion.nn.models.llm.elr_looped_lm import ElrLoopedLM
 from helion.training.engine.depth_distill_config import DepthDistillConfig
 from helion.training.engine.depth_distill_runner import DepthDistillRunner
 
 
-def _make_tiny_model() -> DoryLoopedLM:
-    """Construct a tiny CPU DoryLoopedLM for fast runner tests."""
-    return DoryLoopedLM(
+def _make_tiny_model() -> ElrLoopedLM:
+    """Construct a tiny CPU ElrLoopedLM for fast runner tests."""
+    return ElrLoopedLM(
         vocab_size=32,
         model_dim=16,
         num_heads=2,

@@ -1,0 +1,129 @@
+"""Unit tests for ElrLoopRunner and Section 9 ELR looped graph expansion."""
+
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+
+from helion.core.errors.config_schema_error import ConfigSchemaError
+from helion.core.nodes.elr_loop_runner import ElrLoopRunner
+from helion.core.nodes.graph_module import GraphModule
+from helion.core.nodes.sequential_model_expander import SequentialModelExpander
+
+
+def _tiny_elr_yaml() -> dict[str, object]:
+    """Return a tiny Section 9 sequential model spec with loop_mode: elr."""
+    return {
+        "defaults": {
+            "model_dim": 16,
+            "vocab_size": 32,
+            "max_seq_len": 16,
+            "num_layers": 3,
+            "effective_depth": 4,
+            "positional_encoding": {"type": "rope", "theta": 10000.0},
+        },
+        "blocks": {
+            "dense_layer": {
+                "type": "transformer_layer",
+                "operation_order": ["norm", "self_attn", "norm", "ffn"],
+                "ops": {
+                    "norm": {"type": "rms_norm", "eps": 1e-6},
+                    "self_attn": {
+                        "type": "grouped_query_attention",
+                        "num_heads": 2,
+                        "num_kv_heads": 2,
+                        "is_causal": True,
+                        "qk_norm": {"type": "rms_norm", "eps": 1e-6},
+                        "bias": False,
+                        "dropout": 0.0,
+                    },
+                    "ffn": {
+                        "type": "swiglu_ffn",
+                        "hidden_dim": 32,
+                        "bias": False,
+                        "dropout": 0.0,
+                    },
+                },
+            },
+        },
+        "models": {
+            "tiny_elr": {
+                "inputs": {"token_ids": {"shape": ["B", "T"], "dtype": "int64"}},
+                "sequence": [
+                    {"name": "embed", "type": "token_embedding_block"},
+                    {"name": "prelude", "type": "dense_layer", "stack": 1},
+                    {
+                        "name": "core",
+                        "type": "dense_layer",
+                        "loop": 2,
+                        "loop_mode": "elr",
+                        "max_loops": 4,
+                        "d_cond": 8,
+                    },
+                    {"name": "coda", "type": "dense_layer", "stack": 1},
+                    {"name": "final_norm", "type": "output_norm", "eps": 1e-6},
+                    {"name": "lm_head", "type": "causal_lm_head", "tie_embeddings": True},
+                ],
+                "outputs": {
+                    "logits": {
+                        "from": "lm_head.logits",
+                        "shape": ["B", "T", "V"],
+                        "dtype": "floating",
+                    },
+                },
+            },
+        },
+    }
+
+
+def test_elr_loop_runner_graph_forward_and_zero_init() -> None:
+    """GraphModule builds ElrLoopRunner under .core and matches k=1 at zero-init."""
+    torch.manual_seed(0)
+    _, spec, blocks = SequentialModelExpander().expand(_tiny_elr_yaml())
+    model = GraphModule(spec, level="model", block_defs=blocks)
+    assert isinstance(model.core, ElrLoopRunner)
+    assert hasattr(model.core, "block")
+    assert model.max_loops == 4
+    assert model.num_loops == 2
+
+    tokens = torch.randint(0, 32, (2, 5))
+    model.eval()
+    with torch.no_grad():
+        out_1 = model(token_ids=tokens, num_loops=1)["logits"]
+        out_3 = model(token_ids=tokens, num_loops=3)["logits"]
+    torch.testing.assert_close(out_3, out_1)
+
+
+def test_elr_loop_runner_invalid_num_loops_raises() -> None:
+    """num_loops outside [1, max_loops] raises ValueError."""
+    _, spec, blocks = SequentialModelExpander().expand(_tiny_elr_yaml())
+    model = GraphModule(spec, level="model", block_defs=blocks)
+    tokens = torch.randint(0, 32, (1, 4))
+    with pytest.raises(ValueError, match="num_loops"):
+        model(token_ids=tokens, num_loops=5)
+
+
+def test_elr_loop_mode_requires_loop_field() -> None:
+    """loop_mode: elr without loop raises ConfigSchemaError."""
+    raw = _tiny_elr_yaml()
+    seq = raw["models"]["tiny_elr"]["sequence"]  # type: ignore[index]
+    seq[2].pop("loop")
+    with pytest.raises(ConfigSchemaError, match="loop_mode"):
+        SequentialModelExpander().expand(raw)
+
+
+def test_shipped_elr_looped_configs_expand_cleanly() -> None:
+    """All 6 shipped ELR hybrid looped model configs expand via SequentialModelExpander."""
+    expander = SequentialModelExpander()
+    for name in ("800m", "1b", "2b", "5b", "7b", "8b"):
+        path = Path(f"configs/models/helion_{name}_elr_looped.yaml")
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        m_name, spec, blocks = expander.expand(raw)
+        assert m_name == f"helion_{name}_elr_looped"
+        assert "core" in spec["nodes"]
+        assert spec["nodes"]["core"]["loop_mode"] == "elr"
+        assert "hybrid_core_unit" in blocks
+        if name != "2b":
+            assert "s1_a_aux_loss" in spec["outputs"]
+            assert "gqa_b_aux_loss" in spec["outputs"]

@@ -1,4 +1,4 @@
-"""Dory 2.0 / ELR looped causal language model with AdaLN conditioning and delta updates."""
+"""ELR looped causal language model with AdaLN conditioning and delta updates."""
 
 from contextlib import nullcontext
 from typing import Any
@@ -11,7 +11,7 @@ from torch.utils.checkpoint import checkpoint
 from helion.core.registry import MODELS
 from helion.nn.blocks.decoder.decoder_block import DecoderBlock
 from helion.nn.blocks.heads.causal_lm_head import CausalLmHead
-from helion.nn.blocks.looping.dory_decoder_block import DoryDecoderBlock
+from helion.nn.blocks.looping.elr_decoder_block import ElrDecoderBlock
 from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
 from helion.nn.layers.embedding.token_embedding import TokenEmbedding
 from helion.nn.layers.looping.adaptive_delta_update import AdaptiveDeltaUpdate
@@ -23,9 +23,9 @@ from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 _LAYER_DIAG_KEYS = ("attention_logit_max", "act_rms", "act_max_over_rms")
 
 
-@MODELS.register("dory_looped_lm")
-class DoryLoopedLM(nn.Module):
-    """Dory 2.0 looped Transformer: prelude -> conditioned core x k -> conditioned coda."""
+@MODELS.register("elr_looped_lm")
+class ElrLoopedLM(nn.Module):
+    """ELR looped Transformer: prelude -> conditioned core x k -> conditioned coda."""
 
     def __init__(
         self, vocab_size: int, model_dim: int, num_heads: int, num_kv_heads: int,
@@ -40,7 +40,7 @@ class DoryLoopedLM(nn.Module):
         use_gradient_checkpointing: bool = False, checkpoint_every_n_layers: int = 1,
         truncated_bptt_steps: int | None = None,
     ) -> None:
-        """Build embedding, prelude, Dory conditioning modules, shared core, coda, and LM head."""
+        """Build embedding, prelude, ELR conditioning modules, shared core, coda, and LM head."""
         super().__init__()
         self._validate_args(
             num_prelude_layers, num_core_layers, num_coda_layers,
@@ -80,8 +80,8 @@ class DoryLoopedLM(nn.Module):
         self.entry_modulation = EntryModulation(model_dim=d, d_cond=c)
         self.adaptive_delta = AdaptiveDeltaUpdate(model_dim=d, d_cond=c)
         self.input_block = nn.ModuleList([DecoderBlock(use_moe=kw["prelude_use_moe"], **blk_kw) for _ in range(kw["num_prelude_layers"])])  # noqa: E501
-        self.shared_block = nn.ModuleList([DoryDecoderBlock(use_moe=kw["core_use_moe"], d_cond=c, low_rank=r, **blk_kw) for _ in range(kw["num_core_layers"])])  # noqa: E501
-        self.output_block = nn.ModuleList([DoryDecoderBlock(use_moe=kw["coda_use_moe"], d_cond=c, low_rank=r, **blk_kw) for _ in range(kw["num_coda_layers"])])  # noqa: E501
+        self.shared_block = nn.ModuleList([ElrDecoderBlock(use_moe=kw["core_use_moe"], d_cond=c, low_rank=r, **blk_kw) for _ in range(kw["num_core_layers"])])  # noqa: E501
+        self.output_block = nn.ModuleList([ElrDecoderBlock(use_moe=kw["coda_use_moe"], d_cond=c, low_rank=r, **blk_kw) for _ in range(kw["num_coda_layers"])])  # noqa: E501
         self.final_norm = RMSNorm(d, eps=1e-6)
         self.lm_head = CausalLmHead(d, kw["vocab_size"], tie_weight=self.embedding.weight if kw["tie_embeddings"] else None)  # noqa: E501
 
@@ -171,7 +171,7 @@ class DoryLoopedLM(nn.Module):
     def forward(
         self, input_ids: Tensor, attention_mask: Tensor | None = None, num_loops: int | None = None,
     ) -> dict[str, Any]:
-        """Run Dory 2.0 looped forward pass and return logits, aux losses, and diagnostics."""
+        """Run ELR looped forward pass and return logits, aux losses, and diagnostics."""
         k = self.num_loops if num_loops is None else num_loops
         if not (1 <= k <= self.max_loops):
             raise ValueError(f"Expected 1 <= num_loops <= {self.max_loops}, got {k}.")

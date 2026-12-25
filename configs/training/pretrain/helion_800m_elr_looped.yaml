@@ -1,4 +1,4 @@
-# Helion 800M Dory 2.0 looped MoE pretraining config (bf16 autocast + fp32 weights).
+# Helion 800M ELR looped MoE pretraining config (bf16 autocast + fp32 weights).
 pipeline:
   generate: {enabled: false}
   preprocess: {after: [generate]}
@@ -6,11 +6,11 @@ pipeline:
   evaluate: {after: [pretrain]}
   visualize: {after: [evaluate]}
 logging: default
-output_root: outputs/runs/helion_800m_dory_looped
+output_root: outputs/runs/helion_800m_elr_looped
 seed: 42
 stages:
   pretrain:
-    model: helion_800m_dory_looped
+    model: helion_800m_elr_looped
     data: pretrain
     processing: pretrain
     losses: [pretrain]
@@ -64,8 +64,8 @@ training:
     val/domain_loss/code: min
     val/domain_loss/math: min
   seed: 42
-  output_dir: outputs/runs/helion_800m_dory_looped
-  model_config: configs/models/helion_800m_dory_looped.yaml
+  output_dir: outputs/runs/helion_800m_elr_looped
+  model_config: configs/models/helion_800m_elr_looped.yaml
   train_cache_dir: data/cache/tokens/pretrain_train_4k
   val_cache_dir: data/cache/tokens/pretrain_val_4k
   tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json

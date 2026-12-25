@@ -14,7 +14,7 @@ import helion.losses
 import helion.nn
 from helion.core.errors.gradient_flow_error import GradientFlowError
 from helion.core.registry import MODELS
-from helion.nn.models.llm.dory_looped_lm import DoryLoopedLM
+from helion.nn.models.llm.elr_looped_lm import ElrLoopedLM
 from helion.training.engine.step_runner import StepRunner
 from helion.training.engine.train_config import TrainConfig
 from helion.training.optimizers.adam_w_builder import AdamWBuilder
@@ -208,7 +208,7 @@ def test_step_runner_weights_grad_accum_by_valid_tokens() -> None:
 def test_step_runner_mixed_depth_schedule_and_loop_probe() -> None:
     """Mixed-depth loop schedule warms up at 1 loop, then samples in [1, max_loops] with probe."""
     torch.manual_seed(42)
-    model = DoryLoopedLM(
+    model = ElrLoopedLM(
         vocab_size=128,
         model_dim=16,
         num_heads=2,
@@ -256,7 +256,7 @@ def test_step_runner_mixed_depth_schedule_and_loop_probe() -> None:
 def test_step_runner_alternating_mixed_depth_schedule() -> None:
     """Alternating mixed-depth schedule cycles between 1-loop and sampled-loop phases."""
     torch.manual_seed(42)
-    model = DoryLoopedLM(
+    model = ElrLoopedLM(
         vocab_size=128,
         model_dim=16,
         num_heads=2,

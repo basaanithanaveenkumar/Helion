@@ -1,4 +1,4 @@
-"""Dory 2.0 / ELR adaptive delta update gate with exact ``pi`` exit factor."""
+"""ELR adaptive delta update gate with exact ``pi`` exit factor."""
 
 import torch
 import torch.nn as nn

@@ -1,4 +1,4 @@
-"""Dory 2.0 / ELR loop-entry modulation for recurrent state stabilization."""
+"""ELR loop-entry modulation for recurrent state stabilization."""
 
 import torch.nn as nn
 from torch import Tensor

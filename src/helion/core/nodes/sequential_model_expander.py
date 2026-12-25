@@ -8,6 +8,7 @@ from typing import Any
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.errors.cycle_error import CycleError
 from helion.core.errors.unknown_type_error import UnknownTypeError
+from helion.core.nodes.elr_loop_runner import ElrLoopRunner
 from helion.core.nodes.layer_expander import LayerExpander
 from helion.core.registry import BLOCKS, LAYERS
 
@@ -15,8 +16,8 @@ _VAR_EXACT = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 _VAR_EMBED = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _FORBIDDEN_DEFAULTS = {"dropout", "bias", "eps"}
 _ENTRY_META = {
-    "name", "type", "stack", "loop", "repeat", "share_weights",
-    "use_gradient_checkpointing", "inputs", "collect",
+    "name", "type", "stack", "loop", "loop_mode", "max_loops", "d_cond", "repeat",
+    "share_weights", "use_gradient_checkpointing", "inputs", "collect",
 }
 
 
@@ -105,6 +106,7 @@ class SequentialModelExpander:
             raise ConfigSchemaError(f"{path}: 'stack' must be an integer >= 1.")
         if loop_n is not None and (not isinstance(loop_n, int) or loop_n < 1):
             raise ConfigSchemaError(f"{path}: 'loop' must be an integer >= 1.")
+        ElrLoopRunner.validate_config(entry, loop_n, path)
         return stack_n, loop_n
 
     def _expand_sequence(
@@ -133,9 +135,11 @@ class SequentialModelExpander:
                     raise ConfigSchemaError(f"Model '{m_name}': mixed RoPE/ALiBi and absolute PE.")
             self.layer_expander.inject_defaults(node, n_type, defs)
             node.update({"type": n_type, "inputs": raw_in})
-            for k in ("stack", "loop", "collect", "use_gradient_checkpointing"):
+            for k in ("stack", "loop", "loop_mode", "max_loops", "d_cond", "collect", "use_gradient_checkpointing"):  # noqa: E501
                 if k in entry:
                     node[k] = entry[k]
+            if entry.get("loop_mode") == "elr" and "model_dim" in defs:
+                node["elr_model_dim"] = int(defs["model_dim"])
             nodes[n_name] = node
             if out_port == "tokens" or n_type in b_defs:
                 prev_out = f"{n_name}.{out_port}"
@@ -187,11 +191,7 @@ class SequentialModelExpander:
         m_name = next(iter(models))
         spec, uniq, eff = self._expand_sequence(m_name, models[m_name], merged, defs, counts)
         if "num_layers" in defs and int(defs["num_layers"]) != uniq:
-            raise ConfigSchemaError(
-                f"Model '{m_name}': defaults.num_layers={defs['num_layers']} != unique={uniq}."
-            )
+            raise ConfigSchemaError(f"Model '{m_name}': defaults.num_layers={defs['num_layers']} != {uniq}.")  # noqa: E501
         if "effective_depth" in defs and int(defs["effective_depth"]) != eff:
-            raise ConfigSchemaError(
-                f"Model '{m_name}': defaults.effective_depth={defs['effective_depth']} != {eff}."
-            )
+            raise ConfigSchemaError(f"Model '{m_name}': defaults.effective_depth={defs['effective_depth']} != {eff}.")  # noqa: E501
         return m_name, spec, merged

@@ -10,6 +10,7 @@ from torch.utils.checkpoint import checkpoint
 
 from helion.core.errors.unexpected_input_error import UnexpectedInputError
 from helion.core.errors.unknown_type_error import UnknownTypeError
+from helion.core.nodes.elr_loop_runner import ElrLoopRunner
 from helion.core.nodes.graph_diagnostics import GraphDiagnostics
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.ports.port_spec import PortSpec
@@ -17,8 +18,8 @@ from helion.core.ports.port_validator import PortValidator
 from helion.core.registry import BLOCKS, LAYERS, MODELS
 from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
-_RESERVED = {"type", "inputs", "stack", "loop", "repeat", "share_weights",
-             "use_gradient_checkpointing", "collect"}
+_RESERVED = {"type", "inputs", "stack", "loop", "loop_mode", "max_loops", "d_cond",
+             "elr_model_dim", "repeat", "share_weights", "use_gradient_checkpointing", "collect"}
 _ROPE_CACHE_T = dict[tuple[int, int, float], RotaryEmbedding]
 
 
@@ -94,22 +95,20 @@ class GraphModule(nn.Module):
 
     def _build_children(self, attach_hooks: bool) -> None:
         for name in self.exec_order:
-            cfg = self.nodes_cfg[name]
-            stack_n = cfg.get("stack")
-            loop_n = cfg.get("loop")
+            cfg, stack_n, loop_n = self.nodes_cfg[name], self.nodes_cfg[name].get("stack"), self.nodes_cfg[name].get("loop")  # noqa: E501
             repeat = int(stack_n or cfg.get("repeat", 1))
-            if loop_n is not None or repeat <= 1:
-                # Section 9.3: loop stores ONE shared module with no index in checkpoint keys.
-                child = self._instantiate_one(cfg, f"{self.node_path}.{name}", attach_hooks)
-                self.add_module(name, child)
+            if cfg.get("loop_mode") == "elr":
+                block = self._instantiate_one(cfg, f"{self.node_path}.{name}.block", attach_hooks)
+                runner = ElrLoopRunner.from_node_cfg(block, cfg, loop_n)
+                self.add_module(name, runner)
+                self.max_loops, self.num_loops = runner.max_loops, runner.num_loops
+            elif loop_n is not None or repeat <= 1:
+                self.add_module(name, self._instantiate_one(cfg, f"{self.node_path}.{name}", attach_hooks))  # noqa: E501
             elif bool(cfg.get("share_weights", False)):
                 shared = self._instantiate_one(cfg, f"{self.node_path}.{name}", attach_hooks)
                 self.add_module(name, nn.ModuleList([shared for _ in range(repeat)]))
             else:
-                self.add_module(name, nn.ModuleList([
-                    self._instantiate_one(cfg, f"{self.node_path}.{name}.{i}", attach_hooks)
-                    for i in range(repeat)
-                ]))
+                self.add_module(name, nn.ModuleList([self._instantiate_one(cfg, f"{self.node_path}.{name}.{i}", attach_hooks) for i in range(repeat)]))  # noqa: E501
 
     def set_gradient_checkpointing(self, enabled: bool, every_n_layers: int = 1) -> None:
         """Recursively configure activation checkpointing on nested GraphModules."""
@@ -161,11 +160,13 @@ class GraphModule(nn.Module):
             env[name] = val
         return env
 
-    def _run_node(self, name: str, env: dict[str, Any]) -> None:
+    def _run_node(self, name: str, env: dict[str, Any], num_loops: int | None = None) -> None:
         cfg, child = self.nodes_cfg[name], getattr(self, name)
         call_kw = {p: self._resolve_val(r, env) for p, r in cfg.get("inputs", {}).items()}
         use_ckpt = bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
-        if isinstance(child, nn.ModuleList) or cfg.get("loop") is not None:
+        if isinstance(child, ElrLoopRunner):
+            self._store_outputs(name, child, child(**call_kw, num_loops=num_loops), env)
+        elif isinstance(child, nn.ModuleList) or cfg.get("loop") is not None:
             loop_n = int(cfg.get("loop", 0))
             iters = child if isinstance(child, nn.ModuleList) else [child] * loop_n
             collect_ports = list(cfg.get("collect", []) or [])
@@ -183,16 +184,13 @@ class GraphModule(nn.Module):
             raw = self._call_mod(child, call_kw, use_ckpt)
             self._store_outputs(name, child, raw, env)
 
-    def forward(self, *args: Any, **inputs: Any) -> dict[str, Any]:
+    def forward(self, *args: Any, num_loops: int | None = None, **inputs: Any) -> dict[str, Any]:
         """Execute validated node graph in topological order and return declared outputs."""
-        # Step 1: reset diagnostics at model root and bind declared parent inputs.
         if self.level == "model":
             self.diagnostics.reset()
         env = self._bind_call_inputs(args, inputs)
-        # Step 2: evaluate child nodes sequentially (handling repeat chains + checkpointing).
         for name in self.exec_order:
-            self._run_node(name, env)
+            self._run_node(name, env, num_loops=num_loops)
         if self.level == "model":
             self.last_diagnostics = self.diagnostics.to_dict()
-        # Step 3: return declared graph outputs matching parent output contract.
         return {n: self._resolve_val(o["from"], env) for n, o in self.outputs_cfg.items()}

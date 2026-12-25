@@ -1,4 +1,4 @@
-"""Dory 2.0 / ELR decoder block wrapping bare GQA and FFN with per-sublayer conditioning."""
+"""ELR decoder block wrapping bare GQA and FFN with per-sublayer conditioning."""
 
 from typing import Any
 
@@ -16,8 +16,8 @@ from helion.nn.layers.normalization.rms_norm import RMSNorm
 from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
 
-@BLOCKS.register("dory_decoder_block")
-class DoryDecoderBlock(nn.Module):
+@BLOCKS.register("elr_decoder_block")
+class ElrDecoderBlock(nn.Module):
     """Pre-RMSNorm decoder block with two ``LoopConditionedSublayer`` wrappers."""
 
     input_ports = (

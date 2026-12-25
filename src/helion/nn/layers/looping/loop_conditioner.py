@@ -1,4 +1,4 @@
-"""Sinusoidal loop-index and loop-budget conditioner MLP for Dory 2.0 / ELR."""
+"""Sinusoidal loop-index and loop-budget conditioner MLP for ELR."""
 
 import math
 
