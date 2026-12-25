@@ -9,13 +9,11 @@ stages:
     fraction: 1.0
   - dataset: stackv2_edu_python
     fraction: 1.0
-  - dataset: ultradata_math
+  - dataset: python_enhancement_proposals_filtered
     fraction: 1.0
   - dataset: github_archive_filtered
     fraction: 1.0
   - dataset: opc_fineweb_code_corpus
-    fraction: 1.0
-  - dataset: python_enhancement_proposals_filtered
     fraction: 1.0
   - dataset: stackv2
     fraction: 1.0
@@ -24,6 +22,8 @@ stages:
   - dataset: ultradata_code
     fraction: 1.0
   - dataset: opc_annealing_corpus
+    fraction: 1.0
+  - dataset: ultradata_math
     fraction: 1.0
   - dataset: proof_pile_2_algebraic_stack
     fraction: 1.0
@@ -44,13 +44,11 @@ validation:
     domain: english
   - dataset: stackv2_edu_python
     domain: code
-  - dataset: ultradata_math
-    domain: math
+  - dataset: python_enhancement_proposals_filtered
+    domain: code
   - dataset: github_archive_filtered
     domain: code
   - dataset: opc_fineweb_code_corpus
-    domain: code
-  - dataset: python_enhancement_proposals_filtered
     domain: code
   - dataset: stackv2
     domain: code
@@ -60,6 +58,8 @@ validation:
     domain: code
   - dataset: opc_annealing_corpus
     domain: code
+  - dataset: ultradata_math
+    domain: math
   - dataset: proof_pile_2_algebraic_stack
     domain: math
   - dataset: starcoderdata_python
