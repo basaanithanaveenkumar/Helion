@@ -225,3 +225,7 @@ __marimo__/
 # Helion generated artifacts and caches
 outputs/
 data/cache/
+
+# External cloned third-party reference repos (MIT)
+ext_pkgs/
+thirdparty/
