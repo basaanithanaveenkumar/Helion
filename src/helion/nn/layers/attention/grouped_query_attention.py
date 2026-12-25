@@ -8,6 +8,7 @@ from torch import Tensor
 from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 from helion.nn.layers.attention.attention_base import AttentionBase
+from helion.nn.layers.attention.flash_attention_dispatch import FlashAttentionDispatch
 from helion.nn.layers.normalization.rms_norm import RMSNorm
 from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
@@ -55,6 +56,7 @@ class GroupedQueryAttention(AttentionBase):
         rope_base: float = 10000.0,
         logit_softcap: float | None = None,
         rope: RotaryEmbedding | None = None,
+        flash_attention: str | bool = "auto",
     ) -> None:
         """Initialize Q, K, V, output projections, and optional QK-Norm / shared RoPE."""
         super().__init__(
@@ -80,6 +82,7 @@ class GroupedQueryAttention(AttentionBase):
             if (use_rope and rope is None) else None
         )
         self.rope: RotaryEmbedding | None = (rope or default_rope) if use_rope else None
+        self.fa_dispatch = FlashAttentionDispatch(mode=flash_attention, layer_name="gqa")
 
     def _validate_gqa_args(
         self,

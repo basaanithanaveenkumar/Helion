@@ -20,6 +20,7 @@ blocks:
         is_causal: true
         qk_norm: {type: rms_norm, eps: 1.0e-6}
         output_gate: {type: sigmoid, position: post_sdpa}
+        flash_attention: auto
         bias: false
         dropout: 0.0
       ffn: {type: swiglu_ffn, hidden_dim: 6144, bias: false, dropout: 0.0}
@@ -43,6 +44,7 @@ blocks:
         is_causal: true
         qk_norm: {type: rms_norm, eps: 1.0e-6}
         output_gate: {type: sigmoid, position: post_sdpa}
+        flash_attention: auto
         positional_encoding: {type: rope, theta: 100000.0}
         bias: false
         dropout: 0.0

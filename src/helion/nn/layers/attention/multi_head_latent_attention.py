@@ -9,6 +9,7 @@ from torch import Tensor
 from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 from helion.nn.layers.attention.attention_base import AttentionBase
+from helion.nn.layers.attention.flash_attention_dispatch import FlashAttentionDispatch
 from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
 
@@ -44,7 +45,7 @@ class MultiHeadLatentAttention(AttentionBase):
         dropout: float = 0.0, is_causal: bool = True, use_bias: bool = False,
         max_seq_len: int = 2048, rope_base: float = 10000.0,
         rope: RotaryEmbedding | None = None, use_qk_norm: bool = False,
-        use_output_gate: bool = False,
+        use_output_gate: bool = False, flash_attention: str | bool = "auto",
     ) -> None:
         """Initialize low-rank KV/Q projections, norms, optional RoPE, and sigmoid gate."""
         super().__init__(model_dim, num_heads, dropout=dropout, is_causal=is_causal)
@@ -62,6 +63,7 @@ class MultiHeadLatentAttention(AttentionBase):
             (rope if rope is not None else RotaryEmbedding(qk_rope_head_dim, max_seq_len, rope_base))  # noqa: E501
             if qk_rope_head_dim > 0 else None
         )
+        self.fa_dispatch = FlashAttentionDispatch(mode=flash_attention, layer_name="mla")
 
     def _validate_dims(
         self, kv_lora_rank: int, qk_nope_head_dim: int, qk_rope_head_dim: int, v_head_dim: int,
