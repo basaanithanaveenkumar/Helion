@@ -53,8 +53,10 @@ docker build -t helion-cuda:cu124 .
 # Optional Hopper/Blackwell (SM90+) build adding FlashAttention-4
 docker build --build-arg INSTALL_FA4=1 -t helion-cuda:cu124-fa4 .
 
-# Run training mounting local data caches and outputs
+# Run training with live src/ and configs/ bind mounts (no rebuild needed on code/config edits)
 docker run --rm --gpus all --ipc=host \
+  -v "$(pwd)/src:/app/src" \
+  -v "$(pwd)/configs:/app/configs" \
   -v "$(pwd)/data:/app/data" \
   -v "$(pwd)/outputs:/app/outputs" \
   helion-cuda:cu124 \

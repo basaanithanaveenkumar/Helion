@@ -5,8 +5,10 @@
 # Optional Hopper/Blackwell build (adds FlashAttention-4):
 #   docker build --build-arg INSTALL_FA4=1 -t helion-cuda:cu124-fa4 .
 #
-# Run training (mounting local caches and outputs):
+# Run training (mounting local source, configs, caches, and outputs for live updates):
 #   docker run --rm --gpus all --ipc=host \
+#     -v "$(pwd)/src:/app/src" \
+#     -v "$(pwd)/configs:/app/configs" \
 #     -v "$(pwd)/data:/app/data" \
 #     -v "$(pwd)/outputs:/app/outputs" \
 #     helion-cuda:cu124 \
@@ -55,11 +57,11 @@ RUN uv pip install \
         "torch==2.6.0" \
     && uv pip install packaging wheel setuptools einops ninja
 
-# Copy package metadata and source, then install Helion editable/standard.
+# Copy package metadata and source, then install Helion editable so bind mounts reflect live edits.
 COPY pyproject.toml README.md ./
 COPY src ./src
 COPY configs ./configs
-RUN uv pip install --no-deps . && uv pip install \
+RUN uv pip install --no-deps -e . && uv pip install \
         "pydantic>=2.0" \
         "pyyaml>=6.0" \
         "loguru>=0.7" \
