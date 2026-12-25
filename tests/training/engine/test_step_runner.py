@@ -251,3 +251,49 @@ def test_step_runner_mixed_depth_schedule_and_loop_probe() -> None:
         assert "loop/dead_grad_count" in batch_out
         assert "loop/act_rms_max" in batch_out
         assert "loop/is_blowing_up" in batch_out
+
+
+def test_step_runner_alternating_mixed_depth_schedule() -> None:
+    """Alternating mixed-depth schedule cycles between 1-loop and sampled-loop phases."""
+    torch.manual_seed(42)
+    model = DoryLoopedLM(
+        vocab_size=128,
+        model_dim=16,
+        num_heads=2,
+        num_kv_heads=2,
+        ffn_hidden_dim=32,
+        num_prelude_layers=1,
+        num_core_layers=1,
+        num_coda_layers=1,
+        num_loops=2,
+        max_loops=4,
+        d_cond=8,
+        low_rank=4,
+        prelude_use_moe=False,
+        core_use_moe=False,
+        coda_use_moe=False,
+        max_seq_len=16,
+    )
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=6,
+        grad_accum_steps=1,
+        lr=1e-3,
+        strict_grad_flow=False,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="alternating",
+        mixed_depth_phase_steps=2,
+    )
+    runner = _make_runner(model, cfg)
+
+    for step in range(1, 7):
+        loss_val, batch_out, _, _ = runner.run_step(
+            step=step,
+            next_batch_fn=lambda: _make_distinct_microbatch(1),
+            data_wait_seconds=0.0,
+        )
+        assert math.isfinite(loss_val)
+        if step in (1, 2, 5, 6):
+            assert batch_out["active_loops"] == 1.0
+        else:
+            assert 1.0 <= batch_out["active_loops"] <= 4.0

@@ -17,8 +17,24 @@ def test_train_config_defaults_match_spec() -> None:
     assert cfg.save_every_steps == 10000
     assert cfg.z_loss_coeff == 0.0
     assert cfg.strict_grad_flow is True
+    assert cfg.num_epochs is None
+    assert cfg.mixed_depth_mode == "warmup_then_sample"
+    assert cfg.mixed_depth_phase_steps == 1000
     assert cfg.best_metrics["val/next_token_error_rate"] == "min"
     assert cfg.best_metrics["val/loss"] == "min"
+
+
+def test_train_config_loads_dory_looped_alternating_yaml() -> None:
+    """Loads helion_800m_dory_looped_alternating.yaml with expected epoch and loop fields."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    raw = RecipeRunner().load_recipe(
+        "configs/training/pretrain/helion_800m_dory_looped_alternating.yaml"
+    )
+    cfg = TrainConfig(**raw["training"])
+    assert cfg.num_epochs == 1
+    assert cfg.mixed_depth_mode == "alternating"
+    assert cfg.mixed_depth_phase_steps == 1000
 
 
 def test_train_config_loads_pretrain_yaml() -> None:

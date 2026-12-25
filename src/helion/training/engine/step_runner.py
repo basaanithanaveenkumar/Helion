@@ -30,29 +30,29 @@ class StepRunner:
     def __init__(
         self, config: TrainConfig, model: nn.Module, optimizer: Optimizer,
         scheduler: WarmupCosine, device: torch.device, domain_names: dict[int, str],
-        num_params: int,
+        num_params: int, total_steps: int | None = None,
     ) -> None:
         """Bind model, optimizer, schedule, losses, GradScaler, and health probes."""
         self.config, self.model, self.optimizer = config, model, optimizer
-        self.scheduler, self.device = scheduler, device
-        self.domain_names, self.num_params = domain_names, num_params
-        use_fp16 = config.precision == "fp16" and device.type == "cuda"
-        self.scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
+        self.scheduler, self.device, self.domain_names = scheduler, device, domain_names
+        self.num_params = num_params
+        self.total_steps = total_steps if total_steps is not None else config.max_steps
+        self.scaler = torch.amp.GradScaler("cuda", enabled=config.precision == "fp16" and device.type == "cuda")  # noqa: E501
         self.ce_loss, self.mtp_loss, self.mean_loss = CrossEntropyLoss(), MtpLoss(), MeanLoss()
-        self.moe_loss = MoeBalanceLoss(coeff=config.moe_aux_coeff)
-        self.z_loss = ZLoss(coeff=config.z_loss_coeff)
+        self.moe_loss, self.z_loss = MoeBalanceLoss(config.moe_aux_coeff), ZLoss(config.z_loss_coeff)  # noqa: E501
         self.ponder_loss = PonderLoss(config.ponder_prior_p, config.ponder_loss_coeff)
         self.grad_probe = GradientFlowProbe(strict=config.strict_grad_flow)
-        self._loop_rng = random.Random(config.seed)
-        self.loop_probe = LoopHealthProbe()
+        self._loop_rng, self.loop_probe = random.Random(config.seed), LoopHealthProbe()
 
     def _select_num_loops(self, step: int) -> int | None:
         """Return active loop depth for mixed-depth training, or None when disabled."""
         if not self.config.use_mixed_depth_loops or not hasattr(self.model, "max_loops"):
             return None
-        if step <= self.config.max_steps * self.config.mixed_depth_warmup_fraction:
-            return 1
-        return self._loop_rng.randint(1, int(self.model.max_loops))
+        if self.config.mixed_depth_mode == "alternating":
+            phase = ((step - 1) // self.config.mixed_depth_phase_steps) % 2
+            return 1 if phase == 0 else self._loop_rng.randint(1, int(self.model.max_loops))
+        warmup_end = self.total_steps * self.config.mixed_depth_warmup_fraction
+        return 1 if step <= warmup_end else self._loop_rng.randint(1, int(self.model.max_loops))
 
     def _autocast(self) -> Any:
         if self.device.type == "cuda" and self.config.precision in ("bf16", "fp16"):

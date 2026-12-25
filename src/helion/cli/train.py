@@ -70,6 +70,7 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
         overrides["resume_from"] = args.resume
     if args.max_steps is not None:
         overrides["max_steps"] = args.max_steps
+        overrides["num_epochs"] = None
     if overrides:
         cfg = cfg.model_copy(update=overrides)
     if not cfg.model_config_path:

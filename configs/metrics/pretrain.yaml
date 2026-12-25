@@ -118,6 +118,10 @@ metrics:
     log_console: false
     log_tensorboard: true
     every_n_steps: 100
+  - type: unique_tokens_seen
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 100
   - type: estimated_flops
     log_console: false
     log_tensorboard: true
