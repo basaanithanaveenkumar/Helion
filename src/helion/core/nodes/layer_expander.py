@@ -80,6 +80,9 @@ class LayerExpander:
         if "qk_norm" in out:
             qk = out.pop("qk_norm")
             out["use_qk_norm"] = bool(qk) if not isinstance(qk, dict) else True
+        if "output_gate" in out:
+            og = out.pop("output_gate")
+            out["use_output_gate"] = bool(og) if not isinstance(og, dict) else True
         if "router" in out and isinstance(out["router"], dict):
             rc = out.pop("router")
             if "scoring" in rc or "type" in rc:

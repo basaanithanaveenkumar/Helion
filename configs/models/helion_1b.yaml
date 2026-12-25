@@ -18,8 +18,8 @@ blocks:
         num_kv_heads: 4
         window_size: 1024
         is_causal: true
-        qk_norm: true
-        use_output_gate: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        output_gate: {type: sigmoid, position: post_sdpa}
         bias: false
         dropout: 0.0
       ffn: {type: swiglu_ffn, hidden_dim: 5632, bias: false, dropout: 0.0}
@@ -35,13 +35,14 @@ blocks:
       ops.self_attn:
         type: multi_head_latent_attention
         num_heads: 16
+        q_lora_rank: null
         kv_lora_rank: 384
         qk_nope_head_dim: 96
         qk_rope_head_dim: 32
         v_head_dim: 128
         is_causal: true
-        qk_norm: true
-        use_output_gate: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        output_gate: {type: sigmoid, position: post_sdpa}
         positional_encoding: {type: rope, theta: 100000.0}
         bias: false
         dropout: 0.0

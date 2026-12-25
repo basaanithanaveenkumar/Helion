@@ -18,8 +18,8 @@ blocks:
         num_kv_heads: 4
         window_size: 1024
         is_causal: true
-        qk_norm: true
-        use_output_gate: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        output_gate: {type: sigmoid, position: post_sdpa}
         bias: false
         dropout: 0.0
       ffn:
@@ -30,7 +30,7 @@ blocks:
         expert_hidden_dim: 2304
         routed_scaling_factor: 1.0
         max_loops: 4
-        router: {scoring: sigmoid, balancing: bias, z_loss_coeff: 0.0}
+        router: {scoring: sigmoid, balancing: bias}
         bias: false
         dropout: 0.0
 
@@ -45,13 +45,14 @@ blocks:
       ops.self_attn:
         type: multi_head_latent_attention
         num_heads: 16
+        q_lora_rank: null
         kv_lora_rank: 384
         qk_nope_head_dim: 96
         qk_rope_head_dim: 32
         v_head_dim: 128
         is_causal: true
-        qk_norm: true
-        use_output_gate: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        output_gate: {type: sigmoid, position: post_sdpa}
         positional_encoding: {type: rope, theta: 100000.0}
         bias: false
         dropout: 0.0
@@ -65,7 +66,10 @@ blocks:
       - {name: mla_3, type: mla_moe}
     outputs:
       tokens: {from: mla_3.tokens, shape: [B, T, D], dtype: floating}
-      aux_loss: {from: mla_3.aux_loss, shape: [], dtype: floating}
+      swa_0_aux_loss: {from: swa_0.aux_loss, shape: [], dtype: floating}
+      swa_1_aux_loss: {from: swa_1.aux_loss, shape: [], dtype: floating}
+      swa_2_aux_loss: {from: swa_2.aux_loss, shape: [], dtype: floating}
+      mla_3_aux_loss: {from: mla_3.aux_loss, shape: [], dtype: floating}
 
 models:
   helion_7b:
@@ -73,9 +77,15 @@ models:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
       - {name: embed, type: token_embedding_block}
-      - {name: units, type: moe_unit, stack: 8, collect: [aux_loss]}
+      - name: units
+        type: moe_unit
+        stack: 8
+        collect: [swa_0_aux_loss, swa_1_aux_loss, swa_2_aux_loss, mla_3_aux_loss]
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
       - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false, logit_softcap: null}
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
-      aux_loss: {from: units.aux_loss, shape: [8], dtype: floating}
+      swa_0_aux_loss: {from: units.swa_0_aux_loss, shape: [8], dtype: floating}
+      swa_1_aux_loss: {from: units.swa_1_aux_loss, shape: [8], dtype: floating}
+      swa_2_aux_loss: {from: units.swa_2_aux_loss, shape: [8], dtype: floating}
+      mla_3_aux_loss: {from: units.mla_3_aux_loss, shape: [8], dtype: floating}
