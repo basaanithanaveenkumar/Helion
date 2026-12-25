@@ -1,7 +1,9 @@
-"""Registered optimizer builders (AdamW and Muon)."""
+"""Registered optimizer builders (AdamW, AdamW8Bit, and Muon)."""
 
 from helion.training.optimizers.adam_w_builder import AdamWBuilder
+from helion.training.optimizers.adamw_8bit import AdamW8Bit
+from helion.training.optimizers.adamw_8bit_builder import AdamW8BitBuilder
 from helion.training.optimizers.muon import Muon
 from helion.training.optimizers.muon_builder import MuonBuilder
 
-__all__ = ["AdamWBuilder", "Muon", "MuonBuilder"]
+__all__ = ["AdamW8Bit", "AdamW8BitBuilder", "AdamWBuilder", "Muon", "MuonBuilder"]

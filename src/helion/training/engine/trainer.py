@@ -22,7 +22,7 @@ from helion.training.checkpointing.rng_state import RngState
 from helion.training.engine.model_preparer import ModelPreparer
 from helion.training.engine.step_runner import StepRunner
 from helion.training.engine.train_config import TrainConfig
-from helion.training.optimizers import AdamWBuilder, MuonBuilder  # noqa: F401
+from helion.training.optimizers import AdamW8BitBuilder, AdamWBuilder, MuonBuilder  # noqa: F401
 from helion.training.schedules import WarmupCosine  # noqa: F401
 from helion.visualization.attention_map_plot import AttentionMapPlot
 from helion.visualization.gradient_flow_plot import GradientFlowPlot
