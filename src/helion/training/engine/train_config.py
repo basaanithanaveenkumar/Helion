@@ -21,6 +21,7 @@ class TrainConfig(StrictModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
     precision: Literal["bf16", "fp16", "fp32"] = "bf16"
+    pure_bf16: bool = False
     optimizer: dict[str, Any] | None = None
     schedule: dict[str, Any] | None = None
     max_steps: int = Field(default=1000, ge=1)

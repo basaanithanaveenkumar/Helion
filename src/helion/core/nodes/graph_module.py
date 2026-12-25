@@ -111,6 +111,13 @@ class GraphModule(nn.Module):
                     for i in range(repeat)
                 ]))
 
+    def set_gradient_checkpointing(self, enabled: bool, every_n_layers: int = 1) -> None:
+        """Recursively configure activation checkpointing on this and nested GraphModules."""
+        for mod in self.modules():
+            if isinstance(mod, GraphModule):
+                mod.use_gradient_checkpointing = bool(enabled)
+                mod.checkpoint_every_n_layers = max(1, int(every_n_layers))
+
     def update_router_biases(self, expert_loads: list[Tensor], rate: float) -> None:
         """Delegate auxiliary-loss-free router bias updates to nested DeepSeekMoE modules."""
         moe_mods = [m for m in self.modules() if hasattr(m, "update_router_bias")]

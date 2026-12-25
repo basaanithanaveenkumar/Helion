@@ -13,6 +13,7 @@ def test_train_config_defaults_match_spec() -> None:
     """Requirement: M4 TrainConfig — bf16 default, save_every_steps=10000, z_loss off."""
     cfg = TrainConfig()
     assert cfg.precision == "bf16"
+    assert cfg.pure_bf16 is False
     assert cfg.save_every_steps == 10000
     assert cfg.z_loss_coeff == 0.0
     assert cfg.strict_grad_flow is True

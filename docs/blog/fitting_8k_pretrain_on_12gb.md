@@ -96,8 +96,32 @@ Instead of storing every layer's internal activations during the forward pass, P
 
 ---
 
+## The Real Breakthrough: Recursive Checkpointing + `pure_bf16`
+When we added an opt-in **`pure_bf16: true`** flag (`TrainConfig.pure_bf16`, default `False`, enabled only on the 1B config) and kept the full **24 unique / 40 effective layer (`1.17B` params)** `helion_1b` at `seq_len=8192`, the run still OOM'd at `11.26 GiB`. A quick per-node CUDA forward profiler immediately exposed the real bug:
+
+```text
+params: 1,170,034,688
+after weights: 2,366 MB
+  after embed:      alloc=2,383 MB, peak=2,383 MB
+  after prelude:    alloc=2,400 MB, peak=3,205 MB
+  after pre_moe:    alloc=2,417 MB, peak=3,205 MB
+  after core (x2):  alloc=2,450 MB, peak=3,407 MB
+  after coda:       alloc=2,484 MB, peak=3,407 MB
+  after lm_head:    alloc=3,574 MB, peak=3,584 MB
+```
+
+The entire forward pass only used **`3,584 MB` (`3.58 GB`)**. The 7.7 GB backward spike happened because `Trainer.__init__` only set `use_gradient_checkpointing = True` on the **root `GraphModule`**, leaving nested `GraphModule`s (`prelude`, `core`, `coda`) with `use_gradient_checkpointing = False`. Recomputing `core` materialized all **16 MoE layers** at once.
+
+Adding `GraphModule.set_gradient_checkpointing(enabled, every_n_layers)` to propagate recursively fixed it immediately:
+
+```text
+2026-12-25 13:08:06 | INFO | Starting Helion training from step 0 to 1.
+2026-12-25 13:09:26 | INFO | [train] step=1 | val/bits_per_byte=48.0727 | val/domain_loss/code=130.981 | val/domain_loss/english=140.327 | val/domain_loss/math=135.485 | val/loss=136.183 | val/next_token_error_rate=0.999994 | val/perplexity=5.18471e+21
+2026-12-25 13:10:36 | INFO | Training completed at step 1 -> outputs/runs/pretrain.
+```
+
+**Step 1 of the full `1.17B` / 40 effective layers / `8K` context `helion_1b` model passed with exit code `0` on a single 12 GB RTX 3060 (`2m39s` including validation and checkpoint save).**
+
 ## Honest Limits & What Is Still Open
-- **Step 1 has not completed end-to-end yet.** Attempt 4 ran while our background 500-step benchmark process (PID `296685`) held **`2.26 GiB`** of VRAM, leaving `182.25 MiB` free for a `256.00 MiB` allocation.
-- **`fp32` master weights + optimizer states exceed 12 GB for 1.17B params:**
-  Even on an empty RTX 3060 (`11.63 GiB`), `fp32` master weights (`4.36 GiB`) + `fp32` gradients (`4.36 GiB`) + Muon/AdamW optimizer states (`~4.5+ GiB` allocated during `optimizer.step()`) add up to **`~13+ GiB`**. Once PID `296685` exits, we will re-run step 1 and measure the exact ceiling. Fitting `helion_1b` cleanly with optimizer states on 12 GB will likely require **pure `bf16` weights/states** (`~2.34 GiB` weights + `~2.34 GiB` grads + `~2.34 GiB` optimizer states ≈ `7–9 GiB`) or a smaller proxy config.
-- **Uninstalled `flash_attn` wheel:** `flash_attn` (FA2) is not installed locally, so `FlashAttentionDispatch` logs the fallback and uses **PyTorch SDPA** (which still dispatches its bundled FlashAttention-2 kernel on SM86 Ampere).
+- **`pure_bf16` trades precision for VRAM:** Enabling `pure_bf16: true` stores weights, gradients, and optimizer states directly in `bfloat16` (no `fp32` master copy). It is **off by default** and enabled only on the 1B local RTX 3060 config; larger GPUs (A100/H100) should keep `pure_bf16: false`.
+- **Uninstalled `flash_attn` wheel:** `flash_attn` (FA2) is not installed locally, so `FlashAttentionDispatch` logs the fallback and uses **PyTorch SDPA** (which still dispatches its bundled FlashAttention-2 kernel on SM86 Ampere). In our 500-step benchmark (`outputs/benchmarks/fa_500step_report.md`), SDPA ran **5.09× faster / 8.9× less VRAM** than eager at `seq_len=4096` and unlocked `seq_len=8192` cleanly.

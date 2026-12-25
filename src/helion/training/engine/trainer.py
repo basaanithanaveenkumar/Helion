@@ -57,10 +57,22 @@ class Trainer:
         self.output_dir = Path(config.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         RngState.seed_all(config.seed)
-        self.model = model.to(self.device)
-        for attr in ("use_gradient_checkpointing", "checkpoint_every_n_layers"):
-            if hasattr(self.model, attr):
-                setattr(self.model, attr, getattr(config, attr))
+        if config.pure_bf16:
+            if config.precision != "bf16":
+                raise ValueError(
+                    f"pure_bf16=True requires precision='bf16', got {config.precision!r}."
+                )
+            self.model = model.to(device=self.device, dtype=torch.bfloat16)
+        else:
+            self.model = model.to(self.device)
+        if hasattr(self.model, "set_gradient_checkpointing"):
+            self.model.set_gradient_checkpointing(  # type: ignore[operator]
+                config.use_gradient_checkpointing, config.checkpoint_every_n_layers
+            )
+        else:
+            for attr in ("use_gradient_checkpointing", "checkpoint_every_n_layers"):
+                if hasattr(self.model, attr):
+                    setattr(self.model, attr, getattr(config, attr))
         self.train_loader, self.val_loader = train_loader, val_loader
         self.domain_names = domain_names or self._infer_domain_names(train_loader)
         self.optimizer, self.scheduler = self._init_opt_and_schedule(config)
