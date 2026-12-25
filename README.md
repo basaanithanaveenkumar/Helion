@@ -62,5 +62,5 @@ docker run --rm --gpus all --ipc=host \
 ```
 
 ## Links
-- **Guides:** [Creating Configs](docs/guides/creating_configs.md) · [Colab CLI](docs/guides/colab_cli.md) · [Training Parameters](docs/training_parameters.md)
+- **Guides:** [Creating Configs](docs/guides/creating_configs.md) · [Colab CLI](docs/guides/colab_cli.md) · [Training Parameters](docs/training_parameters.md) · [Datasets](docs/datasets.md)
 - **Docs:** [Blog Index](docs/blog/index.md) · [Changelog](CHANGELOG.md) · [Notices](NOTICE.md) · [Rules](AGENTS.md)
