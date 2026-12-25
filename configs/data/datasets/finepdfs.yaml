@@ -1,0 +1,11 @@
+# Verified permissive PDF pretraining corpus (~3T tokens, ODC-By 1.0).
+type: hf_text
+name: finepdfs
+hf_repo: HuggingFaceFW/finepdfs
+subset: null
+split: train
+text_field: text
+domain: english
+license: odc-by
+requires_attribution: true
+filters: {}

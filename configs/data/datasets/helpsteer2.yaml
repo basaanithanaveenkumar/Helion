@@ -1,0 +1,11 @@
+# Tier 1 Nemotron: CC-BY-4.0 human-annotated helpfulness/preference data.
+type: hf_text
+name: helpsteer2
+hf_repo: nvidia/HelpSteer2
+subset: null
+split: train
+text_field: response
+domain: english
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

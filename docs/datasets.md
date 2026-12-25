@@ -22,6 +22,40 @@ All datasets configured under [`configs/data/datasets/`](../configs/data/dataset
 | **`numinamath_cot`** | `AI-MO/NuminaMath-CoT` | Chain-of-thought math solutions (`solution` field). Used in anneal stage. | Unpinned (streamed) | `math` | `apache-2.0` | No | Yes |
 | **`openthoughts3`** | `open-thoughts/OpenThoughts3-1.2M` | Math/reasoning traces (`conversations` field). Used in anneal stage. | **~1.2M examples** (repo name; token count unpinned) | `math` | `apache-2.0` | No | Yes |
 
+## Newly Added: Nemotron & Permissive Open Pretraining Datasets
+
+### Nemotron Tier 1 — Attribution Only (`CC-BY-4.0`, Enabled)
+| Dataset | HF Repository | Description | Amount of Tokens / Size | Domain | License | Attribution | Enabled |
+| :--- | :--- | :--- | :--- | :--- | :--- | :---: | :---: |
+| **`nemotron_mind`** | `nvidia/Nemotron-MIND` | Multi-turn synthetic math dialogues derived from `ODC-By` OpenWebMath. | **138B+ tokens** | `math` | `cc-by-4.0` | Yes | Yes |
+| **`open_math_instruct_2`** | `nvidia/OpenMathInstruct-2` | Math instruction-tuning problem/solution pairs. | **~14M pairs** | `math` | `cc-by-4.0` | Yes | Yes |
+| **`helpsteer2`** | `nvidia/HelpSteer2` | Human-annotated helpfulness/preference ratings (no restricted teacher pass-through). | Unpinned (streamed) | `english` | `cc-by-4.0` | Yes | Yes |
+| **`helpsteer3`** | `nvidia/HelpSteer3` | Human-annotated preference, feedback, and edit data. | Unpinned (streamed) | `english` | `cc-by-4.0` | Yes | Yes |
+
+### Nemotron Tier 2 — Filtering / Teacher Review Required (`CC-BY-4.0`, Disabled by Default)
+| Dataset | HF Repository | Description | Amount of Tokens / Size | Domain | License / Conditions | Enabled |
+| :--- | :--- | :--- | :--- | :--- | :--- | :---: |
+| **`nemotron_post_training_v2`** | `nvidia/Nemotron-Post-Training-Dataset-v2` | Multilingual SFT/RL reasoning & code post-training dataset. Record filter excludes `CC-BY-SA` StackOverflow rows. | Unpinned (streamed) | `english` | `cc-by-4.0` + gated + Qwen/DeepSeek notices | **No** |
+
+*(Skipped: `nvidia/Llama-Nemotron-Post-Training-Dataset` — carries Meta's Llama Community License naming & 700M MAU pass-through terms.)*
+
+### Nemotron Tier 3 — `NVIDIA Open Data License` (Gated, Disabled by Default)
+Commercial model training and **full ownership of trained weights/outputs** are permitted; **raw dataset redistribution is prohibited**. Enable only after accepting the HF gate and updating `configs/data/license_policy.yaml`.
+
+| Dataset | HF Repository | Description | Amount of Tokens / Size | Domain | License | Enabled |
+| :--- | :--- | :--- | :--- | :--- | :--- | :---: |
+| **`nemotron_cc_math_v1`** | `nvidia/Nemotron-CC-Math-v1` | Web-scale LaTeX-preserving math pretraining corpus (Common Crawl). | **133B+ tokens** | `math` | `gated` (NVIDIA Open Data) | **No** |
+| **`nemotron_cc_code_v1`** | `nvidia/Nemotron-CC-Code-v1` | High-quality web code pretraining corpus (Common Crawl). | **427.9B tokens** | `code` | `gated` (NVIDIA Open Data) | **No** |
+| **`nemotron_pretraining_code_v1`** | `nvidia/Nemotron-Pretraining-Code-v1` | Curated permissively licensed GitHub + synthetic code corpus. | Unpinned (streamed) | `code` | `gated` (NVIDIA Open Data) | **No** |
+
+### Additional Permissive Open Pretraining Corpora (Discovered on HF, Enabled)
+| Dataset | HF Repository | Description | Amount of Tokens / Size | Domain | License | Attribution | Enabled |
+| :--- | :--- | :--- | :--- | :--- | :--- | :---: | :---: |
+| **`dclm_baseline`** | `mlfoundations/dclm-baseline-1.0` | DataComp-LM curated, deduplicated, fastText-filtered web pretraining corpus. | **~4T tokens** | `english` | `cc-by-4.0` | Yes | Yes |
+| **`dolma`** | `allenai/dolma` | AI2 multi-source pretraining mix (web, peS2o papers, code, books, wiki). | **~3T tokens** | `english` | `odc-by` | Yes | Yes |
+| **`finepdfs`** | `HuggingFaceFW/finepdfs` | Layout-aware OCR PDF pretraining corpus extracted from Common Crawl. | **~3T tokens** | `english` | `odc-by` | Yes | Yes |
+| **`open_web_math`** | `open-web-math/open-web-math` | LaTeX-rich mathematical web documents filtered from Common Crawl. | **~14.7B tokens** | `math` | `odc-by` | Yes | Yes |
+
 *(Template file `configs/data/datasets/example.yaml` is excluded as a reference template.)*
 
 ---

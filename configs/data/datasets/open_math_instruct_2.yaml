@@ -1,0 +1,11 @@
+# Tier 1 Nemotron: CC-BY-4.0 math instruction tuning (~14M problem-solution pairs).
+type: hf_text
+name: open_math_instruct_2
+hf_repo: nvidia/OpenMathInstruct-2
+subset: null
+split: train
+text_field: generated_solution
+domain: math
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

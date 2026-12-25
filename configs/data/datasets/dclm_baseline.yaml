@@ -1,0 +1,11 @@
+# Verified permissive open web pretraining corpus (~4T tokens, CC-BY-4.0).
+type: hf_text
+name: dclm_baseline
+hf_repo: mlfoundations/dclm-baseline-1.0
+subset: null
+split: train
+text_field: text
+domain: english
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

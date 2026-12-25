@@ -1,0 +1,11 @@
+# Verified permissive open pretraining corpus from AI2 (~3T tokens, ODC-By 1.0).
+type: hf_text
+name: dolma
+hf_repo: allenai/dolma
+subset: null
+split: train
+text_field: text
+domain: english
+license: odc-by
+requires_attribution: true
+filters: {}
