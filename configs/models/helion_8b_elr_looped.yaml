@@ -1,8 +1,8 @@
-# Helion 8B ELR Hybrid Looped MoE (4K, d_model=2048, 8+20+8=36L, 44.4% non-looped, k=2/4).
+# Helion 8B ELR Hybrid Looped MoE (8K, d_model=2048, 8+20+8=36L, 44.4% non-looped, k=2/4).
 defaults:
   model_dim: 2048
   vocab_size: 65536
-  max_seq_len: 4096
+  max_seq_len: 8192
   num_layers: 36
   effective_depth: 56
   positional_encoding: {type: rope, theta: 10000.0}
