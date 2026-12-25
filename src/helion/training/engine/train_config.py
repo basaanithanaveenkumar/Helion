@@ -49,6 +49,7 @@ class TrainConfig(StrictModel):
     tokenizer_path: str = "outputs/tokenizer_final/tokenizer.json"
     data_mix_config: str = "configs/data/mixes/pretrain.yaml"
     auto_prepare_data: bool = True
+    seq_len: int = Field(default=8192, ge=1)
     metrics_config: str = "configs/metrics/pretrain.yaml"
     use_compile: bool = False
     use_gradient_checkpointing: bool = False

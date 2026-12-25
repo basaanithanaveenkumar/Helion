@@ -1,11 +1,11 @@
-# Helion 1B — 2:8:2 (full GQA : SWA-1024 : SWA-2048), 3 dense start, 1 MoE + looped MoE core (x4) + 1 MoE, 3 dense end.
-# Unique layers = 3 + 1 + 4 + 1 + 3 = 12 (2 GQA, 8 SWA-1024, 2 SWA-2048). Effective depth = 3 + 1 + 16 + 1 + 3 = 24.
+# Helion 1B (8K, d_model=1024, deep 24 unique / 40 effective) — exact 2:8:2 (4 GQA : 16 SWA-1024 : 4 SWA-2048).
+# Stack: 3 dense start -> 1 MoE -> 16-layer MoE core (loop x2 = 32) -> 1 MoE -> 3 dense end.
 defaults:
-  model_dim: 2048
+  model_dim: 1024
   vocab_size: 65536
-  max_seq_len: 4096
-  num_layers: 12
-  effective_depth: 24
+  max_seq_len: 8192
+  num_layers: 24
+  effective_depth: 40
   positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
@@ -25,7 +25,7 @@ blocks:
         flash_attention: auto
         bias: false
         dropout: 0.0
-      ffn: {type: swiglu_ffn, hidden_dim: 5632, bias: false, dropout: 0.0}
+      ffn: {type: swiglu_ffn, hidden_dim: 2816, bias: false, dropout: 0.0}
 
   swa_2048_dense:
     base: swa_1024_dense
@@ -46,6 +46,11 @@ blocks:
         router: {scoring: sigmoid, balancing: bias}
         bias: false
         dropout: 0.0
+
+  swa_2048_moe:
+    base: swa_1024_moe
+    overrides:
+      ops.self_attn.window_size: 2048
 
   gqa_moe:
     base: swa_1024_moe
@@ -76,16 +81,30 @@ blocks:
     sequence:
       - {name: inject, type: normalized_add, eps: 1.0e-6, scale: 1.0, inputs: {state: state, input: input}}
       - {name: l0, type: swa_1024_moe}
-      - {name: l1, type: gqa_moe}
+      - {name: l1, type: swa_1024_moe}
       - {name: l2, type: swa_1024_moe}
-      - {name: l3, type: swa_1024_moe}
+      - {name: l3, type: gqa_moe}
+      - {name: l4, type: swa_1024_moe}
+      - {name: l5, type: swa_1024_moe}
+      - {name: l6, type: swa_2048_moe}
+      - {name: l7, type: swa_1024_moe}
+      - {name: l8, type: swa_1024_moe}
+      - {name: l9, type: gqa_moe}
+      - {name: l10, type: swa_1024_moe}
+      - {name: l11, type: swa_1024_moe}
+      - {name: l12, type: swa_2048_moe}
+      - {name: l13, type: swa_1024_moe}
+      - {name: l14, type: swa_1024_moe}
+      - {name: l15, type: gqa_moe}
       - {name: state_norm, type: l2_norm, eps: 1.0e-6, scale: 1.0}
     outputs:
       state: {from: state_norm.output, shape: [B, T, D], dtype: floating}
       l0_aux_loss: {from: l0.aux_loss, shape: [], dtype: floating}
-      l1_aux_loss: {from: l1.aux_loss, shape: [], dtype: floating}
-      l2_aux_loss: {from: l2.aux_loss, shape: [], dtype: floating}
       l3_aux_loss: {from: l3.aux_loss, shape: [], dtype: floating}
+      l6_aux_loss: {from: l6.aux_loss, shape: [], dtype: floating}
+      l9_aux_loss: {from: l9.aux_loss, shape: [], dtype: floating}
+      l12_aux_loss: {from: l12.aux_loss, shape: [], dtype: floating}
+      l15_aux_loss: {from: l15.aux_loss, shape: [], dtype: floating}
 
   coda_dense:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
@@ -105,9 +124,9 @@ models:
       - {name: pre_moe, type: swa_1024_moe}
       - name: core
         type: core_moe
-        loop: 4
+        loop: 2
         inputs: {state: pre_moe.tokens, input: pre_moe.tokens}
-        collect: [l0_aux_loss, l1_aux_loss, l2_aux_loss, l3_aux_loss]
+        collect: [l0_aux_loss, l3_aux_loss, l6_aux_loss, l9_aux_loss, l12_aux_loss, l15_aux_loss]
       - {name: post_moe, type: gqa_moe, inputs: {tokens: core.state}}
       - {name: coda, type: coda_dense, inputs: {tokens: post_moe.tokens}}
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
@@ -115,8 +134,10 @@ models:
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
       pre_moe_aux_loss: {from: pre_moe.aux_loss, shape: [], dtype: floating}
-      core_l0_aux_loss: {from: core.l0_aux_loss, shape: [4], dtype: floating}
-      core_l1_aux_loss: {from: core.l1_aux_loss, shape: [4], dtype: floating}
-      core_l2_aux_loss: {from: core.l2_aux_loss, shape: [4], dtype: floating}
-      core_l3_aux_loss: {from: core.l3_aux_loss, shape: [4], dtype: floating}
+      core_l0_aux_loss: {from: core.l0_aux_loss, shape: [2], dtype: floating}
+      core_l3_aux_loss: {from: core.l3_aux_loss, shape: [2], dtype: floating}
+      core_l6_aux_loss: {from: core.l6_aux_loss, shape: [2], dtype: floating}
+      core_l9_aux_loss: {from: core.l9_aux_loss, shape: [2], dtype: floating}
+      core_l12_aux_loss: {from: core.l12_aux_loss, shape: [2], dtype: floating}
+      core_l15_aux_loss: {from: core.l15_aux_loss, shape: [2], dtype: floating}
       post_moe_aux_loss: {from: post_moe.aux_loss, shape: [], dtype: floating}
