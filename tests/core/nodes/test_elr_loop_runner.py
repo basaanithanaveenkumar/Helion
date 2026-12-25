@@ -114,16 +114,26 @@ def test_elr_loop_mode_requires_loop_field() -> None:
 
 
 def test_shipped_elr_looped_configs_expand_cleanly() -> None:
-    """All 6 shipped ELR hybrid looped model configs expand via SequentialModelExpander."""
+    """All 6 dense and 6 MoE ELR hybrid looped model configs expand cleanly at 8K."""
     expander = SequentialModelExpander()
     for name in ("800m", "1b", "2b", "5b", "7b", "8b"):
-        path = Path(f"configs/models/helion_{name}_elr_looped.yaml")
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        m_name, spec, blocks = expander.expand(raw)
+        dense_raw = yaml.safe_load(
+            Path(f"configs/models/helion_{name}_elr_looped.yaml").read_text(encoding="utf-8")
+        )
+        m_name, spec, blocks = expander.expand(dense_raw)
         assert m_name == f"helion_{name}_elr_looped"
-        assert "core" in spec["nodes"]
+        assert dense_raw["defaults"]["max_seq_len"] == 8192
         assert spec["nodes"]["core"]["loop_mode"] == "elr"
         assert "hybrid_core_unit" in blocks
-        if name != "2b":
-            assert "s1_a_aux_loss" in spec["outputs"]
-            assert "gqa_b_aux_loss" in spec["outputs"]
+        assert list(spec["outputs"].keys()) == ["logits"]
+
+        moe_raw = yaml.safe_load(
+            Path(f"configs/models/helion_{name}_moe_elr_looped.yaml").read_text(encoding="utf-8")
+        )
+        moe_name, moe_spec, moe_blocks = expander.expand(moe_raw)
+        assert moe_name == f"helion_{name}_moe_elr_looped"
+        assert moe_raw["defaults"]["max_seq_len"] == 8192
+        assert moe_spec["nodes"]["core"]["loop_mode"] == "elr"
+        assert "hybrid_core_unit" in moe_blocks
+        assert "s1_a_aux_loss" in moe_spec["outputs"]
+        assert "gqa_b_aux_loss" in moe_spec["outputs"]
