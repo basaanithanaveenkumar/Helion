@@ -21,16 +21,16 @@ def test_reads_pretrain_mix_full_mode_and_thirteen_datasets() -> None:
 
     streamer = FullDatasetStreamer(mix_path=mix_path)
     assert streamer.dataset_names == [
-        "common_corpus",
-        "cosmopedia",
         "mixturevitae",
+        "cosmopedia",
         "stackv2_edu_python",
-        "ultradata_code",
         "ultradata_math",
-        "stackv2",
         "github_archive_filtered",
-        "python_enhancement_proposals_filtered",
         "opc_fineweb_code_corpus",
+        "python_enhancement_proposals_filtered",
+        "stackv2",
+        "common_corpus",
+        "ultradata_code",
         "opc_annealing_corpus",
         "proof_pile_2_algebraic_stack",
         "starcoderdata_python",

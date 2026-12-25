@@ -3,64 +3,64 @@ mode: full
 seed: 42
 stages:
   stable:
-    - dataset: common_corpus
-      fraction: 1.0
-    - dataset: cosmopedia
-      fraction: 1.0
-    - dataset: mixturevitae
-      fraction: 1.0
-    - dataset: stackv2_edu_python
-      fraction: 1.0
-    - dataset: ultradata_code
-      fraction: 1.0
-    - dataset: ultradata_math
-      fraction: 1.0
-    - dataset: stackv2
-      fraction: 1.0
-    - dataset: github_archive_filtered
-      fraction: 1.0
-    - dataset: python_enhancement_proposals_filtered
-      fraction: 1.0
-    - dataset: opc_fineweb_code_corpus
-      fraction: 1.0
-    - dataset: opc_annealing_corpus
-      fraction: 1.0
-    - dataset: proof_pile_2_algebraic_stack
-      fraction: 1.0
-    - dataset: starcoderdata_python
-      fraction: 1.0
+  - dataset: mixturevitae
+    fraction: 1.0
+  - dataset: cosmopedia
+    fraction: 1.0
+  - dataset: stackv2_edu_python
+    fraction: 1.0
+  - dataset: ultradata_math
+    fraction: 1.0
+  - dataset: github_archive_filtered
+    fraction: 1.0
+  - dataset: opc_fineweb_code_corpus
+    fraction: 1.0
+  - dataset: python_enhancement_proposals_filtered
+    fraction: 1.0
+  - dataset: stackv2
+    fraction: 1.0
+  - dataset: common_corpus
+    fraction: 1.0
+  - dataset: ultradata_code
+    fraction: 1.0
+  - dataset: opc_annealing_corpus
+    fraction: 1.0
+  - dataset: proof_pile_2_algebraic_stack
+    fraction: 1.0
+  - dataset: starcoderdata_python
+    fraction: 1.0
 validation:
   split: validation
   held_out_fraction: 0.02
   cache_dir: data/cache/tokens/pretrain_val
   domains:
-    - english
-    - code
-    - math
+  - english
+  - code
+  - math
   sources:
-    - dataset: common_corpus
-      domain: english
-    - dataset: cosmopedia
-      domain: english
-    - dataset: mixturevitae
-      domain: english
-    - dataset: stackv2_edu_python
-      domain: code
-    - dataset: ultradata_code
-      domain: code
-    - dataset: ultradata_math
-      domain: math
-    - dataset: stackv2
-      domain: code
-    - dataset: github_archive_filtered
-      domain: code
-    - dataset: python_enhancement_proposals_filtered
-      domain: code
-    - dataset: opc_fineweb_code_corpus
-      domain: code
-    - dataset: opc_annealing_corpus
-      domain: code
-    - dataset: proof_pile_2_algebraic_stack
-      domain: math
-    - dataset: starcoderdata_python
-      domain: code
+  - dataset: mixturevitae
+    domain: english
+  - dataset: cosmopedia
+    domain: english
+  - dataset: stackv2_edu_python
+    domain: code
+  - dataset: ultradata_math
+    domain: math
+  - dataset: github_archive_filtered
+    domain: code
+  - dataset: opc_fineweb_code_corpus
+    domain: code
+  - dataset: python_enhancement_proposals_filtered
+    domain: code
+  - dataset: stackv2
+    domain: code
+  - dataset: common_corpus
+    domain: english
+  - dataset: ultradata_code
+    domain: code
+  - dataset: opc_annealing_corpus
+    domain: code
+  - dataset: proof_pile_2_algebraic_stack
+    domain: math
+  - dataset: starcoderdata_python
+    domain: code
