@@ -55,6 +55,9 @@ class TrainConfig(StrictModel):
     tokenizer_path: str = "artifacts/tokenizer/super_bpe_64k/tokenizer.json"
     data_mix_config: str = "configs/data/mixes/pretrain.yaml"
     auto_prepare_data: bool = True
+    use_rolling_cache: bool = False
+    rolling_budget_gb: float = Field(default=50.0, gt=0.0)
+    rolling_shard_tokens: int = Field(default=1_000_000, ge=1024)
     seq_len: int = Field(default=8192, ge=1)
     metrics_config: str = "configs/metrics/pretrain.yaml"
     use_compile: bool = False
