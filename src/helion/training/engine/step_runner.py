@@ -51,7 +51,12 @@ class StepRunner:
             return torch.autocast(device_type="cpu", dtype=torch.bfloat16)
         return nullcontext()
 
-    def _micro_step(self, batch: dict[str, Tensor]) -> dict[str, Any]:
+    def _valid_count(self, batch: dict[str, Tensor]) -> float:
+        valid = (batch["labels"] != -100).float()
+        mask = batch.get("loss_mask")
+        return float((valid * mask.to(valid) if mask is not None else valid).sum().item())
+
+    def _micro_step(self, batch: dict[str, Tensor], micro_weight: float) -> dict[str, Any]:
         input_ids, labels = batch["input_ids"].to(self.device), batch["labels"].to(self.device)
         mask = batch["loss_mask"].to(self.device) if "loss_mask" in batch else None
         valid = (labels != -100).float() if mask is None else (labels != -100).float() * mask
@@ -75,9 +80,10 @@ class StepRunner:
                 total_loss = total_loss + z_val
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
                 total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
-        self.scaler.scale(total_loss / float(self.config.grad_accum_steps)).backward()
+        self.scaler.scale(total_loss * micro_weight).backward()
         n_err = int(((logits.detach().argmax(dim=-1) != labels) & (valid > 0)).sum().item())
         return {
+            "weight": micro_weight,
             "total_loss": float(total_loss.detach().item()),
             "z_loss": float(z_val.detach().item()) if z_val is not None else 0.0,
             "nll": float(ce_out["per_token_loss"].detach().sum().item()),
@@ -90,8 +96,8 @@ class StepRunner:
         }
 
     def _merge_micro_records(self, records: list[dict[str, Any]]) -> dict[str, Any]:
-        total_loss = sum(r["total_loss"] for r in records) / float(len(records))
-        z_loss_avg = sum(r["z_loss"] for r in records) / float(len(records))
+        total_loss = sum(r["total_loss"] * r["weight"] for r in records)
+        z_loss_avg = sum(r["z_loss"] * r["weight"] for r in records)
         total_nll = sum(r["nll"] for r in records)
         total_tok = sum(r["tokens"] for r in records)
         total_err = sum(r["errors"] for r in records)
@@ -133,19 +139,15 @@ class StepRunner:
         seqs = [r["diag"].get(key) for r in records if r["diag"].get(key)]
         if not seqs:
             return None
-        n_layers = len(seqs[0])
-        return [
-            reducer([float(seq[i].detach().item()) for seq in seqs]) for i in range(n_layers)
-        ]
+        return [reducer([float(s[i].detach().item()) for s in seqs]) for i in range(len(seqs[0]))]
 
     def _agg_expert_loads(self, records: list[dict[str, Any]]) -> list[Tensor]:
         seqs = [r["diag"].get("expert_load") for r in records if r["diag"].get("expert_load")]
         if not seqs:
             return []
-        n_layers = len(seqs[0])
         return [
-            torch.stack([seq[i].detach().float() for seq in seqs]).mean(dim=0)
-            for i in range(n_layers)
+            torch.stack([s[i].detach().float() for s in seqs]).mean(dim=0)
+            for i in range(len(seqs[0]))
         ]
 
     def _optimizer_step(
@@ -153,36 +155,34 @@ class StepRunner:
     ) -> tuple[dict[str, Any], float, float, float]:
         if self.scaler.is_enabled():
             self.scaler.unscale_(self.optimizer)
-        should_probe = (step == 1) if inspect_grads is None else inspect_grads
-        probe_res = self.grad_probe.inspect(self.model) if should_probe else {}
-        clip_max = self.config.grad_clip_norm if self.config.grad_clip_norm > 0 else float("inf")
-        grad_norm = float(torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip_max).item())
-        eff_norm = min(grad_norm, clip_max)
-        weight_norm = math.sqrt(
-            sum(float(p.detach().float().pow(2).sum().item()) for p in self.model.parameters())
-        )
+        probe = (step == 1) if inspect_grads is None else inspect_grads
+        probe_res = self.grad_probe.inspect(self.model) if probe else {}
+        clip = self.config.grad_clip_norm if self.config.grad_clip_norm > 0 else float("inf")
+        g_norm = float(torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip).item())
+        w_sq = sum(float(p.detach().float().pow(2).sum().item()) for p in self.model.parameters())
         self.scaler.step(self.optimizer)
         self.scaler.update()
-        return probe_res, grad_norm, eff_norm, max(weight_norm, 1e-12)
+        return probe_res, g_norm, min(g_norm, clip), max(math.sqrt(w_sq), 1e-12)
 
     def run_step(
-        self,
-        step: int,
-        next_batch_fn: Callable[[], dict[str, Tensor]],
-        data_wait_seconds: float | Callable[[], float] = 0.0,
-        inspect_grads: bool | None = None,
+        self, step: int, next_batch_fn: Callable[[], dict[str, Tensor]],
+        data_wait_seconds: float | Callable[[], float] = 0.0, inspect_grads: bool | None = None,
     ) -> tuple[float, dict[str, Any], dict[str, Any], Tensor | None]:
         """Run one optimizer step and return ``(loss, batch_outputs, grad_probe, attn_weights)``."""
         t0 = time.perf_counter()
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
         lr = self.scheduler.step(self.optimizer, step - 1)
-        records: list[dict[str, Any]] = []
+        batches: list[dict[str, Tensor]] = []
         wait_total = 0.0
         for _ in range(self.config.grad_accum_steps):
-            batch = next_batch_fn()
+            batches.append(next_batch_fn())
             wait_total += data_wait_seconds() if callable(data_wait_seconds) else 0.0
-            records.append(self._micro_step(batch))
+        # Weight micro-batches by valid token share so unequal masks match a single full batch.
+        counts = [self._valid_count(b) for b in batches]
+        total_valid = sum(counts)
+        weights = [c / total_valid if total_valid > 0 else 1.0 / len(batches) for c in counts]
+        records = [self._micro_step(b, w) for b, w in zip(batches, weights, strict=True)]
         if not callable(data_wait_seconds):
             wait_total = float(data_wait_seconds)
         probe_res, grad_norm, eff_norm, weight_norm = self._optimizer_step(step, inspect_grads)

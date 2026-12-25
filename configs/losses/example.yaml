@@ -34,6 +34,8 @@ losses:
       seq_aux_loss: model.aux_loss
 
   # Combine all active terms with explicit weights (never double-weight).
+  # Reference starting points: L = 1.0 * L_CE + sum(lambda_i * L_aux,i)
+  # (MTP: 0.3, Z-loss: 0.0001, Router z-loss: 0.001, MoE balance: 0.01).
   total:
     type: weighted_sum
     inputs:
@@ -44,4 +46,4 @@ losses:
     weights:
       next_token: 1.0
       mtp: 0.3
-      moe_balance: 0.001
+      moe_balance: 0.01

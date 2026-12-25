@@ -24,3 +24,9 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
    Walks through cutting transient 8K VRAM spikes from `4.00 GiB` (eager attention) to `2.00 GiB` (unchunked CE) to `256.00 MiB` (chunked `fp32` CE), optional fused-kernel `weights` ports, gradient checkpointing, and the remaining `fp32` master-weight/optimizer budget.
 10. **[Bounded Rolling Token Cache & Pi-Co (512M) Token Budget](rolling_token_cache_and_pico_tokens.md)**
     Explains `RollingManifest`, `RollingProducer`, and `RollingTokenDataset` (`budget_gb`, SHA-256 `manifest.jsonl`, evict-after-checkpoint safety, `stall_s`), plus the updated `20,000`-step (`1.31B` token) Pi-Co ablation schedule and Chinchilla reference.
+11. **[Fill-in-the-Middle (FIM) Code Formatting in Helion](fill_in_the_middle_fim.md)**
+    Covers `FimFormatter` (`@PROCESSORS.register("fim_formatter")`), standard PSM/SPM sentinel ordering (`<|fim_prefix|>`, `<|fim_suffix|>`, `<|fim_middle|>`), deterministic seeding, and character-level limits.
+12. **[Soft Orthogonality Regularization in Helion](orthogonality_loss_regularizer.md)**
+    Explains `OrthogonalityLoss` (`coeff * mean((G - I)^2)`), choosing the smaller `float32` Gram matrix (`W @ W.T` vs `W.T @ W`), opt-in default (`coeff=0.0`), and worked $2 \times 2$ example.
+13. **[Reference Loss Weighting and Valid-Token Averaging in Helion](loss_weighting_and_valid_token_averaging.md)**
+    Documents `L = 1.0 × L_CE + Σ λᵢ × L_aux,i`, the reference starting weights (MTP `0.3`, Z-loss `1e-4`, router z-loss `0.001`, MoE balance `0.01`), config updates, and exact valid-token gradient-accumulation weighting in `StepRunner`.
