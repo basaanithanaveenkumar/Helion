@@ -1,0 +1,28 @@
+# Section 9.3 loss graph for depth distillation from a high-loop teacher to a low-loop student.
+# Weights are applied once on `total` (weighted_sum).
+losses:
+  depth_distill:
+    type: depth_distill_loss
+    temperature: 1.0
+    ignore_index: -100
+    inputs:
+      student_logits: model.student_logits
+      teacher_logits: model.teacher_logits
+      labels: batch.labels
+      loss_mask: batch.loss_mask
+  next_token:
+    type: cross_entropy
+    ignore_index: -100
+    inputs:
+      logits: model.student_logits
+      labels: batch.labels
+      loss_mask: batch.loss_mask
+  total:
+    type: weighted_sum
+    inputs:
+      losses:
+        depth_distill: losses.depth_distill.loss
+        next_token: losses.next_token.loss
+    weights:
+      depth_distill: 1.0
+      next_token: 0.0
