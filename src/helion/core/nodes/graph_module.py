@@ -43,14 +43,8 @@ class GraphModule(nn.Module):
         self.exec_order = GraphValidator(self.block_defs).validate(spec, level, node_path)
         self.nodes_cfg: dict[str, dict[str, Any]] = spec["nodes"]
         self.outputs_cfg: dict[str, dict[str, Any]] = spec.get("outputs", {})
-        self.input_ports = tuple(
-            PortSpec(n, tuple(p["shape"]), p["dtype"], bool(p.get("optional", False)))
-            for n, p in spec.get("inputs", {}).items()
-        )
-        self.output_ports = tuple(
-            PortSpec(n, tuple(p["shape"]), p["dtype"], bool(p.get("optional", False)))
-            for n, p in self.outputs_cfg.items()
-        )
+        self.input_ports = tuple(PortSpec(n, tuple(p["shape"]), p["dtype"], bool(p.get("optional", False))) for n, p in spec.get("inputs", {}).items())  # noqa: E501
+        self.output_ports = tuple(PortSpec(n, tuple(p["shape"]), p["dtype"], bool(p.get("optional", False))) for n, p in self.outputs_cfg.items())  # noqa: E501
         self._build_children(attach_hooks)
 
     def _shared_rope(self, type_name: str, kw: dict[str, Any]) -> RotaryEmbedding | None:
@@ -84,6 +78,11 @@ class GraphModule(nn.Module):
             return sub_mod
         for reg in (BLOCKS, LAYERS, MODELS):
             if type_name in reg:
+                if type_name == "causal_lm_head":
+                    tie = bool(kwargs.pop("tie_embeddings", False))
+                    kwargs.pop("logit_softcap", None)
+                    if tie and hasattr(self, "embed"):
+                        kwargs["tie_weight"] = self.embed.embedding.weight  # type: ignore[union-attr]
                 mod = reg.build({"type": type_name, **kwargs})
                 if (shared := self._shared_rope(type_name, kwargs)) is not None:
                     mod.rope = shared

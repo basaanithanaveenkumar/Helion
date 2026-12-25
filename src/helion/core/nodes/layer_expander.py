@@ -95,6 +95,9 @@ class LayerExpander:
             self._apply_pe(out, out.pop("positional_encoding"))
         elif op in ("self_attn", "cross_attn") and "positional_encoding" in defs:
             self._apply_pe(out, defs["positional_encoding"])
+        if out["type"] in LAYERS and "use_rope" in out:
+            if "use_rope" not in inspect.signature(LAYERS.get(out["type"]).__init__).parameters:
+                out.pop("use_rope")
         self.inject_defaults(out, out["type"], defs)
         return out
 
