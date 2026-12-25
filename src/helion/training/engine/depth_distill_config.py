@@ -36,6 +36,10 @@ class DepthDistillConfig(StrictModel):
     val_cache_dir: str | None = "data/cache/tokens/pretrain_val_4k"
     seq_len: int = Field(default=4096, ge=1)
     log_every_steps: int = Field(default=50, ge=1)
+    moe_aux_coeff: float = Field(default=0.01, ge=0.0)
+    router_bias_rate: float = Field(default=0.001, ge=0.0)
+    on_policy_generate: bool = False
+    max_new_tokens: int = Field(default=32, ge=1)
 
     @model_validator(mode="after")
     def _validate_loop_counts(self) -> "DepthDistillConfig":

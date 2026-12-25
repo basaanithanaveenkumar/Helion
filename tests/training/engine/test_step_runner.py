@@ -14,6 +14,7 @@ import helion.losses
 import helion.nn
 from helion.core.errors.gradient_flow_error import GradientFlowError
 from helion.core.registry import MODELS
+from helion.nn.models.llm.dory_looped_lm import DoryLoopedLM
 from helion.training.engine.step_runner import StepRunner
 from helion.training.engine.train_config import TrainConfig
 from helion.training.optimizers.adam_w_builder import AdamWBuilder
@@ -202,3 +203,51 @@ def test_step_runner_weights_grad_accum_by_valid_tokens() -> None:
         model_accum.named_parameters(), model_full.named_parameters(), strict=True
     ):
         assert torch.allclose(p_a, p_f, rtol=1e-4, atol=1e-5), f"Mismatch in {name}"
+
+
+def test_step_runner_mixed_depth_schedule_and_loop_probe() -> None:
+    """Mixed-depth loop schedule warms up at 1 loop, then samples in [1, max_loops] with probe."""
+    torch.manual_seed(42)
+    model = DoryLoopedLM(
+        vocab_size=128,
+        model_dim=16,
+        num_heads=2,
+        num_kv_heads=2,
+        ffn_hidden_dim=32,
+        num_prelude_layers=1,
+        num_core_layers=1,
+        num_coda_layers=1,
+        num_loops=2,
+        max_loops=4,
+        d_cond=8,
+        low_rank=4,
+        prelude_use_moe=False,
+        core_use_moe=False,
+        coda_use_moe=False,
+        max_seq_len=16,
+    )
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=4,
+        grad_accum_steps=1,
+        lr=1e-3,
+        strict_grad_flow=False,
+        use_mixed_depth_loops=True,
+        mixed_depth_warmup_fraction=0.5,
+    )
+    runner = _make_runner(model, cfg)
+
+    for step in range(1, 5):
+        loss_val, batch_out, _, _ = runner.run_step(
+            step=step,
+            next_batch_fn=lambda: _make_distinct_microbatch(1),
+            data_wait_seconds=0.0,
+        )
+        assert math.isfinite(loss_val)
+        if step <= 2:
+            assert batch_out["active_loops"] == 1.0
+        else:
+            assert 1.0 <= batch_out["active_loops"] <= 4.0
+        assert "loop/dead_grad_count" in batch_out
+        assert "loop/act_rms_max" in batch_out
+        assert "loop/is_blowing_up" in batch_out

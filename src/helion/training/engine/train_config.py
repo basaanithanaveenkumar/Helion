@@ -57,6 +57,8 @@ class TrainConfig(StrictModel):
     use_compile: bool = False
     use_gradient_checkpointing: bool = False
     checkpoint_every_n_layers: int = Field(default=1, ge=1)
+    use_mixed_depth_loops: bool = False  # Enable Dory 2.0 mixed-depth pretraining schedule.
+    mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
     strict_grad_flow: bool = True
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)
