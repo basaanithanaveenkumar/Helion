@@ -1,5 +1,6 @@
 """Lean mixed-precision pretraining Trainer for HelionLM."""
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -173,6 +174,7 @@ class Trainer:
         loader_state: dict[str, Any] = {"iter": None}
         last_grads: dict[str, float] = {}
         last_attn, final_step = None, start_step
+        window_start = time.perf_counter()
         for step in range(start_step + 1, self.config.max_steps + 1):
             final_step = step
             loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
@@ -192,6 +194,12 @@ class Trainer:
                 console.log_scalars(step, con_s)
             if tb_s:
                 tb.log_scalars(step, tb_s)
+            if step % 2000 == 0:
+                elapsed_s = time.perf_counter() - window_start
+                timing = {"sys/time_per_2000_steps_s": elapsed_s}
+                console.log_scalars(step, timing)
+                tb.log_scalars(step, timing)
+                window_start = time.perf_counter()
             if (val_m := self._maybe_validate(step, console, tb)) is not None:
                 val_history.append(val_m)
                 val_steps.append(step)
