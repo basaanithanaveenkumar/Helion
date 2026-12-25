@@ -1,0 +1,112 @@
+"""Hardware-aware FlashAttention backend selector (FA2 on Ampere, FA4 on Hopper/Blackwell)."""
+
+import importlib.util
+from collections.abc import Callable
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+from loguru import logger
+from torch import Tensor
+
+_VALID_MODES = ("auto", "fa4", "fa2", "sdpa", "off")
+
+
+class FlashAttentionDispatch:
+    """Selects optimal attention kernel by GPU SM capability with logged SDPA fallback."""
+
+    def __init__(
+        self,
+        device: torch.device | None = None,
+        mode: str | bool = "auto",
+        layer_name: str = "attention",
+    ) -> None:
+        """Resolve and log the active backend once for ``device`` and ``mode``."""
+        norm_mode = self._normalize_mode(mode)
+        self.mode = norm_mode
+        self.layer_name = layer_name
+        self.backend = self.select_backend(device, mode=norm_mode, layer_name=layer_name)
+
+    @staticmethod
+    def _normalize_mode(mode: str | bool) -> str:
+        if isinstance(mode, bool):
+            return "auto" if mode else "off"
+        key = str(mode).lower()
+        if key not in _VALID_MODES:
+            raise ValueError(f"flash_attention must be in {_VALID_MODES} or bool, got {mode!r}.")
+        return key
+
+    @staticmethod
+    def _has_module(name: str) -> bool:
+        return importlib.util.find_spec(name) is not None
+
+    @classmethod
+    def select_backend(
+        cls,
+        device: torch.device | None = None,
+        mode: str = "auto",
+        layer_name: str = "attention",
+    ) -> str:
+        """Return ``'fa4'``, ``'fa2'``, or ``'sdpa'`` and log whether FA was picked or dropped."""
+        if mode in ("off", "sdpa"):
+            logger.info(f"[{layer_name}] FlashAttention disabled (mode={mode}); using SDPA.")
+            return "sdpa"
+        target = device if device is not None else (
+            torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+        )
+        if target.type != "cuda" or not torch.cuda.is_available():
+            logger.warning(f"[{layer_name}] FlashAttention dropped (no CUDA device); using SDPA.")
+            return "sdpa"
+        major, minor = torch.cuda.get_device_capability(target)
+        has_fa4, has_fa2 = cls._has_module("flash_attn_4"), cls._has_module("flash_attn")
+        if mode in ("auto", "fa4") and major >= 9 and has_fa4:
+            logger.info(f"[{layer_name}] Picked FlashAttention-4 (SM{major}{minor}).")
+            return "fa4"
+        if mode in ("auto", "fa2", "fa4") and major >= 8 and has_fa2:
+            if mode == "fa4":
+                logger.warning(f"[{layer_name}] FA4 unavailable on SM{major}{minor}; using FA2.")
+            else:
+                logger.info(f"[{layer_name}] Picked FlashAttention-2 (SM{major}{minor}).")
+            return "fa2"
+        logger.warning(
+            f"[{layer_name}] FlashAttention dropped on SM{major}{minor} "
+            f"(mode={mode}, fa4={has_fa4}, fa2={has_fa2}); falling back to SDPA."
+        )
+        return "sdpa"
+
+    def _call_flash(
+        self,
+        module_name: str,
+        query: Tensor,
+        key: Tensor,
+        value: Tensor,
+        is_causal: bool,
+        dropout_p: float,
+        window_size: tuple[int, int] | None,
+    ) -> Tensor:
+        mod: Any = __import__(module_name)
+        fn: Callable[..., Tensor] = mod.flash_attn_func
+        q_bthd, k_bthd, v_bthd = query.transpose(1, 2), key.transpose(1, 2), value.transpose(1, 2)
+        kw: dict[str, Any] = {"dropout_p": dropout_p, "causal": is_causal}
+        if window_size is not None:
+            kw["window_size"] = window_size
+        return fn(q_bthd, k_bthd, v_bthd, **kw).transpose(1, 2)  # (B, H, T, d)
+
+    def forward(
+        self,
+        query: Tensor,
+        key: Tensor,
+        value: Tensor,
+        is_causal: bool = True,
+        dropout_p: float = 0.0,
+        window_size: int | None = None,
+    ) -> Tensor:
+        """Run attention using the selected hardware backend (B, H, T, d) -> (B, H, T, d)."""
+        win = (window_size - 1, 0) if (window_size is not None and is_causal) else None
+        if self.backend == "fa4" and query.dtype in (torch.bfloat16, torch.float16):
+            return self._call_flash("flash_attn_4", query, key, value, is_causal, dropout_p, win)
+        if self.backend == "fa2" and query.dtype in (torch.bfloat16, torch.float16):
+            return self._call_flash("flash_attn", query, key, value, is_causal, dropout_p, win)
+        return F.scaled_dot_product_attention(
+            query, key, value, dropout_p=dropout_p, is_causal=is_causal
+        )  # (B, H, T, d)

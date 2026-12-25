@@ -1,0 +1,6 @@
+# Custom example variant overriding seed and model from pretrain/config.yaml.
+base: ../pretrain/config.yaml
+overrides:
+  seed: 7
+  stages.pretrain.model: helion_2b
+  training.model_config: configs/models/helion_2b.yaml

@@ -1,0 +1,6 @@
+# Looped pretraining variant overriding only what differs from pretrain/config.yaml.
+base: ../pretrain/config.yaml
+overrides:
+  stages.pretrain.model: looped_helion_lm
+  training.model_config: configs/models/looped_helion_lm.yaml
+  training.output_dir: outputs/runs/pretrain_looped

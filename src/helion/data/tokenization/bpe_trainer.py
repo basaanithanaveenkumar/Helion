@@ -11,7 +11,7 @@ from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers, 
 
 from helion.core.registry import TOKENIZERS
 from helion.data.tokenization.helion_tokenizer import HelionTokenizer
-from helion.data.tokenization.pretokenizer_rules import build_pretokenizer
+from helion.data.tokenization.pretokenizer_rules import STAGE1_PATTERN, build_pretokenizer
 from helion.data.tokenization.special_tokens import SpecialTokens
 
 
@@ -128,6 +128,7 @@ class BpeTrainer:
             "regular_vocab_size": self.regular_vocab_size, "unfilled_slots": unfilled,
             "min_frequency": self.min_frequency, "seed": self.seed,
             "num_texts": len(buffered), "data_hash": data_hash,
+            "pretokenizer_pattern": STAGE1_PATTERN,
         }
         self._save_bundle(tokenizer, manifest, output_dir)
         return tokenizer, manifest

@@ -12,24 +12,24 @@ from helion.core.nodes.recipe_runner import RecipeRunner
 def test_recipe_runner_loads_pretrain_and_variant_example_custom() -> None:
     """Requirement: §9.5 RecipeRunner — loads pretrain.yaml and base/overrides variant recipe."""
     runner = RecipeRunner()
-    base = runner.load_recipe("configs/recipes/pretrain.yaml")
-    assert base["pipeline"] == "pretrain"
+    base = runner.load_recipe("configs/training/pretrain/config.yaml")
+    assert isinstance(base["pipeline"], dict)
     assert base["seed"] == 42
     assert base["output_root"] == "outputs/runs"
-    assert base["stages"]["pretrain"]["model"] == "deepseek_v4_pro_moe"
+    assert base["stages"]["pretrain"]["model"] == "helion_1b"
 
-    variant = runner.load_recipe("configs/recipes/example_custom.yaml")
+    variant = runner.load_recipe("configs/training/example/config.yaml")
     assert variant["seed"] == 7
-    assert variant["output_root"] == "outputs/experiments"
+    assert variant["output_root"] == "outputs/runs"
     assert variant["stages"]["pretrain"]["training"] == "pretrain"
-    assert variant["stages"]["pretrain"]["model"] == "deepseek_v4_pro_moe"
+    assert variant["stages"]["pretrain"]["model"] == "helion_2b"
     assert variant["evaluation"]["checkpoint"] == "pretrain"
 
 
 def test_recipe_runner_dotted_overrides_and_schema_rejections(tmp_path: Path) -> None:
     """Requirement: §9.5/§9.6 — merges nested dotted overrides; rejects extra or duplicate keys."""
     runner = RecipeRunner()
-    base_abs = Path("configs/recipes/pretrain.yaml").resolve()
+    base_abs = Path("configs/training/pretrain/config.yaml").resolve()
 
     nested = tmp_path / "nested_variant.yaml"
     nested.write_text(
@@ -85,9 +85,9 @@ def test_recipe_runner_detects_circular_base_inheritance(tmp_path: Path) -> None
 def test_recipe_runner_stage_output_dir_and_atomic_save_resolved_recipe(tmp_path: Path) -> None:
     """Requirement: §9.5 — resolves <output_root>/<recipe>/<stage> and writes resolved_recipe."""
     runner = RecipeRunner()
-    variant = runner.load_recipe("configs/recipes/example_custom.yaml")
-    stage_dir = runner.stage_output_dir(variant, "example_custom", "pretrain")
-    assert stage_dir == Path("outputs/experiments/example_custom/pretrain")
+    variant = runner.load_recipe("configs/training/example/config.yaml")
+    stage_dir = runner.stage_output_dir(variant, "example", "pretrain")
+    assert stage_dir == Path("outputs/runs/example/pretrain")
     assert runner.stage_output_dir({}, "run_a", "pretrain") == Path("outputs/runs/run_a/pretrain")
 
     out_dir = tmp_path / "experiments" / "example_custom" / "pretrain"

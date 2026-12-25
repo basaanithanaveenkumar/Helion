@@ -264,8 +264,8 @@ def test_gradient_flow_determinism_and_state_dict_round_trip(
         {"num_heads": 0},
         {"kv_lora_rank": 0},
         {"qk_nope_head_dim": 0},
-        {"qk_rope_head_dim": 0},
-        {"qk_rope_head_dim": 3},  # must be positive even
+        {"qk_rope_head_dim": -2},
+        {"qk_rope_head_dim": 3},  # must be non-negative even
         {"v_head_dim": 0},
         {"q_lora_rank": 0},
         {"q_lora_rank": -8},

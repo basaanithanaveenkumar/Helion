@@ -23,17 +23,10 @@ class DeepSeekMoE(nn.Module):
     )
 
     def __init__(
-        self,
-        model_dim: int,
-        expert_hidden_dim: int,
-        num_routed_experts: int,
-        top_k: int,
-        num_shared_experts: int = 1,
-        use_bias: bool = False,
-        dropout: float = 0.0,
-        router_scoring: str = "sigmoid",
-        router_balancing: str = "bias",
-        router_z_loss_coeff: float = 0.0,
+        self, model_dim: int, expert_hidden_dim: int, num_routed_experts: int, top_k: int,
+        num_shared_experts: int = 1, use_bias: bool = False, dropout: float = 0.0,
+        router_scoring: str = "sigmoid", router_balancing: str = "bias",
+        router_z_loss_coeff: float = 0.0, routed_scaling_factor: float = 1.0, max_loops: int = 1,
     ) -> None:
         """Validate dimensions and build router, routed experts, and shared experts."""
         super().__init__()
@@ -48,6 +41,7 @@ class DeepSeekMoE(nn.Module):
             model_dim, num_routed_experts, top_k,
             scoring=router_scoring, balancing=router_balancing,
             router_z_loss_coeff=router_z_loss_coeff,
+            routed_scaling_factor=routed_scaling_factor, max_loops=max_loops,
         )
         self.routed_experts = nn.ModuleList(
             [

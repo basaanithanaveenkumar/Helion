@@ -1,0 +1,31 @@
+"""Unit tests for FlashAttentionDispatch backend selection and SDPA fallback."""
+
+import pytest
+import torch
+from loguru import logger
+
+from helion.nn.layers.attention.flash_attention_dispatch import FlashAttentionDispatch
+
+
+def test_select_backend_cpu_uses_sdpa_and_runs_causal() -> None:
+    """CPU always selects SDPA fallback and preserves (B, H, T, d) shape."""
+    messages: list[str] = []
+    hid = logger.add(messages.append, format="{message}")
+    try:
+        assert FlashAttentionDispatch.select_backend(torch.device("cpu")) == "sdpa"
+        dispatch = FlashAttentionDispatch(torch.device("cpu"), mode="auto", layer_name="swa_1024")
+        assert dispatch.backend == "sdpa"
+        FlashAttentionDispatch(torch.device("cpu"), mode=False, layer_name="mla")
+    finally:
+        logger.remove(hid)
+    assert any("FlashAttention dropped" in m and "swa_1024" in m for m in messages)
+    assert any("FlashAttention disabled" in m and "mla" in m for m in messages)
+    with pytest.raises(ValueError):
+        FlashAttentionDispatch(torch.device("cpu"), mode="invalid_backend")
+
+    q = torch.randn(2, 4, 8, 16)
+    k = torch.randn(2, 4, 8, 16)
+    v = torch.randn(2, 4, 8, 16)
+    out = dispatch.forward(q, k, v, is_causal=True)
+    assert out.shape == (2, 4, 8, 16)
+    assert torch.isfinite(out).all()

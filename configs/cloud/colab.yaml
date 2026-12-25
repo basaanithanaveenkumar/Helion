@@ -13,7 +13,7 @@ drive_output_dir: /content/drive/MyDrive/helion/outputs
 remote_repo_dir: /content/Helion
 remote_output_dir: /content/Helion/outputs
 local_output_dir: outputs/runs
-recipe_config: configs/recipes/pretrain.yaml
+recipe_config: configs/training/pretrain/config.yaml
 download_on_complete: true
 stop_on_complete: true
 install_package: true

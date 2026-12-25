@@ -7,11 +7,14 @@ split: train
 text_field: text
 domain: code
 license: apache-2.0
-license_field: licenses
+license_field: metadata.detected_licenses
 requires_attribution: false
 filters:
-  language_field: language
+  language_field: metadata.language
   language: Python
+  shard_globs:
+    - "stack-edu-007[4-9].json.gz"
+    - "stack-edu-008[0-2].json.gz"
   allowed_record_licenses:
     - cc0
     - 0bsd

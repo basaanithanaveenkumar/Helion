@@ -80,6 +80,9 @@ class LayerExpander:
         if "qk_norm" in out:
             qk = out.pop("qk_norm")
             out["use_qk_norm"] = bool(qk) if not isinstance(qk, dict) else True
+        if "output_gate" in out:
+            og = out.pop("output_gate")
+            out["use_output_gate"] = bool(og) if not isinstance(og, dict) else True
         if "router" in out and isinstance(out["router"], dict):
             rc = out.pop("router")
             if "scoring" in rc or "type" in rc:
@@ -92,6 +95,9 @@ class LayerExpander:
             self._apply_pe(out, out.pop("positional_encoding"))
         elif op in ("self_attn", "cross_attn") and "positional_encoding" in defs:
             self._apply_pe(out, defs["positional_encoding"])
+        if out["type"] in LAYERS and "use_rope" in out:
+            if "use_rope" not in inspect.signature(LAYERS.get(out["type"]).__init__).parameters:
+                out.pop("use_rope")
         self.inject_defaults(out, out["type"], defs)
         return out
 

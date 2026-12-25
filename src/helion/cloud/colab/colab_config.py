@@ -27,7 +27,7 @@ class ColabConfig(StrictModel):
     remote_repo_dir: str = "/content/Helion"
     remote_output_dir: str = "/content/Helion/outputs"
     local_output_dir: str = "outputs/runs"
-    recipe_config: str = "configs/recipes/pretrain.yaml"
+    recipe_config: str = "configs/training/pretrain/config.yaml"
     download_on_complete: bool = True
     stop_on_complete: bool = True
     install_package: bool = True

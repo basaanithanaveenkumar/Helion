@@ -1,10 +1,14 @@
 """Generic streaming Hugging Face text dataset with strict license gating."""
 
+import fnmatch
+import gzip
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import yaml
+from loguru import logger
 
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.errors.license_violation_error import LicenseViolationError
@@ -12,6 +16,9 @@ from helion.core.registry import DATASETS
 from helion.data.datasets.dataset_spec import DatasetSpec
 from helion.data.licensing.license_filter import LicenseFilter
 from helion.data.licensing.license_policy import LicensePolicy
+
+_MAX_JSONL_LINE_BYTES = 16 * 1024 * 1024
+_JSONL_SUFFIXES = (".json", ".jsonl", ".json.gz", ".jsonl.gz")
 
 
 @DATASETS.register("hf_text")
@@ -76,20 +83,11 @@ class HfTextDataset:
         if not spec.hf_repo:
             raise ConfigSchemaError(f"Dataset YAML missing 'hf_repo': {yaml_path}")
         return cls(
-            name=spec.name,
-            hf_repo=spec.hf_repo,
-            license=spec.license,
-            domain=spec.domain,
-            subset=spec.subset,
-            data_dir=spec.data_dir,
-            split=spec.split,
-            text_field=spec.text_field,
-            license_field=spec.license_field,
-            requires_attribution=spec.requires_attribution,
-            enabled=spec.enabled,
-            filters=spec.filters,
-            policy=policy,
-            max_bytes=max_bytes,
+            name=spec.name, hf_repo=spec.hf_repo, license=spec.license, domain=spec.domain,
+            subset=spec.subset, data_dir=spec.data_dir, split=spec.split,
+            text_field=spec.text_field, license_field=spec.license_field,
+            requires_attribution=spec.requires_attribution, enabled=spec.enabled,
+            filters=spec.filters, policy=policy, max_bytes=max_bytes,
         )
 
     def _passes_filters(self, record: dict[str, Any], text: str) -> bool:
@@ -98,22 +96,72 @@ class HfTextDataset:
             return False
         flt = self.spec.filters
         if "min_score" in flt:
-            score_field = str(flt.get("score_field", "score"))
-            val = record.get(score_field)
+            val = LicenseFilter.lookup_field(record, str(flt.get("score_field", "score")))
             if val is None or float(val) < float(flt["min_score"]):
                 return False
         if "language" in flt:
-            lang_field = str(flt.get("language_field", "language"))
-            if str(record.get(lang_field, "")).lower() != str(flt["language"]).lower():
+            val = LicenseFilter.lookup_field(record, str(flt.get("language_field", "language")))
+            if str(val or "").lower() != str(flt["language"]).lower():
                 return False
         if "allowed_tiers" in flt:
-            tier_field = str(flt.get("tier_field", "tier"))
+            val = LicenseFilter.lookup_field(record, str(flt.get("tier_field", "tier")))
             allowed = {str(t).lower() for t in flt["allowed_tiers"]}
-            if str(record.get(tier_field, "")).lower() not in allowed:
+            if str(val or "").lower() not in allowed:
                 return False
-        if "min_chars" in flt and len(text) < int(flt["min_chars"]):
-            return False
-        return True
+        return not ("min_chars" in flt and len(text) < int(flt["min_chars"]))
+
+    def _format_record(self, record: dict[str, Any]) -> dict[str, Any] | None:
+        """Extract text, apply filters, and format a yielded dataset dict (or None)."""
+        raw_text = record.get(self.spec.text_field)
+        if isinstance(raw_text, list):
+            text = "\n".join(str(item) for item in raw_text)
+        elif isinstance(raw_text, str):
+            text = raw_text
+        else:
+            return None
+        if not text.strip() or not self._passes_filters(record, text):
+            return None
+        return {
+            "text": text, "domain": self.spec.domain,
+            "source": self.spec.name, "num_bytes": len(text.encode("utf-8")),
+        }
+
+    def _iter_jsonl_fallback(self, bytes_yielded: int) -> Iterator[dict[str, Any]]:
+        """Stream JSON/JSONL(.gz) shards via ``json.loads`` to bypass Arrow CAPACITY errors."""
+        from huggingface_hub import HfFileSystem
+
+        fs = HfFileSystem()
+        prefix = f"datasets/{self.spec.hf_repo}"
+        if self.spec.data_dir:
+            prefix = f"{prefix}/{self.spec.data_dir.strip('/')}"
+        paths = sorted(p for p in fs.glob(f"{prefix}/**") if p.endswith(_JSONL_SUFFIXES))
+        if globs := self.spec.filters.get("shard_globs"):
+            pats = [str(g) for g in globs]
+            paths = [p for p in paths if any(fnmatch.fnmatch(p.rsplit("/", 1)[-1], g) for g in pats)]  # noqa: E501
+        if not paths:
+            raise ValueError(f"No JSON/JSONL shards found under '{prefix}' for fallback.")
+        skipped = 0
+        for path in paths:
+            with fs.open(path, "rb") as raw_fh:
+                stream_fh = gzip.GzipFile(fileobj=raw_fh) if path.endswith(".gz") else raw_fh
+                for line in stream_fh:
+                    if not line.strip() or len(line) > _MAX_JSONL_LINE_BYTES:
+                        skipped += 1 if len(line) > _MAX_JSONL_LINE_BYTES else 0
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        skipped += 1
+                        continue
+                    item = self._format_record(record) if isinstance(record, dict) else None
+                    if item is None:
+                        continue
+                    if self.max_bytes is not None and bytes_yielded >= self.max_bytes:
+                        return
+                    bytes_yielded += item["num_bytes"]
+                    yield item
+        if skipped:
+            logger.warning(f"[{self.spec.name}] JSONL fallback skipped {skipped} bad/oversized lines.")  # noqa: E501
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         """Yield filtered dicts with keys text, domain, source, and num_bytes."""
@@ -124,25 +172,23 @@ class HfTextDataset:
             kwargs["name"] = self.spec.subset
         if self.spec.data_dir is not None:
             kwargs["data_dir"] = self.spec.data_dir
-        stream = load_dataset(self.spec.hf_repo, **kwargs)
         bytes_yielded = 0
-        for record in stream:
-            raw_text = record.get(self.spec.text_field)
-            if isinstance(raw_text, list):
-                text = "\n".join(str(item) for item in raw_text)
-            elif isinstance(raw_text, str):
-                text = raw_text
-            else:
-                continue
-            if not text.strip() or not self._passes_filters(record, text):
-                continue
-            num_bytes = len(text.encode("utf-8"))
-            if self.max_bytes is not None and bytes_yielded >= self.max_bytes:
-                break
-            bytes_yielded += num_bytes
-            yield {
-                "text": text,
-                "domain": self.spec.domain,
-                "source": self.spec.name,
-                "num_bytes": num_bytes,
-            }
+        if self.spec.filters.get("shard_globs"):
+            yield from self._iter_jsonl_fallback(bytes_yielded)
+            return
+        try:
+            for record in load_dataset(self.spec.hf_repo, **kwargs):
+                if (item := self._format_record(record)) is None:
+                    continue
+                if self.max_bytes is not None and bytes_yielded >= self.max_bytes:
+                    break
+                bytes_yielded += item["num_bytes"]
+                yield item
+        except Exception as exc:
+            if type(exc).__name__ != "ArrowInvalid" or "CAPACITY" not in str(exc):
+                raise
+            logger.warning(
+                f"[{self.spec.name}] PyArrow JSON CAPACITY hit ({exc}); "
+                "falling back to streaming Python json.loads over JSONL shards."
+            )
+            yield from self._iter_jsonl_fallback(bytes_yielded)

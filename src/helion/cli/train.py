@@ -10,6 +10,7 @@ from loguru import logger
 import helion.nn.blocks  # noqa: F401
 import helion.nn.layers  # noqa: F401
 import helion.nn.models.llm  # noqa: F401
+from helion.cli.pretrain_preparer import PretrainPreparer
 from helion.core.builder import _StrictSafeLoader, build_from_config
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.nodes.graph_module import GraphModule
@@ -49,10 +50,21 @@ def _load_model_from_yaml(path: str | Path) -> object:
     return build_from_config(data, registry=MODELS)
 
 
+def _load_train_config(path: str | Path) -> TrainConfig:
+    yaml_path = Path(path)
+    raw = yaml.load(yaml_path.read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
+    if isinstance(raw, dict) and ("stages" in raw or "base" in raw):
+        resolved = RecipeRunner().load_recipe(yaml_path)
+        training_dict = resolved.get("training")
+        if isinstance(training_dict, dict):
+            return TrainConfig(**training_dict)
+    return TrainConfig.from_yaml(yaml_path)
+
+
 def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     """Parse ``--config``, ``--resume``, ``--max-steps`` and execute ``Trainer.train()``."""
     args = _build_parser().parse_args(argv)
-    cfg = TrainConfig.from_yaml(args.config)
+    cfg = _load_train_config(args.config)
     overrides: dict[str, object] = {}
     if args.resume is not None:
         overrides["resume_from"] = args.resume
@@ -63,6 +75,14 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     if not cfg.model_config_path:
         raise ConfigSchemaError("TrainConfig must specify 'model_config'.")
     model = _load_model_from_yaml(cfg.model_config_path)
+    if cfg.auto_prepare_data:
+        PretrainPreparer(
+            train_cache_dir=cfg.train_cache_dir,
+            val_cache_dir=cfg.val_cache_dir,
+            tokenizer_path=cfg.tokenizer_path,
+            data_mix_path=cfg.data_mix_config,
+            seed=cfg.seed,
+        ).ensure_ready()
     train_ds = PackedTokenDataset(cfg.train_cache_dir)
     train_loader = PretrainLoader(train_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=True)
     val_loader = None

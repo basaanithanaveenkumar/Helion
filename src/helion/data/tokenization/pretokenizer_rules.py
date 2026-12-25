@@ -2,9 +2,14 @@
 
 from tokenizers import Regex, pre_tokenizers
 
-# Single-digit splitting (\p{N}), preserved multi-space indentation, optional leading-space words,
-# punctuation, and newlines.
-STAGE1_PATTERN: str = r"\p{N}|[ ]{2,}| ?\p{L}+|\r?\n|[^\s\p{L}\p{N}]+"
+# Mistral Tekken pattern (o200k without English contractions, single-digit \p{N}, case splitting,
+# combining marks \p{M}, punctuation with trailing newlines/slashes, and whitespace rules).
+TEKKEN_PATTERN: str = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+STAGE1_PATTERN: str = TEKKEN_PATTERN
 
 # Stage 2 (SuperBPE): drops whitespace boundary splitting while keeping digit and newline splits.
 STAGE2_PATTERN: str = r"\p{N}|\r?\n"

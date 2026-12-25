@@ -1,0 +1,83 @@
+# Designing & Freezing Helion's 64k Byte-Level Tekken Tokenizer
+
+## Why
+A Large Language Model (LLM) never reads raw text directly—it reads integer token IDs produced by a **tokenizer**. Once pretraining starts, that vocabulary is locked: changing it later means re-tokenizing every dataset and usually retraining the model from scratch.
+
+Our earlier simple regex tokenizer split Python code poorly (`3.04` bytes/token) and spent vocabulary slots inefficiently. Before committing compute to our 1B–8B model family, we wanted a single, lossless, commercial-safe `65,536`-token vocabulary tuned for **English prose, Python code, and mathematics**.
+
+## What
+We switched Helion's pre-tokenizer to the **Mistral Tekken pattern** (`Byte-Level BPE`, Byte-Pair Encoding, zero `<|unk|>` token, no NFKC normalization), trained it on **15 GB** of cleaned stratified data (**5 GB** `fineweb_edu` English + **5 GB** `stackv2_edu_python` Python + **5 GB** `finemath_3plus` Math, `min_frequency=50`), verified lossless round-trips and tail quality, and froze the result in `outputs/tokenizer_final/`.
+
+**Headline measured result (on 150 MB held-out data, 50 MB per domain):**
+- **English:** `4.5095` → **`4.7056` bytes/token** (**+4.35%**)
+- **Python Code:** `3.0357` → **`3.9789` bytes/token** (**+31.07%**)
+- **Math:** `3.2861` → **`3.5693` bytes/token** (**+8.62%**)
+- **Overall:** **`4.0335` bytes/token**, **`65,043 / 65,280` (99.64%)** regular slots used, **`0` unfilled slots**, **`7/7`** lossless round-trip & prompt-injection checks passed.
+
+---
+
+## Building the Idea From Scratch
+Imagine compressing a Python function into numbered dictionary entries:
+
+```text
+Input:  "camelCase HTTPServer 2026"
+Step 1: Regex pre-tokenizer splits text into safe chunks:
+        ['camel', 'Case', ' HTTPServer', ' ', '2', '0', '2', '6']
+Step 2: Byte-Level mapping converts every UTF-8 byte into an alphabet of 256 base symbols.
+Step 3: BPE greedily merges the most frequent adjacent pairs up to 65,280 regular tokens.
+Step 4: Special/reserved tokens sit in one contiguous block at the tail (65,280..65,535).
+```
+
+```mermaid
+flowchart LR
+    A["Raw Text (UTF-8)"] --> B["No Normalizer (no NFKC)"]
+    B --> C["Tekken Split Regex"]
+    C --> D["ByteLevel (add_prefix_space=False, use_regex=False)"]
+    D --> E["BPE Merges (0..65,279)"]
+    E --> F["Special/Reserved Block (65,280..65,535)"]
+```
+
+## Key Design Decisions & Why
+
+| Decision | Choice | Why |
+| :--- | :--- | :--- |
+| **Algorithm** | Byte-Level BPE (`BpeTrainer`) | Lossless over any UTF-8 byte sequence; zero `<|unk|>` token. |
+| **Vocab size** | `65,536` (`65,280` regular + `256` special) | Exact multiple of 128/512 for tensor-core efficiency; fits `uint16` caches; balances 2B–8B embedding overhead (16.8% untied at 2B, 6.7% at 8B; 8.4% tied at 2B). |
+| **Pre-tokenizer** | Stock Mistral Tekken (`TEKKEN_PATTERN`) | Single-digit `\p{N}` frees ~1,500–2,000 merge slots vs `\p{N}{1,3}` and improves arithmetic consistency; splits `camelCase`; keeps combining marks `\p{M}` attached; drops English contractions so Python `'s'`/`'d'` literals aren't skewed. |
+| **Whitespace** | `\s*[\r\n]+|\s+(?!\S)|\s+` | Keeps leading spaces before the final space intact so indented Python keywords share the same leading-space token as inline code. |
+| **Normalization** | `None` (explicitly no NFKC) | Preserves exact bytes, math symbols, and formatting so `decode(encode(x)) == x`. |
+| **Special tokens** | 256 contiguous tail slots (`65,280..65,535`) | Fast range check `id >= 65280` blocks prompt injection; `lstrip=rstrip=normalized=False` prevents eating Python indentation. |
+| **Corpus & hygiene** | 5 GB/domain (15 GB total), 8 KB cap, >200-char line filter, `min_frequency=50` | Keeps high-value domain words in the tail while preventing base64/minified blobs from hijacking merge slots. |
+| **Reproducibility** | Pin `TEKKEN_PATTERN`, `data_hash`, `min_frequency`, `seed` in `manifest.json` | Ensures training, evaluation, and serving always use the identical tokenizer definition. |
+
+## Measured Benchmark Progression (All at `V = 65,536`)
+
+| Run | Corpus | English (B/tok) | Code (B/tok) | Math (B/tok) | Overall (B/tok) | Regular Used |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| Old Regex | 100 MB (Stage 1) | `4.5095` | `3.0357` | `3.2861` | `3.5093` | — |
+| Pure Tekken | 100 MB (50/30/20, `min_freq=5`) | `4.6904` | `3.9577` | `3.5428` | — | — |
+| **Pure Tekken (Frozen)** | **15 GB (5 GB × 3, `min_freq=50`)** | **`4.7056`** | **`3.9789`** | **`3.5693`** | **`4.0335`** | **`65,043 / 65,280` (99.64%)** |
+
+Encode throughput on the single-threaded Python line loop measured **`3.9 MB/s` (English)**, **`2.7 MB/s` (Code)**, **`3.0 MB/s` (Math)**, and **`3.1 MB/s` overall**.
+
+### Stage 1 Vocabulary Size Check (Why We Locked 64k)
+Measured earlier on English + Python + Math before switching to Tekken:
+
+| Vocab Size | Overall B/tok | Gain vs Prev | Rare Fraction | Untied Embed Overhead (1B) |
+| ---: | ---: | ---: | ---: | ---: |
+| `16,384` | `3.2138` | — | `0.49%` | `6.71%` |
+| `32,768` | `3.3911` | `+5.52%` | `0.72%` | `13.42%` |
+| **`65,536`** | **`3.5093`** | **`+3.49%`** | **`1.77%`** | **`26.84%`** |
+| `131,072` | `3.5803` | `+2.02%` | `5.49%` | `53.69%` |
+
+### Tail Inspection (Tokens `65,080..65,279`)
+At `15 GB` with `min_frequency=50`, the final regular tokens are clean domain entries rather than hashes or base64 junk:
+- Math/LaTeX: `\displaystyle`, `Ġ\}$`, `Monte`, `Coverage`, `Composition`
+- Code/Systems: `Ġbfs`, `Ġenums`, `.configs`, `.servers`, `controllers`, `_ADD`, `_SPEC`, `_trig`
+- Prose/Science: `Ġflavonoids`, `ĠMonterey`, `Ġpodcasts`, `Ġattainable`, `Ġcivilized`, `Ġpurposeful`
+
+## Honest Limits & Open Work
+- **SuperBPE A/B not yet finished:** Our pure-Python Stage 2 `MergeContinuation` trainer ran for 25+ minutes on 60 MB before a server restart stopped it. Pure Tekken is frozen as the low-risk production default; a fast Rust/C++ Stage 2 A/B test (`60,280 Tekken + 5,000 SuperBPE`) remains open.
+- **Why 15 GB (5 GB/domain) instead of 5B tokens/domain (~75–80 GB):** At `V = 65,536`, BPE merge tables saturate well before 75 GB (especially compared to 128k–256k vocabularies). Streaming 75–80 GB adds hours and RAM risk with negligible compression gain at 64k.
+- **Deduplication & downstream check:** Exact 8 KB prefix slicing and >200-char non-whitespace filtering were applied, and `DuplicateDetector` runs during token packing, but MinHash dedup was not run on the raw 15 GB tokenizer slice. Final downstream bits-per-byte comparison on a proxy GPU model is still pending.
+- **Git tracking:** The trained `tokenizer.json` is `4.5 MB` and can be versioned in Git or published to Hugging Face Hub; the 14 GB raw text cache under `data/cache/tokenizer_corpus/` stays gitignored.
