@@ -1,9 +1,0 @@
-{
-  "tokenizer_type": "bpe",
-  "vocab_size": 65536,
-  "regular_vocab_size": 65280,
-  "unfilled_slots": 0,
-  "min_frequency": 50,
-  "train_bytes_per_domain": 5000000000,
-  "pretokenizer_pattern": "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
-}
