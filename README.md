@@ -45,6 +45,22 @@ helion-cloud launch --config configs/cloud/gcp.yaml --dry-run
 .venv/bin/ruff check src tests && .venv/bin/mypy src && .venv/bin/pytest -q
 ```
 
+## Docker (CUDA 12.4 + FlashAttention-2)
+```bash
+# Build image with matching nvcc 12.4, PyTorch cu124, and FlashAttention-2
+docker build -t helion-cuda:cu124 .
+
+# Optional Hopper/Blackwell (SM90+) build adding FlashAttention-4
+docker build --build-arg INSTALL_FA4=1 -t helion-cuda:cu124-fa4 .
+
+# Run training mounting local data caches and outputs
+docker run --rm --gpus all --ipc=host \
+  -v "$(pwd)/data:/app/data" \
+  -v "$(pwd)/outputs:/app/outputs" \
+  helion-cuda:cu124 \
+  helion-train --config configs/training/pretrain/nano.yaml
+```
+
 ## Links
-- **Guides:** [Creating Configs](docs/guides/creating_configs.md) · [Colab CLI](docs/guides/colab_cli.md)
+- **Guides:** [Creating Configs](docs/guides/creating_configs.md) · [Colab CLI](docs/guides/colab_cli.md) · [Training Parameters](docs/training_parameters.md)
 - **Docs:** [Blog Index](docs/blog/index.md) · [Changelog](CHANGELOG.md) · [Notices](NOTICE.md) · [Rules](AGENTS.md)
