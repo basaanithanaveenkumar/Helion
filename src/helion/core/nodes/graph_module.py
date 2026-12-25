@@ -112,11 +112,10 @@ class GraphModule(nn.Module):
                 ]))
 
     def set_gradient_checkpointing(self, enabled: bool, every_n_layers: int = 1) -> None:
-        """Recursively configure activation checkpointing on this and nested GraphModules."""
+        """Recursively configure activation checkpointing on nested GraphModules."""
         for mod in self.modules():
             if isinstance(mod, GraphModule):
-                mod.use_gradient_checkpointing = bool(enabled)
-                mod.checkpoint_every_n_layers = max(1, int(every_n_layers))
+                mod.use_gradient_checkpointing, mod.checkpoint_every_n_layers = bool(enabled), max(1, int(every_n_layers))  # noqa: E501
 
     def update_router_biases(self, expert_loads: list[Tensor], rate: float) -> None:
         """Delegate auxiliary-loss-free router bias updates to nested DeepSeekMoE modules."""
@@ -155,15 +154,10 @@ class GraphModule(nn.Module):
             return env
         input_names = list(self.spec.get("inputs", {}).keys())
         if len(args) > len(input_names):
-            raise UnexpectedInputError(
-                f"{self.node_path}: received {len(args)} positional inputs, "
-                f"expected at most {len(input_names)} ({input_names})."
-            )
+            raise UnexpectedInputError(f"{self.node_path}: got {len(args)} positional inputs, expected <= {len(input_names)}.")  # noqa: E501
         for name, val in zip(input_names, args, strict=False):
             if name in env:
-                raise UnexpectedInputError(
-                    f"{self.node_path}, input '{name}': passed both positionally and by keyword."
-                )
+                raise UnexpectedInputError(f"{self.node_path}, input '{name}': passed twice.")
             env[name] = val
         return env
 

@@ -1,6 +1,5 @@
 """Lean mixed-precision pretraining Trainer for HelionLM."""
 
-import time
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +18,7 @@ from helion.logging_utils.metric_suite import MetricSuite
 from helion.logging_utils.tensor_board_logger import TensorBoardLogger
 from helion.training.checkpointing.checkpoint_manager import CheckpointManager
 from helion.training.checkpointing.rng_state import RngState
+from helion.training.engine.model_preparer import ModelPreparer
 from helion.training.engine.step_runner import StepRunner
 from helion.training.engine.train_config import TrainConfig
 from helion.training.optimizers import AdamWBuilder, MuonBuilder  # noqa: F401
@@ -58,30 +58,7 @@ class Trainer:
         self.output_dir = Path(config.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         RngState.seed_all(config.seed)
-        if config.pure_bf16:
-            if config.precision != "bf16":
-                raise ValueError(
-                    f"pure_bf16=True requires precision='bf16', got {config.precision!r}."
-                )
-            self.model = model.to(device=self.device, dtype=torch.bfloat16)
-        else:
-            self.model = model.to(self.device)
-        if config.flash_attention is not None:
-            for mod in self.model.modules():
-                dispatch = getattr(mod, "fa_dispatch", None)
-                if dispatch is not None:
-                    dispatch.mode = config.flash_attention
-                    dispatch.backend = dispatch.select_backend(
-                        self.device, mode=config.flash_attention, layer_name=dispatch.layer_name
-                    )
-        if hasattr(self.model, "set_gradient_checkpointing"):
-            self.model.set_gradient_checkpointing(  # type: ignore[operator]
-                config.use_gradient_checkpointing, config.checkpoint_every_n_layers
-            )
-        else:
-            for attr in ("use_gradient_checkpointing", "checkpoint_every_n_layers"):
-                if hasattr(self.model, attr):
-                    setattr(self.model, attr, getattr(config, attr))
+        self.model = ModelPreparer.prepare(model, config, self.device)
         self.train_loader, self.val_loader = train_loader, val_loader
         self.domain_names = domain_names or self._infer_domain_names(train_loader)
         self.optimizer, self.scheduler = self._init_opt_and_schedule(config)
@@ -174,7 +151,6 @@ class Trainer:
         loader_state: dict[str, Any] = {"iter": None}
         last_grads: dict[str, float] = {}
         last_attn, final_step = None, start_step
-        window_start = time.perf_counter()
         for step in range(start_step + 1, self.config.max_steps + 1):
             final_step = step
             loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
@@ -194,12 +170,6 @@ class Trainer:
                 console.log_scalars(step, con_s)
             if tb_s:
                 tb.log_scalars(step, tb_s)
-            if step % 2000 == 0:
-                elapsed_s = time.perf_counter() - window_start
-                timing = {"sys/time_per_2000_steps_s": elapsed_s}
-                console.log_scalars(step, timing)
-                tb.log_scalars(step, timing)
-                window_start = time.perf_counter()
             if (val_m := self._maybe_validate(step, console, tb)) is not None:
                 val_history.append(val_m)
                 val_steps.append(step)
