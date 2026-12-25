@@ -52,7 +52,7 @@ class TrainConfig(StrictModel):
     model_config_path: str | None = Field(default=None, alias="model_config")
     train_cache_dir: str = "data/cache/tokens/train"
     val_cache_dir: str | None = None
-    tokenizer_path: str = "outputs/tokenizer_final/tokenizer.json"
+    tokenizer_path: str = "artifacts/tokenizer/super_bpe_64k/tokenizer.json"
     data_mix_config: str = "configs/data/mixes/pretrain.yaml"
     auto_prepare_data: bool = True
     seq_len: int = Field(default=8192, ge=1)

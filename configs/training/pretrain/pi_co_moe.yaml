@@ -65,7 +65,7 @@ training:
   model_config: configs/models/helion_512m_moe.yaml
   train_cache_dir: data/cache/tokens/pretrain_train
   val_cache_dir: data/cache/tokens/pretrain_val
-  tokenizer_path: outputs/tokenizer_final/tokenizer.json
+  tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
   data_mix_config: configs/data/mixes/pretrain.yaml
   auto_prepare_data: true
   seq_len: 8192

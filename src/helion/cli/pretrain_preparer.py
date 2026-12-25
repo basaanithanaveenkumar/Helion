@@ -19,7 +19,7 @@ class PretrainPreparer:
         self,
         train_cache_dir: str | Path,
         val_cache_dir: str | Path | None = None,
-        tokenizer_path: str | Path = "outputs/tokenizer_final/tokenizer.json",
+        tokenizer_path: str | Path = "artifacts/tokenizer/super_bpe_64k/tokenizer.json",
         data_mix_path: str | Path = "configs/data/mixes/pretrain.yaml",
         datasets_dir: str | Path = "configs/data/datasets",
         seq_len: int = 1024,
