@@ -11,6 +11,6 @@ packing:
   output_dir: data/cache/tokens
   train_cache_key: pretrain_train
   val_cache_key: pretrain_val
-  held_out_fraction: 0.01
+  held_out_fraction: 0.08
   dedup_ngram_size: 13
   contamination_eval_paths: []

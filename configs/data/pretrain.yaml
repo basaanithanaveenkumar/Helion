@@ -11,7 +11,7 @@ validation:
   type: packed_tokens
   cache_dir: data/cache/tokens/pretrain_val
   split: validation
-  held_out_fraction: 0.01
+  held_out_fraction: 0.08
   shuffle: false
   drop_last: false
   domains:

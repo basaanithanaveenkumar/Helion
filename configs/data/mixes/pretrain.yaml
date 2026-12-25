@@ -34,7 +34,7 @@ stages:
       weight: 0.06
 validation:
   split: validation
-  held_out_fraction: 0.01
+  held_out_fraction: 0.08
   cache_dir: data/cache/tokens/pretrain_val
   domains:
     - english
