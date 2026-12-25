@@ -1,11 +1,11 @@
-# Helion 900M (Non-looped MoE: 8K, d_model=1024, 19 unique / 19 effective layers, ~884M tied).
-# Stack: 3 dense prelude -> 1 pre_moe -> 11 MoE core (NO loop) -> 1 post_moe -> 3 dense coda.
+# Helion 900M -> ~827M (Non-looped MoE: 4K, d_model=1024, 18 unique / 18 effective layers).
+# Stack: 3 dense prelude -> 1 pre_moe -> 10 MoE core (NO loop) -> 1 post_moe -> 3 dense coda.
 defaults:
   model_dim: 1024
   vocab_size: 65536
   max_seq_len: 4096
-  num_layers: 19
-  effective_depth: 19
+  num_layers: 18
+  effective_depth: 18
   positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
@@ -73,7 +73,7 @@ blocks:
       - {name: swa_2048, type: swa_2048_dense}
     outputs: {tokens: {from: swa_2048.tokens, shape: [B, T, D], dtype: floating}}
 
-  core_moe_11:
+  core_moe_10:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
       - {name: l0, type: swa_1024_moe, stack: 2}
@@ -82,15 +82,14 @@ blocks:
       - {name: l5, type: gqa_moe}
       - {name: l6, type: swa_1024_moe, stack: 2}
       - {name: l8, type: swa_2048_moe}
-      - {name: l9, type: swa_1024_moe}
-      - {name: l10, type: gqa_moe}
+      - {name: l9, type: gqa_moe}
     outputs:
-      tokens: {from: l10.tokens, shape: [B, T, D], dtype: floating}
+      tokens: {from: l9.tokens, shape: [B, T, D], dtype: floating}
       l0_aux_loss: {from: l0.aux_loss, shape: [], dtype: floating}
       l2_aux_loss: {from: l2.aux_loss, shape: [], dtype: floating}
       l5_aux_loss: {from: l5.aux_loss, shape: [], dtype: floating}
       l8_aux_loss: {from: l8.aux_loss, shape: [], dtype: floating}
-      l10_aux_loss: {from: l10.aux_loss, shape: [], dtype: floating}
+      l9_aux_loss: {from: l9.aux_loss, shape: [], dtype: floating}
 
   coda_dense:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
@@ -107,7 +106,7 @@ models:
       - {name: embed, type: token_embedding_block}
       - {name: prelude, type: prelude_dense}
       - {name: pre_moe, type: swa_1024_moe}
-      - {name: core, type: core_moe_11}
+      - {name: core, type: core_moe_10}
       - {name: post_moe, type: gqa_moe, inputs: {tokens: core.tokens}}
       - {name: coda, type: coda_dense, inputs: {tokens: post_moe.tokens}}
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
@@ -119,5 +118,5 @@ models:
       l2_aux_loss: {from: core.l2_aux_loss, shape: [], dtype: floating}
       l5_aux_loss: {from: core.l5_aux_loss, shape: [], dtype: floating}
       l8_aux_loss: {from: core.l8_aux_loss, shape: [], dtype: floating}
-      l10_aux_loss: {from: core.l10_aux_loss, shape: [], dtype: floating}
+      l9_aux_loss: {from: core.l9_aux_loss, shape: [], dtype: floating}
       post_moe_aux_loss: {from: post_moe.aux_loss, shape: [], dtype: floating}
