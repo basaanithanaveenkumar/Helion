@@ -10,7 +10,11 @@ from helion.core.registry import TOKENIZERS
 from helion.data.tokenization.bpe_trainer import BpeTrainer
 from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.data.tokenization.merge_continuation import MergeContinuation
-from helion.data.tokenization.pretokenizer_rules import build_pretokenizer
+from helion.data.tokenization.pretokenizer_rules import (
+    STAGE1_PATTERN,
+    STAGE2_PATTERN,
+    build_pretokenizer,
+)
 from helion.data.tokenization.special_tokens import SpecialTokens
 
 
@@ -95,6 +99,7 @@ class SuperBpeTrainer(BpeTrainer):
             "unfilled_slots": unfilled, "min_frequency": self.min_frequency, "seed": self.seed,
             "stage2_max_bytes": self.stage2_max_bytes, "num_texts": len(buffered),
             "data_hash": data_hash, "special_slots": SpecialTokens.NUM_RESERVED_SLOTS,
+            "pretokenizer_pattern": STAGE1_PATTERN, "stage2_pattern": STAGE2_PATTERN,
         }
         self._save_bundle(tokenizer, manifest, output_dir)
         return tokenizer, manifest

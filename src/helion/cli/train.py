@@ -10,6 +10,7 @@ from loguru import logger
 import helion.nn.blocks  # noqa: F401
 import helion.nn.layers  # noqa: F401
 import helion.nn.models.llm  # noqa: F401
+from helion.cli.pretrain_preparer import PretrainPreparer
 from helion.core.builder import _StrictSafeLoader, build_from_config
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.nodes.graph_module import GraphModule
@@ -74,6 +75,14 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     if not cfg.model_config_path:
         raise ConfigSchemaError("TrainConfig must specify 'model_config'.")
     model = _load_model_from_yaml(cfg.model_config_path)
+    if cfg.auto_prepare_data:
+        PretrainPreparer(
+            train_cache_dir=cfg.train_cache_dir,
+            val_cache_dir=cfg.val_cache_dir,
+            tokenizer_path=cfg.tokenizer_path,
+            data_mix_path=cfg.data_mix_config,
+            seed=cfg.seed,
+        ).ensure_ready()
     train_ds = PackedTokenDataset(cfg.train_cache_dir)
     train_loader = PretrainLoader(train_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=True)
     val_loader = None

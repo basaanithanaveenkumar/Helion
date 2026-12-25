@@ -18,3 +18,5 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
    Covers `PortSpec` forward-hook contracts, all 11 `NodeError` checks, `Muon` + `AdamW`, activation checkpointing, and `helion-colab` with Drive mount & download.
 7. **[Looped Transformers in Helion: Prelude, Recurrent Core, L2 Norms, and Opt-In Adaptive Halting](looped_helion_lm.md)**
    Introduces `LoopedHelionLM` (`2 + 4x8 + 2`, parameter-free `add` injection, pre/post `L2Norm`, truncated BPTT=4, opt-in adaptive halting) with measured RTX 3060 `bf16` comparison numbers.
+8. **[Designing & Freezing Helion's 64k Byte-Level Tekken Tokenizer](helion_tokenizer_design.md)**
+   Explains switching to the Mistral Tekken regex, pinning manifests, no NFKC normalization, 15 GB (5 GB × 3) training, held-out results (`4.71` EN / `3.98` Code / `3.57` Math B/tok; `99.64%` vocab used), tail inspection, and honest limits.

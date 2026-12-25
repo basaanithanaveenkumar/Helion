@@ -26,11 +26,11 @@ def test_stage1_preserves_multi_space_indentation() -> None:
     code = "def add(x):\n    return x + 1\n        pass"
     pieces = [piece for piece, _ in pretok.pre_tokenize_str(code)]
 
-    # ByteLevel maps ASCII space ' ' to 'Ġ'; 4-space and 8-space indents stay intact.
-    assert "Ġ" * 4 in pieces
-    assert "Ġ" * 8 in pieces
-    assert "return" in pieces
-    assert "pass" in pieces
+    # Tekken \s+(?!\S) keeps leading spaces before the final space attached to the next token.
+    assert "Ġ" * 3 in pieces
+    assert "Ġreturn" in pieces
+    assert "Ġ" * 7 in pieces
+    assert "Ġpass" in pieces
 
 
 def test_stage1_attaches_single_leading_space_to_words_and_isolates_newlines() -> None:
@@ -61,6 +61,6 @@ def test_stage2_allows_cross_whitespace_chunks_while_splitting_digits_and_newlin
 def test_frozen_regex_pattern_constants() -> None:
     """Spec §5 (M1 Pretokenizer): frozen pattern constants retain digit and newline rules."""
     assert r"\p{N}" in STAGE1_PATTERN
-    assert "[ ]{2,}" in STAGE1_PATTERN
+    assert r"\s+(?!\S)" in STAGE1_PATTERN
     assert r"\p{N}" in STAGE2_PATTERN
     assert r"\r?\n" in STAGE2_PATTERN
