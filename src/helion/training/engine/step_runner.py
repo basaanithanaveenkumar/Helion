@@ -20,6 +20,7 @@ from helion.losses.objectives.mtp_loss import MtpLoss
 from helion.losses.regularizers.moe_balance_loss import MoeBalanceLoss
 from helion.losses.regularizers.ponder_loss import PonderLoss
 from helion.losses.regularizers.z_loss import ZLoss
+from helion.training.engine.fp8_context import Fp8Context
 from helion.training.engine.train_config import TrainConfig
 from helion.training.schedules.warmup_cosine import WarmupCosine
 
@@ -35,8 +36,8 @@ class StepRunner:
         """Bind model, optimizer, schedule, losses, GradScaler, and health probes."""
         self.config, self.model, self.optimizer = config, model, optimizer
         self.scheduler, self.device, self.domain_names = scheduler, device, domain_names
-        self.num_params = num_params
-        self.total_steps = total_steps if total_steps is not None else config.max_steps
+        self.num_params, self.total_steps = num_params, total_steps if total_steps is not None else config.max_steps  # noqa: E501
+        self.fp8_ctx = Fp8Context(enabled=config.use_fp8, recipe=config.fp8_recipe)
         self.scaler = torch.amp.GradScaler("cuda", enabled=config.precision == "fp16" and device.type == "cuda")  # noqa: E501
         self.ce_loss, self.mtp_loss, self.mean_loss = CrossEntropyLoss(), MtpLoss(), MeanLoss()
         self.moe_loss, self.z_loss = MoeBalanceLoss(config.moe_aux_coeff), ZLoss(config.z_loss_coeff)  # noqa: E501
@@ -74,7 +75,7 @@ class StepRunner:
         mask = batch["loss_mask"].to(self.device) if "loss_mask" in batch else None
         valid = (labels != -100).float() if mask is None else (labels != -100).float() * mask
         mtp_offsets, z_val = None, None
-        with self._autocast():
+        with self._autocast(), self.fp8_ctx:
             out = self.model(input_ids, num_loops=num_loops) if num_loops is not None else self.model(input_ids)  # noqa: E501
             logits = out["logits"]
             ce_out = self.ce_loss(logits, labels, loss_mask=mask)
@@ -160,8 +161,7 @@ class StepRunner:
         clip = self.config.grad_clip_norm if self.config.grad_clip_norm > 0 else float("inf")
         g_norm = float(torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip).item())
         w_sq = sum(float(p.detach().float().pow(2).sum().item()) for p in self.model.parameters())
-        self.scaler.step(self.optimizer)
-        self.scaler.update()
+        self.scaler.step(self.optimizer), self.scaler.update()
         return probe_res, g_norm, min(g_norm, clip), max(math.sqrt(w_sq), 1e-12)
 
     def run_step(
