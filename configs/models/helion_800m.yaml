@@ -1,4 +1,4 @@
-# Helion 900M -> ~827M (Non-looped MoE: 4K, d_model=1024, 18 unique / 18 effective layers).
+# Helion 800M (~827M Non-looped MoE: 4K, d_model=1024, 18 unique / 18 effective layers).
 # Stack: 3 dense prelude -> 1 pre_moe -> 10 MoE core (NO loop) -> 1 post_moe -> 3 dense coda.
 defaults:
   model_dim: 1024
@@ -99,7 +99,7 @@ blocks:
     outputs: {tokens: {from: swa_1024.tokens, shape: [B, T, D], dtype: floating}}
 
 models:
-  helion_900m:
+  helion_800m:
     inputs:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
