@@ -8,7 +8,12 @@ import torch
 from torch import Tensor
 from torch.optim import Optimizer
 
-from helion.training.optimizers.adamw_8bit import _dequantize_blockwise, _quantize_blockwise
+from helion.training.optimizers.adamw_8bit import (
+    _dequantize_blockwise,
+    _dequantize_v_uint8,
+    _quantize_blockwise,
+    _quantize_v_uint8,
+)
 from helion.training.optimizers.muon import _zeropower_via_newton_schulz
 
 
@@ -70,7 +75,7 @@ class Muon8Bit(Optimizer):
             "step": 0,
             "m_q": torch.zeros(param.shape, dtype=torch.int8, device=param.device),
             "m_scale": torch.zeros(num_blocks, dtype=torch.float32, device=param.device),
-            "v_q": torch.zeros(param.shape, dtype=torch.int8, device=param.device),
+            "v_q": torch.zeros(param.shape, dtype=torch.uint8, device=param.device),
             "v_scale": torch.zeros(num_blocks, dtype=torch.float32, device=param.device),
         }
         if use_kahan:
@@ -131,11 +136,11 @@ class Muon8Bit(Optimizer):
         lr = group.get("lr", group["adamw_lr"])
         grad_f = grad.detach().float()
         exp_avg = _dequantize_blockwise(state["m_q"], state["m_scale"], block_size)
-        exp_avg_sq = _dequantize_blockwise(state["v_q"], state["v_scale"], block_size)
+        exp_avg_sq = _dequantize_v_uint8(state["v_q"], state["v_scale"], block_size)
         exp_avg = beta1 * exp_avg + (1.0 - beta1) * grad_f
         exp_avg_sq = beta2 * exp_avg_sq + (1.0 - beta2) * (grad_f * grad_f)
         state["m_q"], state["m_scale"] = _quantize_blockwise(exp_avg, block_size)
-        state["v_q"], state["v_scale"] = _quantize_blockwise(exp_avg_sq, block_size)
+        state["v_q"], state["v_scale"] = _quantize_v_uint8(exp_avg_sq, block_size)
         step_size = lr / (1.0 - beta1**step)
         denom = exp_avg_sq.clamp_min(0.0).sqrt() / math.sqrt(1.0 - beta2**step) + group["eps"]
         delta = -step_size * (exp_avg / denom)
@@ -161,9 +166,11 @@ class Muon8Bit(Optimizer):
                 for k, tensor in kept.items():
                     state[k] = tensor.to(device=param_ids[idx].device, dtype=torch.float32)
         for state in self.state.values():
-            for key in ("buf_q", "m_q", "v_q"):
+            for key in ("buf_q", "m_q"):
                 if key in state and state[key].dtype != torch.int8:
                     state[key] = state[key].to(torch.int8)
+            if "v_q" in state and state["v_q"].dtype != torch.uint8:
+                state["v_q"] = state["v_q"].to(torch.uint8)
 
     @torch.no_grad()
     def step(self, closure: Any = None) -> Any:

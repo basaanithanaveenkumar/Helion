@@ -18,7 +18,7 @@ def test_adamw_8bit_state_dtypes() -> None:
 
     state = opt.state[param]
     assert state["m_q"].dtype == torch.int8
-    assert state["v_q"].dtype == torch.int8
+    assert state["v_q"].dtype == torch.uint8
     assert state["m_scale"].dtype == torch.float32
     assert state["v_scale"].dtype == torch.float32
     assert state["m_q"].shape == param.shape
@@ -83,7 +83,7 @@ def test_adamw_8bit_state_dict_round_trip_preserves_dtypes() -> None:
     s1 = opt1.state[p1]
     s2 = opt2.state[p2]
     assert s2["m_q"].dtype == torch.int8
-    assert s2["v_q"].dtype == torch.int8
+    assert s2["v_q"].dtype == torch.uint8
     assert s2["m_scale"].dtype == torch.float32
     assert s2["v_scale"].dtype == torch.float32
     assert torch.equal(s2["m_q"], s1["m_q"])

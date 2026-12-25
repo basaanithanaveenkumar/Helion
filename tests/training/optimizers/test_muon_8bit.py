@@ -33,7 +33,7 @@ def test_muon_8bit_state_dtypes_muon_and_adamw_groups() -> None:
 
     adamw_state = opt.state[b_adamw]
     assert adamw_state["m_q"].dtype == torch.int8
-    assert adamw_state["v_q"].dtype == torch.int8
+    assert adamw_state["v_q"].dtype == torch.uint8
     assert adamw_state["m_scale"].dtype == torch.float32
     assert adamw_state["v_scale"].dtype == torch.float32
     assert adamw_state["m_q"].shape == b_adamw.shape
@@ -129,7 +129,7 @@ def test_muon_8bit_kahan_bf16_and_state_dict_preserves_fp32_scales() -> None:
     assert not torch.equal(s2_w["buf_scale"], precise_scale.to(torch.bfloat16).float())
 
     assert s2_b["m_q"].dtype == torch.int8
-    assert s2_b["v_q"].dtype == torch.int8
+    assert s2_b["v_q"].dtype == torch.uint8
     assert s2_b["m_scale"].dtype == torch.float32
     assert s2_b["v_scale"].dtype == torch.float32
     assert torch.equal(s2_b["m_scale"], precise_m_scale)

@@ -39,6 +39,34 @@ def _dequantize_blockwise(quant: Tensor, scales: Tensor, block_size: int) -> Ten
     return dequant.reshape(-1)[:numel].view_as(quant)  # same shape as quant
 
 
+def _quantize_v_uint8(tensor: Tensor, block_size: int) -> tuple[Tensor, Tensor]:
+    """Quantize non-negative ``v`` via sqrt-compressed uint8 (2x levels, resists outlier g^2)."""
+    flat = tensor.detach().float().clamp_min(0.0).sqrt().reshape(-1)  # (N,)
+    numel = flat.numel()
+    num_blocks = (numel + block_size - 1) // block_size
+    pad_size = num_blocks * block_size - numel
+    if pad_size > 0:
+        flat = F.pad(flat, (0, pad_size))  # (num_blocks * block_size,)
+    blocks = flat.view(num_blocks, block_size)  # (num_blocks, block_size)
+    scales = blocks.amax(dim=1)  # (num_blocks,)
+    inv_scales = torch.where(scales > 0.0, 255.0 / scales, torch.zeros_like(scales))
+    quant = (blocks * inv_scales.unsqueeze(1)).round().clamp(0.0, 255.0).to(torch.uint8)
+    return quant.reshape(-1)[:numel].view_as(tensor).contiguous(), scales
+
+
+def _dequantize_v_uint8(quant: Tensor, scales: Tensor, block_size: int) -> Tensor:
+    """Dequantize sqrt-compressed uint8 second moments back to non-negative fp32 ``v``."""
+    flat = quant.reshape(-1).float()  # (N,)
+    numel = flat.numel()
+    num_blocks = scales.numel()
+    pad_size = num_blocks * block_size - numel
+    if pad_size > 0:
+        flat = F.pad(flat, (0, pad_size))  # (num_blocks * block_size,)
+    blocks = flat.view(num_blocks, block_size)  # (num_blocks, block_size)
+    root = blocks * (scales.float() / 255.0).unsqueeze(1)  # (num_blocks, block_size)
+    return (root * root).reshape(-1)[:numel].view_as(quant)  # same shape as quant
+
+
 class AdamW8Bit(Optimizer):
     """AdamW using blockwise int8 moment states and optional Kahan summation for BF16."""
 
@@ -80,7 +108,7 @@ class AdamW8Bit(Optimizer):
             "step": 0,
             "m_q": torch.zeros(param.shape, dtype=torch.int8, device=param.device),
             "m_scale": torch.zeros(num_blocks, dtype=torch.float32, device=param.device),
-            "v_q": torch.zeros(param.shape, dtype=torch.int8, device=param.device),
+            "v_q": torch.zeros(param.shape, dtype=torch.uint8, device=param.device),
             "v_scale": torch.zeros(num_blocks, dtype=torch.float32, device=param.device),
         }
         if use_kahan:
@@ -120,11 +148,11 @@ class AdamW8Bit(Optimizer):
         beta1, beta2 = group["betas"]
         grad_f = grad.detach().float()
         exp_avg = _dequantize_blockwise(state["m_q"], state["m_scale"], block_size)
-        exp_avg_sq = _dequantize_blockwise(state["v_q"], state["v_scale"], block_size)
+        exp_avg_sq = _dequantize_v_uint8(state["v_q"], state["v_scale"], block_size)
         exp_avg = beta1 * exp_avg + (1.0 - beta1) * grad_f
         exp_avg_sq = beta2 * exp_avg_sq + (1.0 - beta2) * (grad_f * grad_f)
         state["m_q"], state["m_scale"] = _quantize_blockwise(exp_avg, block_size)
-        state["v_q"], state["v_scale"] = _quantize_blockwise(exp_avg_sq, block_size)
+        state["v_q"], state["v_scale"] = _quantize_v_uint8(exp_avg_sq, block_size)
         step_size = group["lr"] / (1.0 - beta1**step)
         denom = exp_avg_sq.clamp_min(0.0).sqrt() / math.sqrt(1.0 - beta2**step) + group["eps"]
         delta = -step_size * (exp_avg / denom)
@@ -149,9 +177,10 @@ class AdamW8Bit(Optimizer):
                 for k, tensor in kept.items():
                     state[k] = tensor.to(device=param_ids[idx].device, dtype=torch.float32)
         for state in self.state.values():
-            for key in ("m_q", "v_q"):
-                if key in state and state[key].dtype != torch.int8:
-                    state[key] = state[key].to(torch.int8)
+            if "m_q" in state and state["m_q"].dtype != torch.int8:
+                state["m_q"] = state["m_q"].to(torch.int8)
+            if "v_q" in state and state["v_q"].dtype != torch.uint8:
+                state["v_q"] = state["v_q"].to(torch.uint8)
 
     @torch.no_grad()
     def step(self, closure: Any = None) -> Any:
