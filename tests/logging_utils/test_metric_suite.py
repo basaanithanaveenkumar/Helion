@@ -26,7 +26,8 @@ def test_metric_suite_loads_production_pretrain_yaml() -> None:
         console_s10, tb_s10 = suite.collect(step=10)
         assert "bits_per_byte" in console_s10
         assert "perplexity" not in console_s10
-        assert "perplexity" in tb_s10
+        assert "perplexity" not in tb_s10
+        assert "optim/clip_fraction" in tb_s10
     finally:
         suite.close()
 
