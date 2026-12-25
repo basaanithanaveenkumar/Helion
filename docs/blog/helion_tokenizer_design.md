@@ -132,6 +132,20 @@ Scanning decoded regular tokens in `outputs/tokenizer_final/tokenizer.json` caug
 | Devanagari | `55` | Filter non-English docs/comments before retraining |
 | **Greek / Math** | **`90`** | **KEEP** (needed for math/science; never ASCII-only!) |
 
+## 60 GB Benchmark Status (In Progress)
+We have extended the local stratified corpus to **60.00 GB total** (preserving the original 5 GB prefixes and 50 MB/domain held-out sets untouched):
+
+| Domain | Corpus File | Total Size (Bytes) | New Docs Added | Extension Time |
+| :--- | :--- | ---: | ---: | ---: |
+| English | `data/cache/tokenizer_corpus/english.txt` | `20,000,000,637` | `5,578,461` | `1,567.1s` |
+| Python Code | `data/cache/tokenizer_corpus/code.txt` | `20,000,001,394` | `6,124,358` | `2,533.8s` |
+| Math | `data/cache/tokenizer_corpus/math.txt` | `20,000,004,007` | `5,334,712` | `1,769.8s` |
+
+- **Next (pending execution — paused on command permission timeout):**
+  1. Train & evaluate `tekken_64k` (`65,280` regular merges, `min_frequency=100`) and `super_bpe_64k` (`60,280` Stage 1 + up to `5,000` Stage 2 merges) on the full 60 GB corpus (`outputs/tokenizer_compare_60gb/`).
+  2. Run the ~51M-param tied-embedding `HelionLM` (`bf16`, RTX 3060) proxy bits-per-byte (BPB) comparison on identical byte slices (`15 MB/domain` train, `1.5 MB/domain` val).
+- **No 60 GB training or BPB numbers exist yet**; they will be added here as soon as those two scripts run.
+
 ## Honest Limits & Open Work
 - **SuperBPE A/B not yet finished:** Our pure-Python Stage 2 `MergeContinuation` trainer ran for 25+ minutes on 60 MB before a server restart stopped it. Pure Tekken is frozen as the low-risk production default; a fast Rust/C++ Stage 2 A/B test (`60,280 Tekken + 5,000 SuperBPE`) remains open.
 - **Why 15 GB (5 GB/domain) instead of 5B tokens/domain (~75–80 GB):** At `V = 65,536`, BPE merge tables saturate well before 75 GB (especially compared to 128k–256k vocabularies). Streaming 75–80 GB adds hours and RAM risk with negligible compression gain at 64k.
