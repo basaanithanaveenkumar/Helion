@@ -4,5 +4,12 @@ from helion.data.datasets.dataset_spec import DatasetSpec
 from helion.data.datasets.fake_text_dataset import FakeTextDataset
 from helion.data.datasets.hf_text_dataset import HfTextDataset
 from helion.data.datasets.packed_token_dataset import PackedTokenDataset
+from helion.data.datasets.rolling_token_dataset import RollingTokenDataset
 
-__all__ = ["DatasetSpec", "FakeTextDataset", "HfTextDataset", "PackedTokenDataset"]
+__all__ = [
+    "DatasetSpec",
+    "FakeTextDataset",
+    "HfTextDataset",
+    "PackedTokenDataset",
+    "RollingTokenDataset",
+]

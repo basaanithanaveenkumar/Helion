@@ -1,0 +1,148 @@
+"""Memmap-backed rolling token-shard reader with checkpoint-gated eviction."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from loguru import logger
+from torch import Tensor
+
+from helion.core.registry import DATASETS
+from helion.data.packing.rolling_manifest import RollingManifest
+
+_VALID_DTYPES = frozenset({"uint16", "int32"})
+
+
+@DATASETS.register("rolling_token")
+class RollingTokenDataset:
+    """Reads contiguous token batches across ready rolling ``.bin`` shards."""
+
+    def __init__(
+        self,
+        cache_dir: str | Path,
+        seq_len: int,
+        batch_size: int = 1,
+        budget_gb: float | None = None,
+        min_lookahead_shards: int = 1,
+        poll_seconds: float = 0.05,
+        dtype: str = "uint16",
+    ) -> None:
+        """Validate reader parameters and initialize manifest handle."""
+        if seq_len < 2:
+            raise ValueError(f"seq_len must be >= 2, got {seq_len}")
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        if budget_gb is not None and budget_gb <= 0:
+            raise ValueError(f"budget_gb must be > 0 when set, got {budget_gb}")
+        if min_lookahead_shards < 1:
+            raise ValueError(f"min_lookahead_shards must be >= 1, got {min_lookahead_shards}")
+        if dtype not in _VALID_DTYPES:
+            raise ValueError(f"dtype must be one of {sorted(_VALID_DTYPES)}, got {dtype!r}")
+        if poll_seconds <= 0:
+            raise ValueError(f"poll_seconds must be > 0, got {poll_seconds}")
+        self.cache_dir = Path(cache_dir)
+        self.seq_len = int(seq_len)
+        self.batch_size = int(batch_size)
+        self.budget_gb = float(budget_gb) if budget_gb is not None else None
+        self.min_lookahead_shards = int(min_lookahead_shards)
+        self.poll_seconds = float(poll_seconds)
+        self.dtype = dtype
+        self._np_dtype = np.dtype(dtype)
+        self.manifest = RollingManifest(self.cache_dir)
+        self.done_path = self.cache_dir / "producer.done"
+        self.stall_s: float = 0.0
+        self._memmaps: dict[int, np.memmap[Any, Any]] = {}
+
+    @staticmethod
+    def validate_budget_for_checkpoint(
+        budget_bytes: int,
+        tokens_per_checkpoint: int,
+        shard_bytes: int,
+        min_lookahead_shards: int = 2,
+        bytes_per_token: int = 2,
+    ) -> None:
+        """Guard against deadlock by ensuring budget exceeds checkpoint window plus lookahead."""
+        required = tokens_per_checkpoint * bytes_per_token + min_lookahead_shards * shard_bytes
+        if budget_bytes <= required:
+            raise ValueError(
+                f"budget_bytes ({budget_bytes}) must exceed required checkpoint+lookahead "
+                f"footprint ({required} = {tokens_per_checkpoint * bytes_per_token} + "
+                f"{min_lookahead_shards} * {shard_bytes})."
+            )
+
+    def _get_memmap(self, entry: dict[str, Any]) -> np.memmap[Any, Any]:
+        """Return a cached read-only memmap for the given ready shard entry."""
+        shard_id = int(entry["shard_id"])
+        if shard_id not in self._memmaps:
+            shard_path = self.cache_dir / str(entry["file"])
+            self._memmaps[shard_id] = np.memmap(
+                shard_path,
+                dtype=self._np_dtype,
+                mode="r",
+                shape=(int(entry["num_tokens"]),),
+            )
+        return self._memmaps[shard_id]
+
+    def _find_covering_shard(self, token_pos: int) -> dict[str, Any]:
+        """Find the ready shard containing ``token_pos``, waiting if not yet produced."""
+        while True:
+            for entry in self.manifest.load_entries():
+                if int(entry["first_token"]) <= token_pos < int(entry["last_token"]):
+                    if entry.get("status") == "evicted":
+                        raise RuntimeError(
+                            f"Token position {token_pos} belongs to evicted shard "
+                            f"{entry['shard_id']}."
+                        )
+                    if entry.get("status") == "ready":
+                        return entry
+            if self.done_path.is_file():
+                raise EOFError(
+                    f"Producer finished before token position {token_pos} became available."
+                )
+            start = time.monotonic()
+            time.sleep(self.poll_seconds)
+            self.stall_s += time.monotonic() - start
+
+    def batch(self, step: int) -> Tensor:
+        """Read ``(batch_size, seq_len)`` int64 tokens for ``step`` without evicting."""
+        if step < 0:
+            raise ValueError(f"step must be >= 0, got {step}")
+        total_tokens = self.batch_size * self.seq_len
+        start_token = step * total_tokens
+        end_token = start_token + total_tokens
+        flat = np.empty(total_tokens, dtype=np.int64)
+        written = 0
+        cursor = start_token
+        while cursor < end_token:
+            entry = self._find_covering_shard(cursor)
+            shard_first = int(entry["first_token"])
+            shard_last = int(entry["last_token"])
+            take = min(end_token, shard_last) - cursor
+            local_start = cursor - shard_first
+            mm = self._get_memmap(entry)
+            flat[written : written + take] = mm[local_start : local_start + take]
+            written += take
+            cursor += take
+        return torch.from_numpy(flat).view(self.batch_size, self.seq_len)  # (B, T)
+
+    def on_checkpoint(self, next_step: int) -> int:
+        """Evict ready shards strictly behind ``next_step * batch_size * seq_len``."""
+        cursor = next_step * self.batch_size * self.seq_len
+        evicted = 0
+        for entry in self.manifest.ready_entries():
+            if int(entry["last_token"]) <= cursor:
+                shard_id = int(entry["shard_id"])
+                self._memmaps.pop(shard_id, None)
+                self.manifest.mark_evicted(shard_id)
+                shard_path = self.cache_dir / str(entry["file"])
+                shard_path.unlink(missing_ok=True)
+                evicted += 1
+        if evicted:
+            logger.debug(
+                "RollingTokenDataset evicted {} shard(s) at next_step={}", evicted, next_step
+            )
+        return evicted
