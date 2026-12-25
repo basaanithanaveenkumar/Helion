@@ -1,0 +1,35 @@
+{
+  "tokenizer_type": "super_bpe",
+  "vocab_size": 65536,
+  "regular_vocab_size": 65280,
+  "transition_vocab_size": 60536,
+  "stage1_vocab_learned": 60280,
+  "stage1_reached_target": true,
+  "stage1_stop_reason": "reached_stage1_target",
+  "regular_vocab_learned": 65280,
+  "reached_target_vocab": true,
+  "stop_reason": "reached_target_vocab_size",
+  "stage2_merges_added": 5000,
+  "stage2_stats": {
+    "stage2_sample_bytes": 45000301,
+    "stage2_unique_seqs": 588674,
+    "stage2_merges_added": 5000,
+    "stage2_target_merges": 5000,
+    "stage2_last_pair_freq": 84,
+    "stage2_reached_target_vocab": true,
+    "stage2_stop_reason": "reached_target_vocab_size",
+    "stage2_min_frequency": 20,
+    "stage2_elapsed_s": 195.8
+  },
+  "unfilled_slots": 0,
+  "min_frequency": 100,
+  "data_bytes_per_domain": {
+    "english": 20000000637,
+    "code": 20000001394,
+    "math": 20000004007
+  },
+  "pretokenizer_pattern": "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
+  "stage2_pattern": "\\p{N}|\\r?\\n",
+  "normalizer": null,
+  "train_elapsed_s": 10547.1
+}
