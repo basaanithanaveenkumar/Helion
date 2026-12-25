@@ -132,19 +132,32 @@ Scanning decoded regular tokens in `outputs/tokenizer_final/tokenizer.json` caug
 | Devanagari | `55` | Filter non-English docs/comments before retraining |
 | **Greek / Math** | **`90`** | **KEEP** (needed for math/science; never ASCII-only!) |
 
-## 60 GB Benchmark Status (In Progress)
-We have extended the local stratified corpus to **60.00 GB total** (preserving the original 5 GB prefixes and 50 MB/domain held-out sets untouched):
+## 60 GB Benchmark Results (Completed — Held-Out Evaluation)
+Both 60 GB tokenizers (`20 GB` English + `20 GB` Python Code + `20 GB` Math) finished training cleanly (`TOKENIZERS_PARALLELISM=true`), reaching `65,280 / 65,280` regular tokens (`65,536 / 65,536` total, `unfilled=0`, `reached_target=True`):
 
-| Domain | Corpus File | Total Size (Bytes) | New Docs Added | Extension Time |
-| :--- | :--- | ---: | ---: | ---: |
-| English | `data/cache/tokenizer_corpus/english.txt` | `20,000,000,637` | `5,578,461` | `1,567.1s` |
-| Python Code | `data/cache/tokenizer_corpus/code.txt` | `20,000,001,394` | `6,124,358` | `2,533.8s` |
-| Math | `data/cache/tokenizer_corpus/math.txt` | `20,000,004,007` | `5,334,712` | `1,769.8s` |
+| Tokenizer | Corpus | Train Time | Regular / Total | `last5` Tokens |
+| :--- | ---: | ---: | :---: | :--- |
+| **`tekken_64k_60gb`** (`min_freq=100`) | `60 GB` | `8,777.1s` (~2h 26m) | `65,280 / 65,536` | `['.Document', 'finger', 'osomal', '-correlation', 'Ġconservationists']` |
+| **`super_bpe_64k_60gb`** (`60,280` S1 + `5,000` S2) | `60 GB` | `10,547.1s` (~2h 56m) | `65,280 / 65,536` | `['ĠofĠenergy', 'ĠtoĠopen', 'ĠtoĠchoose', 'ĠtoĠmaintain', 'Ġ=Ġmap']` |
 
-- **Next (pending execution — paused on command permission timeout):**
-  1. Train & evaluate `tekken_64k` (`65,280` regular merges, `min_frequency=100`) and `super_bpe_64k` (`60,280` Stage 1 + up to `5,000` Stage 2 merges) on the full 60 GB corpus (`outputs/tokenizer_compare_60gb/`).
-  2. Run the ~51M-param tied-embedding `HelionLM` (`bf16`, RTX 3060) proxy bits-per-byte (BPB) comparison on identical byte slices (`15 MB/domain` train, `1.5 MB/domain` val).
-- **No 60 GB training or BPB numbers exist yet**; they will be added here as soon as those two scripts run.
+### Held-Out Compression Comparison (`50 MB` per domain, `data/cache/tokenizer_corpus/held_out/`)
+
+| Tokenizer | Corpus | Vocab | Held-Out Used | **English B/tok** | **Code B/tok** | **Math B/tok** |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`super_bpe_64k_60gb`** | `60 GB` | `65,536` | `64,209` (`97.98%`) | **`5.4332`** | **`4.2696`** | **`3.9534`** |
+| `tekken_64k_15gb_final` (frozen) | `15 GB` | `65,536` | `65,044` (`99.25%`) | `4.7008` | `3.9182` | `3.5081` |
+| `tekken_64k_60gb` | `60 GB` | `65,536` | `65,027` (`99.22%`) | `4.7010` | `2.6429` | `3.4890` |
+
+**Token counts on the same 50 MB held-out files:**
+- **`super_bpe_64k_60gb`:** `9,203,275` EN (`22.45s`) | `11,711,926` Code (`25.58s`) | `12,648,369` Math (`24.62s`)
+- **`tekken_64k_15gb_final`:** `10,637,032` EN (`26.03s`) | `12,762,394` Code (`26.86s`) | `14,253,677` Math (`27.92s`)
+- **`tekken_64k_60gb`:** `10,636,584` EN (`25.85s`) | `18,920,778` Code (`30.00s`) | `14,331,838` Math (`30.53s`)
+
+### What Worked & What Needs Investigation
+- **`super_bpe_64k_60gb` wins across all 3 domains** vs. the frozen 15 GB Pure Tekken baseline: **`+15.6%`** English B/tok, **`+9.0%`** Code B/tok, and **`+12.7%`** Math B/tok (saving `4.09M` total tokens on `150 MB` of held-out text!).
+- **Open regression to investigate:** `tekken_64k_60gb` matched 15 GB Tekken on English (`4.7010` vs `4.7008`) and Math (`3.4890` vs `3.5081`) **but regressed sharply on Code (`2.6429` vs `3.9182`)**. Do **not** promote `tekken_64k_60gb` to `outputs/tokenizer_final/` before inspecting its pre-tokenizer/code merges.
+- **Still open:** GPU proxy bits-per-byte (BPB) evaluation on `super_bpe_64k_60gb` vs `tekken_64k_15gb_final` (~51M `HelionLM` on RTX 3060) has not been run yet — **compression alone does not prove lower downstream BPB**, so run the GPU proxy test before replacing the frozen tokenizer.
+- Saved artifacts: `outputs/tokenizer_compare_60gb/tokenizer_eval_report.json` (plus `tekken_64k/` and `super_bpe_64k/`).
 
 ## Honest Limits & Open Work
 - **SuperBPE A/B not yet finished:** Our pure-Python Stage 2 `MergeContinuation` trainer ran for 25+ minutes on 60 MB before a server restart stopped it. Pure Tekken is frozen as the low-risk production default; a fast Rust/C++ Stage 2 A/B test (`60,280 Tekken + 5,000 SuperBPE`) remains open.
