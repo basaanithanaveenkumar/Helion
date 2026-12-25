@@ -1,0 +1,11 @@
+# Stage 3 SFT: NVIDIA Nemotron-Agentic-v1 (335K tool-calling trajectories, CC-BY-4.0).
+type: hf_text
+name: nemotron_agentic_v1
+hf_repo: nvidia/Nemotron-Agentic-v1
+subset: null
+split: train
+text_field: messages
+domain: english
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

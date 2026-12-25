@@ -1,0 +1,11 @@
+# Stage 3 SFT: HuggingFaceTB SmolTalk2 dual-mode think/no_think (8.61M rows, Apache-2.0).
+type: hf_text
+name: smoltalk2
+hf_repo: HuggingFaceTB/smoltalk2
+subset: null
+split: train
+text_field: messages
+domain: english
+license: apache-2.0
+requires_attribution: false
+filters: {}

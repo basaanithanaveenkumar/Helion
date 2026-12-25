@@ -1,0 +1,11 @@
+# Stage 3 SFT: Open-R1 Math 220k verified DeepSeek-R1 traces (Apache-2.0).
+type: hf_text
+name: openr1_math_220k
+hf_repo: open-r1/OpenR1-Math-220k
+subset: default
+split: train
+text_field: messages
+domain: math
+license: apache-2.0
+requires_attribution: false
+filters: {}

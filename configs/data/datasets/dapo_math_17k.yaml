@@ -1,0 +1,11 @@
+# Stage 4 RLVR: Open-R1 DAPO-Math-17k-Processed (34.8K rows, Apache-2.0).
+type: hf_text
+name: dapo_math_17k
+hf_repo: open-r1/DAPO-Math-17k-Processed
+subset: null
+split: train
+text_field: prompt
+domain: math
+license: apache-2.0
+requires_attribution: false
+filters: {}

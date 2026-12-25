@@ -62,12 +62,29 @@ Commercial model training and **full ownership of trained weights/outputs** are 
 
 ## Pretraining Mixtures
 
-### Default Mix (`configs/data/mixes/pretrain.yaml`)
+### Stage 1 — Base Pretraining (Default: `configs/data/mixes/pretrain.yaml`)
 - **Stable stage (`0% → 87.5%`):** `common_corpus` `25%` · `cosmopedia` `20%` · `mixturevitae` `20%` · `stackv2_edu_python` `15%` · `ultradata_code` `10%` · `ultradata_math` `10%`
 - **Anneal stage (`87.5% → 100%`):** `common_corpus` `20%` · `cosmopedia` `20%` · `mixturevitae` `15%` · `stackv2_edu_python` `15%` · `ultradata_code` `10%` · `ultradata_math` `8%` · `numinamath_cot` `6%` · `openthoughts3` `6%`
-- **Validation (`1%` held-out):** `fineweb_edu` (`english`) · `stackv2_edu_python` (`code`) · `finemath_3plus` (`math`)
+- **Additional registered Stage 1 streaming datasets:** `fineweb` (`15T+` tok, `odc-by`), `fineweb_2` (`~20T` tok, `odc-by`), `smollm_corpus` (`~265B` tok, `odc-by`), `nemotron_pretraining_code_v3` (`173B` tok, `cc-by-4.0`).
 
-### Benchmark Mix (`configs/data/mixes/pretrain_benchmark.yaml`)
+### Stage 1 Benchmark (`configs/data/mixes/pretrain_benchmark.yaml`)
 - **Stable stage (`0% → 87.5%`):** `fineweb_edu` `70%` · `stackv2_edu_python` `20%` · `finemath_3plus` `10%`
 - **Anneal stage (`87.5% → 100%`):** `fineweb_edu_4plus` `52.5%` · `stackv2_edu_python` (`min_chars: 500`) `25%` · `finemath_4plus` `22.5%`
-- **Validation (`1%` held-out):** `fineweb_edu` (`english`) · `stackv2_edu_python` (`code`) · `finemath_3plus` (`math`)
+
+### Stage 2 — Mid-Training / Annealing (`configs/data/mixes/midtrain.yaml`)
+- **Stable:** `finepdfs_edu` `25%` (`odc-by`, 49.5M+ docs) · `finemath_4plus` `20%` (`odc-by`) · `nemotron_mind` `20%` (`cc-by-4.0`) · `stack_edu` `20%` (`apache-2.0` + record filter, ~125B tok) · `finephrase` `15%` (`odc-by`).
+- **Anneal:** `finepdfs_edu` `25%` · `finemath_4plus` `25%` · `nemotron_mind` `25%` · `stack_edu` `25%`.
+
+### Stage 3 — SFT & Dual-Mode Reasoning (`configs/data/mixes/sft.yaml`)
+- **Stable:** `smoltalk2` `30%` (`apache-2.0`, 8.61M rows) · `mixture_of_thoughts` `25%` (`apache-2.0`, ~350K traces) · `nemotron_sft_math_v4` `15%` (`cc-by-4.0`) · `nemotron_sft_swe_v3` `12%` (`cc-by-4.0`) · `nemotron_agentic_v1` `10%` (`cc-by-4.0`) · `ultrachat_200k` `5%` (`mit`) · `nemotron_sft_cuda_v1` `3%` (`cc-by-4.0`).
+- **Anneal:** `smoltalk2` `35%` · `mixture_of_thoughts` `25%` · `openr1_math_220k` `15%` (`apache-2.0`) · `nemotron_sft_swe_v3` `15%` · `nemotron_agentic_v1` `10%`.
+- **Also registered:** `smoltalk` (`apache-2.0`, ~1.1M conversations).
+
+### Stage 4 — Preference Alignment & RLVR (`configs/data/mixes/rl_dpo.yaml`)
+- **Stable:** `helpsteer3` `30%` (`cc-by-4.0`) · `ultrafeedback_binarized` `25%` (`mit`, ~64K pairs) · `dapo_math_17k` `20%` (`apache-2.0`, 34.8K rows) · `verifiable_coding_python` `15%` (`apache-2.0`, 15.1K problems) · `nemotron_rl_nano_blend` `10%` (`cc-by-4.0`, 58K prompts).
+- **Anneal (RLVR):** `dapo_math_17k` `40%` · `verifiable_coding_python` `35%` · `nemotron_rl_nano_blend` `25%`.
+
+### Intentionally Excluded (Non-Commercial / Copyleft / Llama Pass-Through)
+- `HuggingFaceH4/no_robots` (`CC-BY-NC-4.0` — non-commercial)
+- `HuggingFaceFW/finewiki` (`CC-BY-SA-4.0` — share-alike copyleft)
+- `nvidia/Llama-Nemotron-Post-Training-Dataset` (Meta Llama Community License pass-through)

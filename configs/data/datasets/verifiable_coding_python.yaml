@@ -1,0 +1,11 @@
+# Stage 4 RLVR: Open-R1 verifiable Python coding problems (15.1K problems, Apache-2.0).
+type: hf_text
+name: verifiable_coding_python
+hf_repo: open-r1/verifiable-coding-problems-python_decontaminated-tested
+subset: null
+split: train
+text_field: problem_statement
+domain: code
+license: apache-2.0
+requires_attribution: false
+filters: {}

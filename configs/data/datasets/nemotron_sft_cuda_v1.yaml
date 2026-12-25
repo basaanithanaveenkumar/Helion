@@ -1,0 +1,11 @@
+# Stage 3 SFT: NVIDIA Nemotron-SFT-CUDA-v1 (2.28K CUDA C++ rows, CC-BY-4.0).
+type: hf_text
+name: nemotron_sft_cuda_v1
+hf_repo: nvidia/Nemotron-SFT-CUDA-v1
+subset: null
+split: train
+text_field: messages
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

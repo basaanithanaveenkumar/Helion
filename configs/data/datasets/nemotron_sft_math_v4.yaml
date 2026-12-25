@@ -1,0 +1,11 @@
+# Stage 3 SFT: NVIDIA Nemotron-SFT-Math-v4 (545K rows, CC-BY-4.0).
+type: hf_text
+name: nemotron_sft_math_v4
+hf_repo: nvidia/Nemotron-SFT-Math-v4
+subset: null
+split: train
+text_field: messages
+domain: math
+license: cc-by-4.0
+requires_attribution: true
+filters: {}
