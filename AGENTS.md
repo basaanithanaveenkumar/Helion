@@ -1013,3 +1013,10 @@ The review agent is a different model from both other agents, in a fresh session
    - **Strictly forbidden in training mixes:** `CC-BY-NC*`, `CC-BY-SA*`, `GPL*`, `AGPL*`, `LGPL*`, empty/unknown licenses, and gated non-commercial terms. Per-file license filtering (`LicensePolicy` + `LicenseFilter`) is mandatory on mixed-license corpora such as `common_corpus`, `mixturevitae`, `stackv2_edu_filtered`, and `the-stack-dedup`.
    - **Evaluation-only datasets:** Share-alike benchmarks such as `ARC` (`CC-BY-SA`) may be used for evaluation only and must NEVER enter training mixes.
 2. **Third-Party Python Libraries:** Every dependency added to `pyproject.toml` must use a commercial-friendly permissive license (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `PSF-2.0`, or `ISC`). Copyleft dependencies (`GPL*`, `AGPL*`, `SSPL*`) are forbidden.
+
+## Subagent Model Assignment
+
+When delegating work to subagents:
+- **Implementation:** use **Helium** (`Gemini Helium (High)` / `Medium` / `Low`)
+- **Test cases:** use **Neon** (`Gemini Neon (High)` / `Medium` / `Low`)
+- **Code review:** use **Hydrogen** (`Gemini Hydrogen (High)` / `Medium` / `Low`)
