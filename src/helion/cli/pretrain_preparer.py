@@ -23,7 +23,7 @@ class PretrainPreparer:
         data_mix_path: str | Path = "configs/data/mixes/pretrain.yaml",
         datasets_dir: str | Path = "configs/data/datasets",
         seq_len: int = 1024,
-        max_bytes_per_source: int = 5_000_000,
+        max_bytes_per_source: int | None = None,
         seed: int = 42,
     ) -> None:
         """Store cache directories, frozen tokenizer path, dataset mix, and packing parameters."""
@@ -39,10 +39,12 @@ class PretrainPreparer:
     def _collect_records(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         mix = yaml.safe_load(self.data_mix_path.read_text(encoding="utf-8"))
         policy = LicensePolicy.from_yaml()
-        val_sources = mix.get("validation", {}).get("sources", [])
+        val_cfg = mix.get("validation", {})
+        held_out = float(val_cfg.get("held_out_fraction", 0.02))
+        sources = mix.get("stages", {}).get("stable") or val_cfg.get("sources", [])
         train_records: list[dict[str, Any]] = []
         val_records: list[dict[str, Any]] = []
-        for entry in val_sources:
+        for entry in sources:
             ds_yaml = self.datasets_dir / f"{entry['dataset']}.yaml"
             if not ds_yaml.is_file():
                 continue
@@ -52,7 +54,7 @@ class PretrainPreparer:
             docs = list(ds)
             if not docs:
                 continue
-            split_idx = max(1, int(len(docs) * 0.9)) if len(docs) > 1 else 1
+            split_idx = max(1, int(len(docs) * (1.0 - held_out))) if len(docs) > 1 else 1
             train_records.extend(docs[:split_idx])
             val_records.extend(docs[split_idx:] or docs[:1])
         return train_records, val_records
