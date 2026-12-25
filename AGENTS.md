@@ -1017,6 +1017,6 @@ The review agent is a different model from both other agents, in a fresh session
 ## Subagent Model Assignment
 
 When delegating work to subagents:
-- **Implementation:** use **Helium** (`Gemini Helium (High)` / `Medium` / `Low`)
-- **Test cases:** use **Neon** (`Gemini Neon (High)` / `Medium` / `Low`)
-- **Code review:** use **Hydrogen** (`Gemini Hydrogen (High)` / `Medium` / `Low`)
+- **Implementation:** use **`Gemini Helium (Medium)`**
+- **Test cases:** use **`Gemini Neon (Low)`**
+- **Code review:** use **`Gemini Hydrogen (Medium)`**
