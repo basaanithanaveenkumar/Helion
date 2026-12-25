@@ -6,6 +6,7 @@ from helion.nn.layers.looping.entry_modulation import EntryModulation
 from helion.nn.layers.looping.gated_interpolation import GatedInterpolation
 from helion.nn.layers.looping.halting_gate import HaltingGate
 from helion.nn.layers.looping.input_injection import InputInjection
+from helion.nn.layers.looping.loop_conditioned_sublayer import LoopConditionedSublayer
 from helion.nn.layers.looping.loop_conditioner import LoopConditioner
 from helion.nn.layers.looping.loop_exit_gate import LoopExitGate
 from helion.nn.layers.looping.loop_modulation import LoopModulation
@@ -19,6 +20,7 @@ __all__ = [
     "GatedInterpolation",
     "HaltingGate",
     "InputInjection",
+    "LoopConditionedSublayer",
     "LoopConditioner",
     "LoopExitGate",
     "LoopModulation",

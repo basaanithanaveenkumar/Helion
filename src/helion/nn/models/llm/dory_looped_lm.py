@@ -1,4 +1,4 @@
-"""Dory 2.0 looped causal language model with AdaLN conditioning and adaptive delta updates."""
+"""Dory 2.0 / ELR looped causal language model with AdaLN conditioning and delta updates."""
 
 from typing import Any
 
@@ -10,7 +10,7 @@ from torch.utils.checkpoint import checkpoint
 from helion.core.registry import MODELS
 from helion.nn.blocks.decoder.decoder_block import DecoderBlock
 from helion.nn.blocks.heads.causal_lm_head import CausalLmHead
-from helion.nn.blocks.looping.loop_conditioned_layer import LoopConditionedLayer
+from helion.nn.blocks.looping.dory_decoder_block import DoryDecoderBlock
 from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
 from helion.nn.layers.embedding.token_embedding import TokenEmbedding
 from helion.nn.layers.looping.adaptive_delta_update import AdaptiveDeltaUpdate
@@ -82,33 +82,29 @@ class DoryLoopedLM(nn.Module):
             DecoderBlock(use_moe=kw["prelude_use_moe"], **blk_kw)
             for _ in range(kw["num_prelude_layers"])
         ])
-        self.shared_block = self._build_conditioned(kw["num_core_layers"], kw["core_use_moe"],
-                                                      kw["model_dim"], kw["d_cond"], kw["low_rank"],
-                                                      blk_kw)
-        self.output_block = self._build_conditioned(kw["num_coda_layers"], kw["coda_use_moe"],
-                                                      kw["model_dim"], kw["d_cond"], kw["low_rank"],
-                                                      blk_kw)
+        self.shared_block = self._build_conditioned(
+            kw["num_core_layers"], kw["core_use_moe"], kw["d_cond"], kw["low_rank"], blk_kw
+        )
+        self.output_block = self._build_conditioned(
+            kw["num_coda_layers"], kw["coda_use_moe"], kw["d_cond"], kw["low_rank"], blk_kw
+        )
         tie_w = self.embedding.weight if kw["tie_embeddings"] else None
         self.lm_head = CausalLmHead(kw["model_dim"], kw["vocab_size"], tie_weight=tie_w)
 
     def _build_conditioned(
-        self, n_layers: int, use_moe: bool, model_dim: int, d_cond: int,
-        low_rank: int, blk_kw: dict[str, Any],
+        self, n_layers: int, use_moe: bool, d_cond: int, low_rank: int, blk_kw: dict[str, Any],
     ) -> nn.ModuleList:
         return nn.ModuleList([
-            LoopConditionedLayer(
-                DecoderBlock(use_moe=use_moe, **blk_kw),
-                model_dim=model_dim, d_cond=d_cond, low_rank=low_rank,
-            ) for _ in range(n_layers)
+            DoryDecoderBlock(use_moe=use_moe, d_cond=d_cond, low_rank=low_rank, **blk_kw)
+            for _ in range(n_layers)
         ])
 
     def update_router_biases(self, expert_loads: list[Tensor], rate: float) -> None:
         """Update auxiliary-loss-free router biases across prelude, core, and coda MoE layers."""
-        blocks: list[nn.Module] = [*self.input_block]
-        blocks.extend(layer.operator for layer in self.shared_block)
-        blocks.extend(layer.operator for layer in self.output_block)
+        blocks: list[nn.Module] = [*self.input_block, *self.shared_block, *self.output_block]
         moe_layers = [
-            b.ffn for b in blocks if isinstance(b, DecoderBlock) and isinstance(b.ffn, DeepSeekMoE)
+            b.ffn for b in blocks
+            if isinstance(b, (DecoderBlock, DoryDecoderBlock)) and isinstance(b.ffn, DeepSeekMoE)
         ]
         for moe_ffn, load in zip(moe_layers, expert_loads, strict=True):
             moe_ffn.update_router_bias(load, rate)
@@ -158,40 +154,54 @@ class DoryLoopedLM(nn.Module):
             "last_attention_weights": last_w,
         }
 
+    def _step_loop(
+        self, state: Tensor, h_in: Tensor, mask: Tensor | None,
+        c_i: Tensor, loop_idx: int, is_detached: bool,
+    ) -> tuple[Tensor, Tensor, dict[str, Any]]:
+        s_tilde = state + h_in  # (B, T, D)
+        if is_detached:
+            with torch.no_grad():
+                z_i = self.entry_modulation(s_tilde, h_in, c_i, loop_idx=loop_idx)  # (B, T, D)
+                r_i, aux_i, diag_i = self._run_stack(self.shared_block, z_i, mask, c_i)
+                next_state = self.adaptive_delta(
+                    state, r_i, s_tilde, c_i, loop_idx=loop_idx
+                ).detach()  # (B, T, D)
+            return next_state, aux_i, diag_i
+        z_i = self.entry_modulation(s_tilde, h_in, c_i, loop_idx=loop_idx)  # (B, T, D)
+        r_i, aux_i, diag_i = self._run_stack(self.shared_block, z_i, mask, c_i)
+        next_state = self.adaptive_delta(state, r_i, s_tilde, c_i, loop_idx=loop_idx)  # (B, T, D)
+        return next_state, aux_i, diag_i
+
     def _run_loops(
         self, h_in: Tensor, mask: Tensor | None, k: int
     ) -> tuple[Tensor, Tensor, Tensor, dict[str, Any]]:
         state = h_in  # (B, T, D)
         total_aux = h_in.new_zeros(())  # ()
-        c_last = self.loop_conditioner(k, k, h_in.device, h_in.dtype)  # (1, 1, C)
+        c_last = self.loop_conditioner(k, k, self.max_loops)  # (1, 1, C)
         merged: dict[str, Any] = {
             "attention_logit_max": [], "act_rms": [], "act_max_over_rms": [],
             "expert_load": [], "last_attention_weights": h_in.new_zeros(()),
+            "loop_act_rms": [], "loop_state_delta_norm": [],
         }
         per_loop_loads: list[list[Tensor]] = []
         tbptt = self.truncated_bptt_steps
         for loop_idx in range(1, k + 1):
             is_detached = self.training and tbptt is not None and loop_idx <= k - tbptt
-            c_i = self.loop_conditioner(loop_idx, k, h_in.device, h_in.dtype)  # (1, 1, C)
+            c_i = self.loop_conditioner(loop_idx, k, self.max_loops)  # (1, 1, C)
             if loop_idx == k:
                 c_last = c_i  # (1, 1, C)
-            s_tilde = state + h_in  # (B, T, D)
-            if is_detached:
-                with torch.no_grad():
-                    z_i = self.entry_modulation(s_tilde, h_in, c_i, loop_idx=loop_idx)  # (B, T, D)
-                    r_i, aux_i, diag_i = self._run_stack(self.shared_block, z_i, mask, c_i)
-                    state = self.adaptive_delta(state, s_tilde, r_i, c_i).detach()  # (B, T, D)
-            else:
-                z_i = self.entry_modulation(s_tilde, h_in, c_i, loop_idx=loop_idx)  # (B, T, D)
-                r_i, aux_i, diag_i = self._run_stack(self.shared_block, z_i, mask, c_i)
-                state = self.adaptive_delta(state, s_tilde, r_i, c_i)  # (B, T, D)
+            prev_state = state  # (B, T, D)
+            state, aux_i, diag_i = self._step_loop(state, h_in, mask, c_i, loop_idx, is_detached)
+            s_fp32, p_fp32 = state.detach().float(), prev_state.detach().float()
+            merged["loop_act_rms"].append(torch.sqrt(s_fp32.pow(2).mean()))  # ()
+            denom = p_fp32.norm().clamp_min(1e-8)  # ()
+            merged["loop_state_delta_norm"].append((s_fp32 - p_fp32).norm() / denom)  # ()
             total_aux = total_aux + aux_i  # ()
             for key in ("attention_logit_max", "act_rms", "act_max_over_rms"):
                 merged[key].extend(diag_i[key])
             if diag_i["expert_load"]:
                 per_loop_loads.append(diag_i["expert_load"])
             merged["last_attention_weights"] = diag_i["last_attention_weights"]
-        # Average per-layer expert loads across loops so length matches unique MoE layers.
         if per_loop_loads:
             merged["expert_load"] = [
                 torch.stack([ld[i].detach().float() for ld in per_loop_loads]).mean(dim=0)
@@ -218,15 +228,16 @@ class DoryLoopedLM(nn.Module):
             self.output_block, state, attention_mask, c_last
         )  # (B, T, D)
         logits = self.lm_head(hidden)  # (B, T, V)
-        last_w = (
-            coda_d["last_attention_weights"] if len(self.output_block) > 0
-            else loop_d["last_attention_weights"]
-        )
         diagnostics: dict[str, Any] = {
             key: pre_d[key] + loop_d[key] + coda_d[key]
             for key in ("attention_logit_max", "act_rms", "act_max_over_rms", "expert_load")
         }
-        diagnostics["last_attention_weights"] = last_w
+        diagnostics["last_attention_weights"] = (
+            coda_d["last_attention_weights"] if len(self.output_block) > 0
+            else loop_d["last_attention_weights"]
+        )
+        diagnostics["loop_act_rms"] = loop_d["loop_act_rms"]
+        diagnostics["loop_state_delta_norm"] = loop_d["loop_state_delta_norm"]
         diagnostics["expected_loop_depth"] = h_in.new_tensor(float(k))  # ()
         return {
             "logits": logits, "aux_losses": {"moe_balance": pre_aux + loop_aux + coda_aux},
