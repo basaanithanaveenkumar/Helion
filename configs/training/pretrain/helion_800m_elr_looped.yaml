@@ -68,12 +68,12 @@ training:
   seed: 42
   output_dir: outputs/runs/helion_800m_elr_looped
   model_config: configs/models/helion_800m_elr_looped.yaml
-  train_cache_dir: data/cache/tokens/pretrain_train_4k
-  val_cache_dir: data/cache/tokens/pretrain_val_4k
+  train_cache_dir: data/cache/tokens/pretrain_train
+  val_cache_dir: data/cache/tokens/pretrain_val
   tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
   data_mix_config: configs/data/mixes/pretrain.yaml
   auto_prepare_data: true
-  seq_len: 4096
+  seq_len: 8192
   metrics_config: configs/metrics/pretrain.yaml
   resume_from: null
   task_evals: []
