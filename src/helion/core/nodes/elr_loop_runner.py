@@ -25,6 +25,7 @@ class ElrLoopRunner(nn.Module):
         max_loops: int | None = None,
         d_cond: int = 256,
         low_rank: int = 16,
+        truncated_bptt_steps: int | None = 2,
     ) -> None:
         """Initialize ELR conditioning layers around the shared ``block`` module."""
         super().__init__()
@@ -35,12 +36,17 @@ class ElrLoopRunner(nn.Module):
             raise ValueError(f"d_cond must be positive, got {d_cond}.")
         if k_max < 1 or not (1 <= num_loops <= k_max):
             raise ValueError(f"Expected 1 <= num_loops <= max_loops ({k_max}), got {num_loops}.")
+        if truncated_bptt_steps is not None and truncated_bptt_steps < 1:
+            raise ValueError(
+                f"truncated_bptt_steps must be >= 1 or None, got {truncated_bptt_steps}."
+            )
         self.block = block
         self.model_dim = model_dim
         self.num_loops = num_loops
         self.max_loops = k_max
         self.d_cond = d_cond
         self.low_rank = low_rank
+        self.truncated_bptt_steps = truncated_bptt_steps
         self.input_ports: tuple[PortSpec, ...] = tuple(getattr(block, "input_ports", ()))
         self.output_ports: tuple[PortSpec, ...] = tuple(getattr(block, "output_ports", ()))
         self.primary_in = self.input_ports[0].name if self.input_ports else "tokens"
@@ -101,6 +107,7 @@ class ElrLoopRunner(nn.Module):
         use_sublayer_cond = ElrSublayerModulator.is_modulated(self.block)
         last_cond: Tensor = self.loop_conditioner(1, k, self.max_loops)  # (1, 1, C)
         # Step 1: iterate conditioned entry modulation -> shared block -> adaptive delta update.
+        tbptt = self.truncated_bptt_steps
         for loop_idx in range(1, k + 1):
             c_i = self.loop_conditioner(loop_idx, k, self.max_loops)  # (1, 1, C)
             s_tilde = state + h_in  # (B, T, D)
@@ -112,6 +119,8 @@ class ElrLoopRunner(nn.Module):
             raw_map = raw if isinstance(raw, Mapping) else {self.primary_out: raw}
             candidate: Tensor = raw_map[self.primary_out]  # (B, T, D)
             state = self.adaptive_delta(state, candidate, s_tilde, c_i, loop_idx=loop_idx)  # (B, T, D)  # noqa: E501
+            if self.training and tbptt is not None and loop_idx <= k - tbptt:
+                state = state.detach()  # (B, T, D)
             last_out = dict(raw_map)
             last_cond = c_i
             self._accumulate_aux(aux_acc, raw_map)

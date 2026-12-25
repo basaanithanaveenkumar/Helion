@@ -137,3 +137,26 @@ def test_shipped_elr_looped_configs_expand_cleanly() -> None:
         assert "hybrid_core_unit" in moe_blocks
         assert "s1_a_aux_loss" in moe_spec["outputs"]
         assert "gqa_b_aux_loss" in moe_spec["outputs"]
+
+
+def test_elr_loop_runner_tbptt_default_and_validation() -> None:
+    """ElrLoopRunner defaults truncated_bptt_steps to 2 and validates >= 1 or None."""
+
+    class _TokensLinear(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+            return {"tokens": self.proj(tokens)}
+
+    block = _TokensLinear()
+    runner = ElrLoopRunner(block, model_dim=8, num_loops=2, max_loops=4, d_cond=16)
+    assert runner.truncated_bptt_steps == 2
+    with pytest.raises(ValueError, match="truncated_bptt_steps"):
+        ElrLoopRunner(block, model_dim=8, num_loops=2, max_loops=4, truncated_bptt_steps=0)
+    runner.train()
+    x = torch.randn(1, 3, 8, requires_grad=True)
+    out = runner(tokens=x, num_loops=4)
+    out["tokens"].sum().backward()
+    assert x.grad is not None and torch.isfinite(x.grad).all()

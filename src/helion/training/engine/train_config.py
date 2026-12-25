@@ -65,6 +65,7 @@ class TrainConfig(StrictModel):
     mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
     mixed_depth_k1_prob: float | None = Field(default=None, gt=0.0, lt=1.0)
     mixed_depth_phase_steps: int = Field(default=1000, ge=1)
+    truncated_bptt_steps: int | None = Field(default=2, ge=1)
     strict_grad_flow: bool = True
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)
