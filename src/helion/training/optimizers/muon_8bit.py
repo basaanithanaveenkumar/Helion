@@ -1,0 +1,182 @@
+"""Pure-PyTorch blockwise 8-bit Muon optimizer with 8-bit AdamW auxiliary groups."""
+
+import math
+from collections.abc import Iterable
+from typing import Any
+
+import torch
+from torch import Tensor
+from torch.optim import Optimizer
+
+from helion.training.optimizers.adamw_8bit import _dequantize_blockwise, _quantize_blockwise
+from helion.training.optimizers.muon import _zeropower_via_newton_schulz
+
+
+class Muon8Bit(Optimizer):
+    """Muon with int8 quantized momentum and int8 AdamW moments for non-Muon parameters."""
+
+    def __init__(
+        self,
+        params: Iterable[Any],
+        lr: float = 0.02,
+        momentum: float = 0.95,
+        nesterov: bool = True,
+        ns_steps: int = 5,
+        weight_decay: float = 0.01,
+        adamw_lr: float = 3e-4,
+        adamw_betas: tuple[float, float] = (0.9, 0.95),
+        eps: float = 1e-8,
+        block_size: int = 256,
+        use_kahan: bool = False,
+    ) -> None:
+        """Validate hyperparameters and initialize parameter groups."""
+        if lr <= 0.0 or adamw_lr <= 0.0:
+            raise ValueError("lr and adamw_lr must be > 0.")
+        if not 0.0 <= momentum < 1.0:
+            raise ValueError(f"momentum must be in [0, 1), got {momentum}.")
+        if ns_steps < 1:
+            raise ValueError(f"ns_steps must be >= 1, got {ns_steps}.")
+        if block_size < 1:
+            raise ValueError(f"block_size must be >= 1, got {block_size}.")
+        if eps <= 0.0:
+            raise ValueError(f"eps must be > 0, got {eps}.")
+        if weight_decay < 0.0:
+            raise ValueError(f"weight_decay must be >= 0, got {weight_decay}.")
+        if not (0.0 <= adamw_betas[0] < 1.0 and 0.0 <= adamw_betas[1] < 1.0):
+            raise ValueError(f"adamw_betas must be in [0, 1), got {adamw_betas}.")
+        defaults: dict[str, Any] = {
+            "lr": lr, "momentum": momentum, "nesterov": nesterov, "ns_steps": ns_steps,
+            "weight_decay": weight_decay, "use_muon": False,
+            "adamw_lr": adamw_lr, "betas": adamw_betas, "eps": eps,
+            "block_size": block_size, "use_kahan": use_kahan,
+        }
+        super().__init__(params, defaults)
+
+    def _init_muon_state(self, param: Tensor, block_size: int, use_kahan: bool) -> dict[str, Any]:
+        """Allocate quantized momentum buffer and optional Kahan compensation buffer."""
+        num_blocks = (param.numel() + block_size - 1) // block_size
+        state: dict[str, Any] = {
+            "buf_q": torch.zeros(param.shape, dtype=torch.int8, device=param.device),
+            "buf_scale": torch.zeros(num_blocks, dtype=torch.float32, device=param.device),
+        }
+        if use_kahan:
+            state["comp"] = torch.zeros_like(param)
+        return state
+
+    def _init_adamw_state(self, param: Tensor, block_size: int, use_kahan: bool) -> dict[str, Any]:
+        """Allocate quantized AdamW moment buffers and optional Kahan compensation buffer."""
+        num_blocks = (param.numel() + block_size - 1) // block_size
+        state: dict[str, Any] = {
+            "step": 0,
+            "m_q": torch.zeros(param.shape, dtype=torch.int8, device=param.device),
+            "m_scale": torch.zeros(num_blocks, dtype=torch.float32, device=param.device),
+            "v_q": torch.zeros(param.shape, dtype=torch.int8, device=param.device),
+            "v_scale": torch.zeros(num_blocks, dtype=torch.float32, device=param.device),
+        }
+        if use_kahan:
+            state["comp"] = torch.zeros_like(param)
+        return state
+
+    def _apply_update(self, param: Tensor, state: dict[str, Any], delta: Tensor,
+                      lr: float, weight_decay: float, use_kahan: bool) -> None:
+        """Apply decoupled weight decay and parameter step, optionally via Kahan summation."""
+        if use_kahan:
+            comp = state["comp"]
+            base = param.float()
+            if weight_decay > 0.0:
+                base = base * (1.0 - lr * weight_decay)
+            target = base + comp.float() + delta
+            rounded = target.to(param.dtype)
+            comp.copy_((target - rounded.float()).to(comp.dtype))
+            param.copy_(rounded)
+            return
+        if weight_decay > 0.0:
+            param.mul_(1.0 - lr * weight_decay)
+        param.add_(delta.to(param.dtype))
+
+    def _muon_step(self, param: Tensor, group: dict[str, Any]) -> None:
+        """Update one >=2D matrix parameter using int8 momentum and Newton-Schulz."""
+        grad = param.grad
+        if grad is None:
+            return
+        block_size, use_kahan = group["block_size"], group["use_kahan"]
+        state = self.state[param]
+        if not state:
+            state = self._init_muon_state(param, block_size, use_kahan)
+            self.state[param] = state
+        grad_f = grad.detach().float()
+        buf = _dequantize_blockwise(state["buf_q"], state["buf_scale"], block_size)
+        buf = group["momentum"] * buf + grad_f
+        state["buf_q"], state["buf_scale"] = _quantize_blockwise(buf, block_size)
+        update = grad_f + group["momentum"] * buf if group["nesterov"] else buf
+        flat = update.view(update.size(0), -1)  # (out, in)
+        ortho = _zeropower_via_newton_schulz(flat, steps=group["ns_steps"]).view_as(param)
+        scale = math.sqrt(max(1.0, float(flat.size(0)) / float(flat.size(1))))
+        delta = -group["lr"] * scale * ortho.float()
+        self._apply_update(param, state, delta, group["lr"], group["weight_decay"], use_kahan)
+
+    def _adamw_step(self, param: Tensor, group: dict[str, Any]) -> None:
+        """Update one non-Muon parameter using int8 AdamW first and second moments."""
+        grad = param.grad
+        if grad is None:
+            return
+        block_size, use_kahan = group["block_size"], group["use_kahan"]
+        state = self.state[param]
+        if not state:
+            state = self._init_adamw_state(param, block_size, use_kahan)
+            self.state[param] = state
+        state["step"] += 1
+        step = state["step"]
+        beta1, beta2 = group["betas"]
+        lr = group.get("lr", group["adamw_lr"])
+        grad_f = grad.detach().float()
+        exp_avg = _dequantize_blockwise(state["m_q"], state["m_scale"], block_size)
+        exp_avg_sq = _dequantize_blockwise(state["v_q"], state["v_scale"], block_size)
+        exp_avg = beta1 * exp_avg + (1.0 - beta1) * grad_f
+        exp_avg_sq = beta2 * exp_avg_sq + (1.0 - beta2) * (grad_f * grad_f)
+        state["m_q"], state["m_scale"] = _quantize_blockwise(exp_avg, block_size)
+        state["v_q"], state["v_scale"] = _quantize_blockwise(exp_avg_sq, block_size)
+        step_size = lr / (1.0 - beta1**step)
+        denom = exp_avg_sq.clamp_min(0.0).sqrt() / math.sqrt(1.0 - beta2**step) + group["eps"]
+        delta = -step_size * (exp_avg / denom)
+        self._apply_update(param, state, delta, lr, group["weight_decay"], use_kahan)
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Load optimizer state while preserving int8 buffers and un-truncated fp32 scales."""
+        scale_keys = ("buf_scale", "m_scale", "v_scale")
+        raw_scales: dict[int, dict[str, Tensor]] = {}
+        for idx, entry in state_dict.get("state", {}).items():
+            kept = {
+                k: entry[k].detach().float().clone()
+                for k in scale_keys if k in entry and isinstance(entry[k], Tensor)
+            }
+            if kept:
+                raw_scales[idx] = kept
+        super().load_state_dict(state_dict)
+        # Restore exact fp32 scales because super().load_state_dict casts floats to param.dtype.
+        param_ids = [p for group in self.param_groups for p in group["params"]]
+        for idx, kept in raw_scales.items():
+            if idx < len(param_ids) and param_ids[idx] in self.state:
+                state = self.state[param_ids[idx]]
+                for k, tensor in kept.items():
+                    state[k] = tensor.to(device=param_ids[idx].device, dtype=torch.float32)
+        for state in self.state.values():
+            for key in ("buf_q", "m_q", "v_q"):
+                if key in state and state[key].dtype != torch.int8:
+                    state[key] = state[key].to(torch.int8)
+
+    @torch.no_grad()
+    def step(self, closure: Any = None) -> Any:
+        """Perform a single blockwise 8-bit Muon + 8-bit AdamW optimization step."""
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        for group in self.param_groups:
+            use_muon = bool(group.get("use_muon", False))
+            for param in group["params"]:
+                if use_muon and param.ndim >= 2:
+                    self._muon_step(param, group)
+                else:
+                    self._adamw_step(param, group)
+        return loss

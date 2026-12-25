@@ -30,3 +30,11 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
     Explains `OrthogonalityLoss` (`coeff * mean((G - I)^2)`), choosing the smaller `float32` Gram matrix (`W @ W.T` vs `W.T @ W`), opt-in default (`coeff=0.0`), and worked $2 \times 2$ example.
 13. **[Reference Loss Weighting and Valid-Token Averaging in Helion](loss_weighting_and_valid_token_averaging.md)**
     Documents `L = 1.0 × L_CE + Σ λᵢ × L_aux,i`, the reference starting weights (MTP `0.3`, Z-loss `1e-4`, router z-loss `0.001`, MoE balance `0.01`), config updates, and exact valid-token gradient-accumulation weighting in `StepRunner`.
+14. **[BF16 + 8-bit AdamW: Shrinking Optimizer State 4× with Blockwise `int8`](bf16_adamw_8bit.md)**
+    Covers `helion_800m_bf16_adamw8bit.yaml`, `AdamW8Bit`, symmetric blockwise `int8` quantization (`block_size=256`, `2 B/param` vs `8 B/param`), a 4-element worked example, and the `helion_800m` (`827M` params) memory table.
+15. **[Pure BF16 Low-Memory Training: Kahan Summation + 8-bit AdamW](pure_bf16_kahan_8bit.md)**
+    Explains why `1.0 + 0.001 == 1.0` in `bfloat16`, how the Kahan `comp` residual buffer preserves tiny updates, `load_state_dict` `float32` scale preservation, and the honest tradeoff vs `fp32` master weights (`helion_800m_pure_bf16_kahan_8bit.yaml`).
+16. **[FP8 Standard Training with Transformer Engine Delayed Scaling](fp8_training_standard.md)**
+    Documents `helion_800m_fp8.yaml`, `Fp8Context` (`delayed_scaling` / `block_scaling` / `current_scaling`), the fail-fast `SM89+` `RuntimeError` guard on RTX 3060 (`SM86`), and the pending per-module FP8 exclusion wiring (`embed`, `lm_head`, norms, MoE routers).
+17. **[BF16 + 8-bit Muon: Quantized Momentum + 8-bit Auxiliary AdamW](bf16_muon_8bit.md)**
+    Covers `helion_800m_bf16_muon8bit.yaml` and `Muon8Bit` inspired by `bitsandbytes` issue #1973 (`13.63 GB` vs `23.73 GB` allocated, `−43%`, `−26%` peak on `Qwen3-4B-Base` `bf16`), Newton-Schulz orthogonalization, and local MIT packages `ext_pkgs/bitsandbytes` and `thirdparty/grokfast`.
