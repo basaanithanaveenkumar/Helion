@@ -27,8 +27,6 @@ stages:
     fraction: 1.0
   - dataset: proof_pile_2_algebraic_stack
     fraction: 1.0
-  - dataset: starcoderdata_python
-    fraction: 1.0
 validation:
   split: validation
   held_out_fraction: 0.02
@@ -62,5 +60,3 @@ validation:
     domain: math
   - dataset: proof_pile_2_algebraic_stack
     domain: math
-  - dataset: starcoderdata_python
-    domain: code
