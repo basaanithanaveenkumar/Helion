@@ -1,10 +1,10 @@
-# Helion 8B ELR Hybrid Looped Dense (8K, d_model=4096, 9+20+9=38L, 47.4% non-looped, k=2/4).
+# Helion 8B ELR Hybrid Looped Dense (8K, d_model=3072, 21+20+21=62L, 67.7% non-looped, k=2/4).
 defaults:
-  model_dim: 4096
+  model_dim: 3072
   vocab_size: 65536
   max_seq_len: 8192
-  num_layers: 38
-  effective_depth: 58
+  num_layers: 62
+  effective_depth: 82
   positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
@@ -15,7 +15,7 @@ blocks:
       norm: {type: rms_norm, eps: 1.0e-6}
       self_attn:
         type: sliding_window_attention
-        num_heads: 32
+        num_heads: 24
         num_kv_heads: 8
         window_size: 1024
         is_causal: true
@@ -26,7 +26,7 @@ blocks:
         dropout: 0.0
       ffn:
         type: swiglu_ffn
-        hidden_dim: 12288
+        hidden_dim: 9216
         bias: false
         dropout: 0.0
 
@@ -40,7 +40,7 @@ blocks:
     overrides:
       ops.self_attn:
         type: grouped_query_attention
-        num_heads: 32
+        num_heads: 24
         num_kv_heads: 8
         is_causal: true
         qk_norm: {type: rms_norm, eps: 1.0e-6}
@@ -83,7 +83,7 @@ models:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
       - {name: embed, type: token_embedding_block}
-      - {name: prelude, type: hybrid_edge_unit, stack: 3}
+      - {name: prelude, type: hybrid_edge_unit, stack: 7}
       - name: core
         type: hybrid_core_20l
         loop: 2
@@ -91,7 +91,7 @@ models:
         max_loops: 4
         d_cond: 256
         use_gradient_checkpointing: true
-      - {name: coda, type: hybrid_edge_unit, stack: 3}
+      - {name: coda, type: hybrid_edge_unit, stack: 7}
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
       - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false}
     outputs:
