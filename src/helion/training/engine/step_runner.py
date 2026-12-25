@@ -1,6 +1,7 @@
 """Single gradient-accumulated optimization step executor for Helion pretraining."""
 
 import math
+import random
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -12,6 +13,7 @@ from torch import Tensor
 from torch.optim import Optimizer
 
 from helion.evaluation.gradient_flow_probe import GradientFlowProbe
+from helion.evaluation.loop_health_probe import LoopHealthProbe
 from helion.losses.composite.mean_loss import MeanLoss
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
 from helion.losses.objectives.mtp_loss import MtpLoss
@@ -30,18 +32,27 @@ class StepRunner:
         scheduler: WarmupCosine, device: torch.device, domain_names: dict[int, str],
         num_params: int,
     ) -> None:
-        """Bind model, optimizer, schedule, losses, GradScaler, and gradient probe."""
+        """Bind model, optimizer, schedule, losses, GradScaler, and health probes."""
         self.config, self.model, self.optimizer = config, model, optimizer
         self.scheduler, self.device = scheduler, device
         self.domain_names, self.num_params = domain_names, num_params
         use_fp16 = config.precision == "fp16" and device.type == "cuda"
         self.scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
-        self.ce_loss, self.mtp_loss = CrossEntropyLoss(), MtpLoss()
-        self.mean_loss = MeanLoss()
+        self.ce_loss, self.mtp_loss, self.mean_loss = CrossEntropyLoss(), MtpLoss(), MeanLoss()
         self.moe_loss = MoeBalanceLoss(coeff=config.moe_aux_coeff)
         self.z_loss = ZLoss(coeff=config.z_loss_coeff)
         self.ponder_loss = PonderLoss(config.ponder_prior_p, config.ponder_loss_coeff)
         self.grad_probe = GradientFlowProbe(strict=config.strict_grad_flow)
+        self._loop_rng = random.Random(config.seed)
+        self.loop_probe = LoopHealthProbe()
+
+    def _select_num_loops(self, step: int) -> int | None:
+        """Return active loop depth for mixed-depth training, or None when disabled."""
+        if not self.config.use_mixed_depth_loops or not hasattr(self.model, "max_loops"):
+            return None
+        if step <= self.config.max_steps * self.config.mixed_depth_warmup_fraction:
+            return 1
+        return self._loop_rng.randint(1, int(self.model.max_loops))
 
     def _autocast(self) -> Any:
         if self.device.type == "cuda" and self.config.precision in ("bf16", "fp16"):
@@ -56,13 +67,15 @@ class StepRunner:
         mask = batch.get("loss_mask")
         return float((valid * mask.to(valid) if mask is not None else valid).sum().item())
 
-    def _micro_step(self, batch: dict[str, Tensor], micro_weight: float) -> dict[str, Any]:
+    def _micro_step(
+        self, batch: dict[str, Tensor], micro_weight: float, num_loops: int | None = None
+    ) -> dict[str, Any]:
         input_ids, labels = batch["input_ids"].to(self.device), batch["labels"].to(self.device)
         mask = batch["loss_mask"].to(self.device) if "loss_mask" in batch else None
         valid = (labels != -100).float() if mask is None else (labels != -100).float() * mask
         mtp_offsets, z_val = None, None
         with self._autocast():
-            out = self.model(input_ids)
+            out = self.model(input_ids, num_loops=num_loops) if num_loops is not None else self.model(input_ids)  # noqa: E501
             logits = out["logits"]
             ce_out = self.ce_loss(logits, labels, loss_mask=mask)
             total_loss = ce_out["loss"]
@@ -70,7 +83,8 @@ class StepRunner:
                 mtp_res = self.mtp_loss(out["mtp_logits"], labels, loss_mask=mask)
                 mtp_offsets, total_loss = mtp_res["per_offset_loss"], total_loss + mtp_res["loss"]
             aux_moe = out.get("aux_losses", {}).get("moe_balance")
-            aux_moe = self.mean_loss(out["aux_loss"])["loss"] if (aux_moe is None and "aux_loss" in out) else aux_moe  # noqa: E501
+            if aux_moe is None and "aux_loss" in out:
+                aux_moe = self.mean_loss(out["aux_loss"])["loss"]
             if aux_moe is not None and "core_aux_loss" in out:
                 aux_moe = aux_moe + self.mean_loss(out["core_aux_loss"])["loss"]
             if aux_moe is not None and self.config.moe_aux_coeff > 0.0:
@@ -83,8 +97,7 @@ class StepRunner:
         self.scaler.scale(total_loss * micro_weight).backward()
         n_err = int(((logits.detach().argmax(dim=-1) != labels) & (valid > 0)).sum().item())
         return {
-            "weight": micro_weight,
-            "total_loss": float(total_loss.detach().item()),
+            "weight": micro_weight, "total_loss": float(total_loss.detach().item()),
             "z_loss": float(z_val.detach().item()) if z_val is not None else 0.0,
             "nll": float(ce_out["per_token_loss"].detach().sum().item()),
             "tokens": float(valid.sum().item()), "errors": n_err,
@@ -96,59 +109,46 @@ class StepRunner:
         }
 
     def _merge_micro_records(self, records: list[dict[str, Any]]) -> dict[str, Any]:
-        total_loss = sum(r["total_loss"] * r["weight"] for r in records)
-        z_loss_avg = sum(r["z_loss"] * r["weight"] for r in records)
-        total_nll = sum(r["nll"] for r in records)
-        total_tok = sum(r["tokens"] for r in records)
-        total_err = sum(r["errors"] for r in records)
-        total_bytes = sum(r["bytes"] for r in records)
-        ptl = torch.cat([r["per_token_loss"] for r in records], dim=0)
-        mask = torch.cat([r["loss_mask"] for r in records], dim=0)
+        total_tok, total_nll = sum(r["tokens"] for r in records), sum(r["nll"] for r in records)
         dom_list = [r["domain_id"] for r in records if r["domain_id"] is not None]
-        domain_id = torch.cat(dom_list, dim=0) if dom_list else None
         mtp_acc: dict[int, list[float]] = {}
         for r in records:
             for k, v in (r["mtp"] or {}).items():
                 mtp_acc.setdefault(int(k), []).append(float(v.detach().item()))
-        mtp_avg = {k: sum(vs) / len(vs) for k, vs in mtp_acc.items()} if mtp_acc else None
-        attn_max = self._agg_layer_scalars(records, "attention_logit_max", max)
-        act_rms = self._agg_layer_scalars(records, "act_rms", lambda xs: sum(xs) / len(xs))
-        act_ratio = self._agg_layer_scalars(records, "act_max_over_rms", max)
-        loads = self._agg_expert_loads(records)
+        last_d = records[-1]["diag"]
         return {
-            "loss": total_loss, "z_loss": z_loss_avg, "main_loss": total_nll / max(total_tok, 1.0),
-            "total_nll": total_nll, "num_tokens": total_tok, "num_errors": total_err,
-            "num_bytes": total_bytes, "per_token_loss": ptl, "loss_mask": mask,
-            "domain_id": domain_id, "mtp_per_offset_loss": mtp_avg,
-            "attention_logit_max": attn_max, "act_rms": act_rms,
-            "act_max_over_rms": act_ratio, "expert_load": loads,
-            "last_attn": records[-1]["diag"].get("last_attention_weights"),
+            "loss": sum(r["total_loss"] * r["weight"] for r in records),
+            "z_loss": sum(r["z_loss"] * r["weight"] for r in records),
+            "main_loss": total_nll / max(total_tok, 1.0), "total_nll": total_nll,
+            "num_tokens": total_tok, "num_errors": sum(r["errors"] for r in records),
+            "num_bytes": sum(r["bytes"] for r in records),
+            "per_token_loss": torch.cat([r["per_token_loss"] for r in records], dim=0),
+            "loss_mask": torch.cat([r["loss_mask"] for r in records], dim=0),
+            "domain_id": torch.cat(dom_list, dim=0) if dom_list else None,
+            "mtp_per_offset_loss": {k: sum(vs) / len(vs) for k, vs in mtp_acc.items()} or None,
+            "attention_logit_max": self._agg_layer_scalars(records, "attention_logit_max", max),
+            "act_rms": self._agg_layer_scalars(records, "act_rms", lambda xs: sum(xs) / len(xs)),
+            "act_max_over_rms": self._agg_layer_scalars(records, "act_max_over_rms", max),
+            "expert_load": self._agg_expert_loads(records),
+            "last_attn": last_d.get("last_attention_weights"),
             "expected_loop_depth": self._avg_optional_scalar(records, "expected_loop_depth"),
+            "loop_act_rms": last_d.get("loop_act_rms"),
+            "loop_state_delta_norm": last_d.get("loop_state_delta_norm"),
         }
 
     def _avg_optional_scalar(self, records: list[dict[str, Any]], key: str) -> float | None:
-        vals = [
-            float(v.detach().item()) if isinstance(v, Tensor) else float(v)
-            for r in records if (v := r["diag"].get(key)) is not None
-        ]
+        vals = [float(v.detach().item()) if isinstance(v, Tensor) else float(v) for r in records if (v := r["diag"].get(key)) is not None]  # noqa: E501
         return (sum(vals) / len(vals)) if vals else None
 
     def _agg_layer_scalars(
         self, records: list[dict[str, Any]], key: str, reducer: Callable[[list[float]], float]
     ) -> list[float] | None:
         seqs = [r["diag"].get(key) for r in records if r["diag"].get(key)]
-        if not seqs:
-            return None
-        return [reducer([float(s[i].detach().item()) for s in seqs]) for i in range(len(seqs[0]))]
+        return [reducer([float(s[i].detach().item()) for s in seqs]) for i in range(len(seqs[0]))] if seqs else None  # noqa: E501
 
     def _agg_expert_loads(self, records: list[dict[str, Any]]) -> list[Tensor]:
         seqs = [r["diag"].get("expert_load") for r in records if r["diag"].get("expert_load")]
-        if not seqs:
-            return []
-        return [
-            torch.stack([s[i].detach().float() for s in seqs]).mean(dim=0)
-            for i in range(len(seqs[0]))
-        ]
+        return [torch.stack([s[i].detach().float() for s in seqs]).mean(dim=0) for i in range(len(seqs[0]))] if seqs else []  # noqa: E501
 
     def _optimizer_step(
         self, step: int, inspect_grads: bool | None
@@ -169,29 +169,29 @@ class StepRunner:
         data_wait_seconds: float | Callable[[], float] = 0.0, inspect_grads: bool | None = None,
     ) -> tuple[float, dict[str, Any], dict[str, Any], Tensor | None]:
         """Run one optimizer step and return ``(loss, batch_outputs, grad_probe, attn_weights)``."""
-        t0 = time.perf_counter()
+        t0, num_loops = time.perf_counter(), self._select_num_loops(step)
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
         lr = self.scheduler.step(self.optimizer, step - 1)
-        batches: list[dict[str, Tensor]] = []
-        wait_total = 0.0
+        batches, wait_total = [], 0.0
         for _ in range(self.config.grad_accum_steps):
             batches.append(next_batch_fn())
             wait_total += data_wait_seconds() if callable(data_wait_seconds) else 0.0
         # Weight micro-batches by valid token share so unequal masks match a single full batch.
         counts = [self._valid_count(b) for b in batches]
-        total_valid = sum(counts)
-        weights = [c / total_valid if total_valid > 0 else 1.0 / len(batches) for c in counts]
-        records = [self._micro_step(b, w) for b, w in zip(batches, weights, strict=True)]
-        if not callable(data_wait_seconds):
-            wait_total = float(data_wait_seconds)
+        weights = [c / sum(counts) if sum(counts) > 0 else 1.0 / len(batches) for c in counts]
+        records = [self._micro_step(b, w, num_loops) for b, w in zip(batches, weights, strict=True)]
+        wait_total = wait_total if callable(data_wait_seconds) else float(data_wait_seconds)
         probe_res, grad_norm, eff_norm, weight_norm = self._optimizer_step(step, inspect_grads)
         merged = self._merge_micro_records(records)
+        loop_stats = self.loop_probe.inspect(self.model, merged) if merged.get("loop_act_rms") else {}  # noqa: E501
+        if num_loops is not None:
+            loop_stats["active_loops"] = float(num_loops)
         update_fn = getattr(self.model, "update_router_biases", None)
         if merged["expert_load"] and self.config.router_bias_rate > 0.0 and callable(update_fn):
             update_fn(merged["expert_load"], self.config.router_bias_rate)
         batch_outputs: dict[str, Any] = {
-            **merged, "domain_names": self.domain_names,
+            **merged, **loop_stats, "domain_names": self.domain_names,
             "grad_norm": grad_norm, "update_norm": lr * eff_norm, "weight_norm": weight_norm,
             "lr": lr, "step_time_seconds": max(1e-9, time.perf_counter() - t0),
             "data_wait_seconds": wait_total, "num_active_params": self.num_params,

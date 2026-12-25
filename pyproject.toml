@@ -41,6 +41,7 @@ fa4 = [
 
 [project.scripts]
 helion-train = "helion.cli.train:main"
+helion-depth-distill = "helion.cli.depth_distill:main"
 helion-tokenizer = "helion.cli.tokenizer:main"
 helion-cloud = "helion.cli.cloud:main"
 helion-colab = "helion.cli.colab:main"

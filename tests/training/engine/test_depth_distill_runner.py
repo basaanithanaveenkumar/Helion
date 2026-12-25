@@ -1,5 +1,7 @@
 """Unit tests for DepthDistillRunner."""
 
+import math
+
 import torch
 
 from helion.nn.models.llm.dory_looped_lm import DoryLoopedLM
@@ -58,10 +60,17 @@ def test_depth_distill_runner_step_updates_weights_and_teacher_no_grad() -> None
         "loss",
         "distill_loss",
         "ce_loss",
+        "moe_aux_loss",
         "learning_rate",
         "grad_norm",
         "student_loops",
         "teacher_loops",
+        "loop/dead_grad_count",
+        "loop/head_grad_norm",
+        "loop/adapter_grad_norm",
+        "loop/act_rms_max",
+        "loop/state_delta_norm_max",
+        "loop/is_blowing_up",
     }
     assert metrics["ce_loss"] == 0.0
     assert metrics["student_loops"] == 1.0
@@ -91,3 +100,58 @@ def test_depth_distill_runner_with_ce_weight() -> None:
     assert metrics["ce_loss"] > 0.0
     expected_total = metrics["distill_loss"] + 0.5 * metrics["ce_loss"]
     assert abs(metrics["loss"] - expected_total) < 1e-5
+
+
+def test_depth_distill_runner_grad_accum_valid_tokens() -> None:
+    """run_step handles a list of micro-batches with unequal loss_mask counts cleanly."""
+    torch.manual_seed(0)
+    model = _make_tiny_model()
+    cfg = DepthDistillConfig(
+        student_loops=1,
+        teacher_loops=2,
+        precision="fp32",
+        ce_weight=0.0,
+        grad_accum_steps=2,
+    )
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
+    runner = DepthDistillRunner(cfg, model, optimizer, torch.device("cpu"))
+
+    mask_a = torch.ones((2, 6), dtype=torch.float32)
+    mask_a[1, -2:] = 0.0  # 10 valid tokens
+    mask_b = torch.ones((2, 6), dtype=torch.float32)
+    mask_b[:, -3:] = 0.0  # 6 valid tokens
+    batches = [
+        {"input_ids": torch.randint(0, 32, (2, 6)), "loss_mask": mask_a},
+        {"input_ids": torch.randint(0, 32, (2, 6)), "loss_mask": mask_b},
+    ]
+
+    before = model.embedding.weight.detach().clone()
+    metrics = runner.run_step(batches)
+
+    assert math.isfinite(metrics["loss"]) and metrics["loss"] >= 0.0
+    assert math.isfinite(metrics["distill_loss"]) and metrics["distill_loss"] >= 0.0
+    assert math.isfinite(metrics["moe_aux_loss"]) and metrics["moe_aux_loss"] == 0.0
+    assert not torch.allclose(before, model.embedding.weight.detach())
+
+
+def test_depth_distill_runner_on_policy_generate() -> None:
+    """on_policy_generate rolls out max_new_tokens and returns finite metrics."""
+    torch.manual_seed(0)
+    model = _make_tiny_model()
+    cfg = DepthDistillConfig(
+        student_loops=1,
+        teacher_loops=2,
+        precision="fp32",
+        ce_weight=0.0,
+        on_policy_generate=True,
+        max_new_tokens=2,
+    )
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
+    runner = DepthDistillRunner(cfg, model, optimizer, torch.device("cpu"))
+
+    batch = {"input_ids": torch.randint(0, 32, (2, 4))}
+    metrics = runner.run_step(batch)
+
+    assert all(math.isfinite(v) for v in metrics.values())
+    assert metrics["student_loops"] == 1.0
+    assert metrics["teacher_loops"] == 2.0
