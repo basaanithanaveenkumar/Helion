@@ -2,6 +2,7 @@
 
 import math
 
+import torch
 import torch.nn as nn
 from torch import Tensor
 
@@ -57,6 +58,7 @@ class GroupedQueryAttention(AttentionBase):
         logit_softcap: float | None = None,
         rope: RotaryEmbedding | None = None,
         flash_attention: str | bool = "auto",
+        use_output_gate: bool = False,
     ) -> None:
         """Initialize Q, K, V, output projections, and optional QK-Norm / shared RoPE."""
         super().__init__(
@@ -83,6 +85,9 @@ class GroupedQueryAttention(AttentionBase):
         )
         self.rope: RotaryEmbedding | None = (rope or default_rope) if use_rope else None
         self.fa_dispatch = FlashAttentionDispatch(mode=flash_attention, layer_name="gqa")
+        self.output_gate: nn.Linear | None = (
+            nn.Linear(model_dim, model_dim, bias=use_bias) if use_output_gate else None
+        )
 
     def _validate_gqa_args(
         self,
@@ -153,6 +158,8 @@ class GroupedQueryAttention(AttentionBase):
         merged = (
             attended.transpose(1, 2).contiguous().view(batch_size, seq_len, self.model_dim)
         )  # (B, T, D)
+        if self.output_gate is not None:
+            merged = merged * torch.sigmoid(self.output_gate(tokens))  # (B, T, D) sigmoid gate
         output = self.output_projection(merged)  # (B, T, model_dim)
         return {
             "output": output,

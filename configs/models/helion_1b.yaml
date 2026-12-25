@@ -1,13 +1,15 @@
-# Helion 1B — d_model=2048, vocab=65536, tied embeddings, 4-layer [SWA-1024, SWA-1024, SWA-2048, Full MLA] unit.
+# Helion 1B — 2:8:2 (full GQA : SWA-1024 : SWA-2048), 3 dense start, 1 MoE + looped MoE core (x4) + 1 MoE, 3 dense end.
+# Unique layers = 3 + 1 + 4 + 1 + 3 = 12 (2 GQA, 8 SWA-1024, 2 SWA-2048). Effective depth = 3 + 1 + 16 + 1 + 3 = 24.
 defaults:
   model_dim: 2048
   vocab_size: 65536
   max_seq_len: 4096
-  num_layers: 16
+  num_layers: 12
+  effective_depth: 24
   positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
-  swa_1024_layer:
+  swa_1024_dense:
     type: transformer_layer
     operation_order: [norm, self_attn, norm, ffn]
     ops:
@@ -25,38 +27,73 @@ blocks:
         dropout: 0.0
       ffn: {type: swiglu_ffn, hidden_dim: 5632, bias: false, dropout: 0.0}
 
-  swa_2048_layer:
-    base: swa_1024_layer
+  swa_2048_dense:
+    base: swa_1024_dense
     overrides:
       ops.self_attn.window_size: 2048
 
-  mla_layer:
-    base: swa_1024_layer
+  swa_1024_moe:
+    base: swa_1024_dense
+    overrides:
+      ops.ffn:
+        type: moe_ffn
+        num_routed_experts: 16
+        num_shared_experts: 1
+        top_k: 2
+        expert_hidden_dim: 1024
+        routed_scaling_factor: 1.0
+        max_loops: 4
+        router: {scoring: sigmoid, balancing: bias}
+        bias: false
+        dropout: 0.0
+
+  gqa_moe:
+    base: swa_1024_moe
     overrides:
       ops.self_attn:
-        type: multi_head_latent_attention
+        type: grouped_query_attention
         num_heads: 16
-        q_lora_rank: null
-        kv_lora_rank: 384
-        qk_nope_head_dim: 96
-        qk_rope_head_dim: 32
-        v_head_dim: 128
+        num_kv_heads: 4
         is_causal: true
         qk_norm: {type: rms_norm, eps: 1.0e-6}
         output_gate: {type: sigmoid, position: post_sdpa}
         flash_attention: auto
-        positional_encoding: {type: rope, theta: 100000.0}
         bias: false
         dropout: 0.0
 
-  hybrid_unit:
+  prelude_dense:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
-      - {name: swa_0, type: swa_1024_layer}
-      - {name: swa_1, type: swa_1024_layer}
-      - {name: swa_2, type: swa_2048_layer}
-      - {name: mla_3, type: mla_layer}
-    outputs: {tokens: {from: mla_3.tokens, shape: [B, T, D], dtype: floating}}
+      - {name: swa_0, type: swa_1024_dense}
+      - {name: swa_1, type: swa_1024_dense}
+      - {name: swa_2, type: swa_2048_dense}
+    outputs: {tokens: {from: swa_2.tokens, shape: [B, T, D], dtype: floating}}
+
+  core_moe:
+    inputs:
+      state: {shape: [B, T, D], dtype: floating}
+      input: {shape: [B, T, D], dtype: floating}
+    sequence:
+      - {name: inject, type: normalized_add, eps: 1.0e-6, scale: 1.0, inputs: {state: state, input: input}}
+      - {name: l0, type: swa_1024_moe}
+      - {name: l1, type: gqa_moe}
+      - {name: l2, type: swa_1024_moe}
+      - {name: l3, type: swa_1024_moe}
+      - {name: state_norm, type: l2_norm, eps: 1.0e-6, scale: 1.0}
+    outputs:
+      state: {from: state_norm.output, shape: [B, T, D], dtype: floating}
+      l0_aux_loss: {from: l0.aux_loss, shape: [], dtype: floating}
+      l1_aux_loss: {from: l1.aux_loss, shape: [], dtype: floating}
+      l2_aux_loss: {from: l2.aux_loss, shape: [], dtype: floating}
+      l3_aux_loss: {from: l3.aux_loss, shape: [], dtype: floating}
+
+  coda_dense:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: swa_0, type: swa_2048_dense}
+      - {name: swa_1, type: swa_1024_dense}
+      - {name: swa_2, type: swa_1024_dense}
+    outputs: {tokens: {from: swa_2.tokens, shape: [B, T, D], dtype: floating}}
 
 models:
   helion_1b:
@@ -64,8 +101,22 @@ models:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
       - {name: embed, type: token_embedding_block}
-      - {name: units, type: hybrid_unit, stack: 4}
+      - {name: prelude, type: prelude_dense}
+      - {name: pre_moe, type: swa_1024_moe}
+      - name: core
+        type: core_moe
+        loop: 4
+        inputs: {state: pre_moe.tokens, input: pre_moe.tokens}
+        collect: [l0_aux_loss, l1_aux_loss, l2_aux_loss, l3_aux_loss]
+      - {name: post_moe, type: gqa_moe, inputs: {tokens: core.state}}
+      - {name: coda, type: coda_dense, inputs: {tokens: post_moe.tokens}}
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
       - {name: lm_head, type: causal_lm_head, tie_embeddings: true, use_norm: false, logit_softcap: null}
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
+      pre_moe_aux_loss: {from: pre_moe.aux_loss, shape: [], dtype: floating}
+      core_l0_aux_loss: {from: core.l0_aux_loss, shape: [4], dtype: floating}
+      core_l1_aux_loss: {from: core.l1_aux_loss, shape: [4], dtype: floating}
+      core_l2_aux_loss: {from: core.l2_aux_loss, shape: [4], dtype: floating}
+      core_l3_aux_loss: {from: core.l3_aux_loss, shape: [4], dtype: floating}
+      post_moe_aux_loss: {from: post_moe.aux_loss, shape: [], dtype: floating}
