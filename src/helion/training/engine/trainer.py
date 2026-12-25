@@ -83,6 +83,10 @@ class Trainer:
         self.train_loader, self.val_loader = train_loader, val_loader
         self.domain_names = domain_names or self._infer_domain_names(train_loader)
         self.total_steps = self._resolve_total_steps(config, train_loader)
+        self._stop_on_stream_eof = config.num_epochs is not None and not hasattr(
+            train_loader, "__len__"
+        )
+        self._stream_epochs_done = 0
         self.dataset_unique_tokens = self._infer_dataset_unique_tokens(train_loader)
         self.optimizer, self.scheduler = self._init_opt_and_schedule(config)
         self.metric_suite = metric_suite or self._default_metric_suite(config.metrics_config)
@@ -116,6 +120,10 @@ class Trainer:
             try:
                 return next(state["iter"])
             except StopIteration:
+                self._stream_epochs_done += 1
+                if self._stop_on_stream_eof and self.config.num_epochs is not None:
+                    if self._stream_epochs_done >= self.config.num_epochs:
+                        raise
                 self.train_loader.set_epoch(self.train_loader.state_dict()["epoch"] + 1)
                 state["iter"] = iter(self.train_loader)
 
@@ -174,12 +182,21 @@ class Trainer:
         loader_state: dict[str, Any] = {"iter": None}
         last_grads: dict[str, float] = {}
         last_attn, final_step = None, start_step
-        for step in range(start_step + 1, self.total_steps + 1):
+        step = start_step
+        while self._stop_on_stream_eof or step < self.total_steps:
+            step += 1
+            try:
+                loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
+                    step, lambda: self._next_batch(loader_state),
+                    lambda: self.train_loader.last_wait_seconds, step == start_step + 1,
+                )
+            except StopIteration:
+                logger.info(
+                    f"Streaming epoch complete after {step - 1} steps "
+                    f"(epochs_done={self._stream_epochs_done})."
+                )
+                break
             final_step = step
-            loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
-                step, lambda: self._next_batch(loader_state),
-                lambda: self.train_loader.last_wait_seconds, step == start_step + 1,
-            )
             steps.append(step)
             losses.append(loss_val)
             last_grads = probe_res.get("param_norms") or last_grads
