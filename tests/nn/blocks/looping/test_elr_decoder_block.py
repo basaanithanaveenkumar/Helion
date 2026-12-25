@@ -1,21 +1,21 @@
-"""Unit tests for DoryDecoderBlock."""
+"""Unit tests for ElrDecoderBlock."""
 
 import torch
 
 from helion.core.registry import BLOCKS
-from helion.nn.blocks.looping.dory_decoder_block import DoryDecoderBlock
+from helion.nn.blocks.looping.elr_decoder_block import ElrDecoderBlock
 
 
-def test_dory_decoder_block_registered() -> None:
-    """DoryDecoderBlock is registered in BLOCKS under 'dory_decoder_block'."""
-    assert "dory_decoder_block" in BLOCKS
-    assert BLOCKS.get("dory_decoder_block") is DoryDecoderBlock
+def test_elr_decoder_block_registered() -> None:
+    """ElrDecoderBlock is registered in BLOCKS under 'elr_decoder_block'."""
+    assert "elr_decoder_block" in BLOCKS
+    assert BLOCKS.get("elr_decoder_block") is ElrDecoderBlock
 
 
-def test_dory_decoder_block_no_double_residual_dense() -> None:
+def test_elr_decoder_block_no_double_residual_dense() -> None:
     """At zero-init conditioning, output matches exact single-residual pre-RMSNorm block."""
     torch.manual_seed(0)
-    block = DoryDecoderBlock(
+    block = ElrDecoderBlock(
         model_dim=16,
         num_heads=2,
         num_kv_heads=2,
@@ -38,10 +38,10 @@ def test_dory_decoder_block_no_double_residual_dense() -> None:
     assert out["weights"].shape == (2, 2, 5, 5)
 
 
-def test_dory_decoder_block_moe_diagnostics_and_backward() -> None:
-    """MoE DoryDecoderBlock emits expert_load, seq_aux_loss, and supports backward."""
+def test_elr_decoder_block_moe_diagnostics_and_backward() -> None:
+    """MoE ElrDecoderBlock emits expert_load, seq_aux_loss, and supports backward."""
     torch.manual_seed(0)
-    block = DoryDecoderBlock(
+    block = ElrDecoderBlock(
         model_dim=16,
         num_heads=2,
         num_kv_heads=2,

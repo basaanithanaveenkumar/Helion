@@ -60,7 +60,7 @@ class TrainConfig(StrictModel):
     use_compile: bool = False
     use_gradient_checkpointing: bool = False
     checkpoint_every_n_layers: int = Field(default=1, ge=1)
-    use_mixed_depth_loops: bool = False  # Enable Dory 2.0 mixed-depth pretraining schedule.
+    use_mixed_depth_loops: bool = False  # Enable ELR mixed-depth pretraining schedule.
     mixed_depth_mode: Literal["warmup_then_sample", "alternating"] = "warmup_then_sample"
     mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
     mixed_depth_phase_steps: int = Field(default=1000, ge=1)

@@ -17,7 +17,7 @@
 #   - swiglu                      (model_dim, hidden_dim, use_bias)
 #   - top_k_router                (model_dim, num_experts, top_k)
 #   - concat_projection           (model_dim, bias) — Huginn input injection
-#   - normalized_add              (eps, scale) — Dory 1.0 input injection
+#   - normalized_add              (eps, scale) — ELR-style normalized residual input injection
 #   - gated_interpolation         (model_dim, bias) — gated input injection
 #   - input_injection             (model_dim, mode: add|linear|gated, use_bias)
 #   - loop_step_embedding         (max_loops, model_dim)

@@ -1,0 +1,101 @@
+# Helion 2B ELR Hybrid Looped Dense (4K, d_model=2048, 9+10+9=28L, 64.3% non-looped, k=2/4).
+defaults:
+  model_dim: 2048
+  vocab_size: 65536
+  max_seq_len: 4096
+  num_layers: 28
+  effective_depth: 38
+  positional_encoding: {type: rope, theta: 10000.0}
+
+blocks:
+  dense_gqa_layer:
+    type: transformer_layer
+    operation_order: [norm, self_attn, norm, ffn]
+    ops:
+      norm: {type: rms_norm, eps: 1.0e-6}
+      self_attn:
+        type: grouped_query_attention
+        num_heads: 16
+        num_kv_heads: 4
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        bias: false
+        dropout: 0.0
+      ffn:
+        type: swiglu_ffn
+        hidden_dim: 6144
+        bias: false
+        dropout: 0.0
+
+  swa_1024_core:
+    type: transformer_layer
+    operation_order: [norm, self_attn, norm, ffn]
+    ops:
+      norm: {type: rms_norm, eps: 1.0e-6}
+      self_attn:
+        type: sliding_window_attention
+        num_heads: 16
+        num_kv_heads: 4
+        window_size: 1024
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        output_gate: {type: sigmoid, position: post_sdpa}
+        flash_attention: auto
+        bias: false
+        dropout: 0.0
+      ffn:
+        type: swiglu_ffn
+        hidden_dim: 6144
+        bias: false
+        dropout: 0.0
+
+  swa_2048_core:
+    base: swa_1024_core
+    overrides:
+      ops.self_attn.window_size: 2048
+
+  gqa_core:
+    base: swa_1024_core
+    overrides:
+      ops.self_attn:
+        type: grouped_query_attention
+        num_heads: 16
+        num_kv_heads: 4
+        is_causal: true
+        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        bias: false
+        dropout: 0.0
+
+  hybrid_core_unit:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: s1_a, type: swa_1024_core, stack: 2}
+      - {name: s2_a, type: swa_2048_core}
+      - {name: s1_b, type: swa_1024_core, stack: 2}
+      - {name: gqa_a, type: gqa_core}
+      - {name: s1_c, type: swa_1024_core}
+      - {name: s2_b, type: swa_2048_core}
+      - {name: s1_d, type: swa_1024_core}
+      - {name: gqa_b, type: gqa_core}
+    outputs:
+      tokens: {from: gqa_b.tokens, shape: [B, T, D], dtype: floating}
+
+models:
+  helion_2b_elr_looped:
+    inputs:
+      token_ids: {shape: [B, T], dtype: int64}
+    sequence:
+      - {name: embed, type: token_embedding_block}
+      - {name: prelude, type: dense_gqa_layer, stack: 9}
+      - name: core
+        type: hybrid_core_unit
+        loop: 2
+        loop_mode: elr
+        max_loops: 4
+        d_cond: 256
+        use_gradient_checkpointing: true
+      - {name: coda, type: dense_gqa_layer, stack: 9}
+      - {name: final_norm, type: output_norm, eps: 1.0e-6}
+      - {name: lm_head, type: causal_lm_head, tie_embeddings: true, use_norm: false}
+    outputs:
+      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}

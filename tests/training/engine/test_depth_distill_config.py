@@ -23,8 +23,8 @@ def test_depth_distill_config_teacher_less_than_student_raises() -> None:
 
 
 def test_depth_distill_config_from_yaml() -> None:
-    """The shipped helion_800m_dory.yaml config loads and validates cleanly."""
-    cfg = DepthDistillConfig.from_yaml("configs/training/depth_distill/helion_800m_dory.yaml")
+    """The shipped helion_800m_elr.yaml config loads and validates cleanly."""
+    cfg = DepthDistillConfig.from_yaml("configs/training/depth_distill/helion_800m_elr.yaml")
     assert cfg.teacher_loops >= cfg.student_loops
     assert cfg.temperature > 0.0
     assert cfg.model_config_path is not None

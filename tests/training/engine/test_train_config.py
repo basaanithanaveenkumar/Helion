@@ -24,12 +24,12 @@ def test_train_config_defaults_match_spec() -> None:
     assert cfg.best_metrics["val/loss"] == "min"
 
 
-def test_train_config_loads_dory_looped_alternating_yaml() -> None:
-    """Loads helion_800m_dory_looped_alternating.yaml with expected epoch and loop fields."""
+def test_train_config_loads_elr_looped_alternating_yaml() -> None:
+    """Loads helion_800m_elr_looped_alternating.yaml with expected epoch and loop fields."""
     from helion.core.nodes.recipe_runner import RecipeRunner
 
     raw = RecipeRunner().load_recipe(
-        "configs/training/pretrain/helion_800m_dory_looped_alternating.yaml"
+        "configs/training/pretrain/helion_800m_elr_looped_alternating.yaml"
     )
     cfg = TrainConfig(**raw["training"])
     assert cfg.num_epochs == 1

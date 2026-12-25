@@ -1,4 +1,4 @@
-"""Unit tests for NormalizedAdd (Dory 1.0-style) recurrent input-injection layer."""
+"""Unit tests for NormalizedAdd (ELR-style) recurrent input-injection layer."""
 
 import pytest
 import torch

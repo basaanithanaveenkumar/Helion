@@ -1,4 +1,4 @@
-"""Dory 2.0 / ELR loop-conditioned wrapper for a single bare sublayer."""
+"""ELR loop-conditioned wrapper for a single bare sublayer."""
 
 from collections.abc import Callable
 

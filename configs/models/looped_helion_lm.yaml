@@ -1,7 +1,7 @@
 # Section 9.3 recurrent-depth model definition: LoopedHelionLM (default fixed depth).
 # Unique layers: 2 (prelude) + 4 (recurrent_core) + 2 (coda) = 8.
 # Effective depth: 2 + 8 * 4 + 2 = 36.
-# Uses normalized_add input injection + trailing l2_norm (Dory 1.0 style).
+# Uses normalized_add input injection + trailing l2_norm (ELR-style normalized residual).
 defaults:
   model_dim: 4096
   vocab_size: 65536

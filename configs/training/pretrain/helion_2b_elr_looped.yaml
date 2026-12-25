@@ -1,4 +1,4 @@
-# Helion 5B Dory 2.0 Looped MoE pretraining config (4K, bf16 mixed precision, k=2, K_max=4).
+# Helion 2B ELR Looped Dense pretraining config (4K, bf16 mixed precision, k=2, K_max=4).
 pipeline:
   generate: {enabled: false}
   preprocess: {after: [generate]}
@@ -6,11 +6,11 @@ pipeline:
   evaluate: {after: [pretrain]}
   visualize: {after: [evaluate]}
 logging: default
-output_root: outputs/runs/helion_5b_dory_looped
+output_root: outputs/runs/helion_2b_elr_looped
 seed: 42
 stages:
   pretrain:
-    model: helion_5b_dory_looped
+    model: helion_2b_elr_looped
     data: pretrain
     processing: pretrain
     losses: [pretrain]
@@ -44,8 +44,8 @@ training:
   batch_size: 1
   grad_accum_steps: 1
   grad_clip_norm: 1.0
-  router_bias_rate: 0.001
-  moe_aux_coeff: 0.01
+  router_bias_rate: 0.0
+  moe_aux_coeff: 0.0
   z_loss_coeff: 0.0001
   use_gradient_checkpointing: true
   checkpoint_every_n_layers: 1
@@ -64,8 +64,8 @@ training:
     val/domain_loss/code: min
     val/domain_loss/math: min
   seed: 42
-  output_dir: outputs/runs/helion_5b_dory_looped
-  model_config: configs/models/helion_5b_dory_looped.yaml
+  output_dir: outputs/runs/helion_2b_elr_looped
+  model_config: configs/models/helion_2b_elr_looped.yaml
   train_cache_dir: data/cache/tokens/pretrain_train_4k
   val_cache_dir: data/cache/tokens/pretrain_val_4k
   tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
