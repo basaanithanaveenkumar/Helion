@@ -27,6 +27,7 @@ class TrainConfig(StrictModel):
     optimizer: dict[str, Any] | None = None
     schedule: dict[str, Any] | None = None
     max_steps: int = Field(default=1000, ge=1)
+    num_epochs: float | None = Field(default=None, gt=0.0)
     batch_size: int = Field(default=4, ge=1)
     grad_accum_steps: int = Field(default=1, ge=1)
     lr: float = Field(default=1e-3, gt=0.0)
@@ -58,7 +59,9 @@ class TrainConfig(StrictModel):
     use_gradient_checkpointing: bool = False
     checkpoint_every_n_layers: int = Field(default=1, ge=1)
     use_mixed_depth_loops: bool = False  # Enable Dory 2.0 mixed-depth pretraining schedule.
+    mixed_depth_mode: Literal["warmup_then_sample", "alternating"] = "warmup_then_sample"
     mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
+    mixed_depth_phase_steps: int = Field(default=1000, ge=1)
     strict_grad_flow: bool = True
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)

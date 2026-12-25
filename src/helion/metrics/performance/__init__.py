@@ -8,6 +8,7 @@ from helion.metrics.performance.sample_window_time import SampleWindowTime
 from helion.metrics.performance.step_window_time import StepWindowTime
 from helion.metrics.performance.throughput import Throughput
 from helion.metrics.performance.tokens_seen import TokensSeen
+from helion.metrics.performance.unique_tokens_seen import UniqueTokensSeen
 
 __all__ = [
     "DataLoaderWait",
@@ -18,4 +19,5 @@ __all__ = [
     "StepWindowTime",
     "Throughput",
     "TokensSeen",
+    "UniqueTokensSeen",
 ]

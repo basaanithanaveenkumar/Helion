@@ -38,13 +38,27 @@ class Trainer:
         }
         sched_cfg = dict(config.schedule) if config.schedule else {
             "type": "warmup_cosine", "base_lr": opt_cfg.get("lr", config.lr),
-            "total_steps": config.max_steps, "warmup_fraction": config.warmup_fraction,
+            "total_steps": self.total_steps, "warmup_fraction": config.warmup_fraction,
             "min_lr_ratio": config.min_lr_ratio,
         }
         if sched_cfg.get("type") == "warmup_cosine":
             sched_cfg.setdefault("base_lr", opt_cfg.get("lr", config.lr))
-            sched_cfg.setdefault("total_steps", config.max_steps)
+            sched_cfg["total_steps"] = self.total_steps
         return OPTIMIZERS.build(opt_cfg).build(self.model), SCHEDULES.build(sched_cfg)
+
+    def _infer_dataset_unique_tokens(self, loader: PretrainLoader) -> int | None:
+        manifest = getattr(loader.dataset, "manifest", None)
+        if isinstance(manifest, dict) and isinstance(manifest.get("per_domain_tokens"), dict):
+            return sum(int(v) for v in manifest["per_domain_tokens"].values())
+        if hasattr(loader.dataset, "__len__"):
+            return len(loader.dataset) * self.config.seq_len
+        return None
+
+    def _resolve_total_steps(self, config: TrainConfig, loader: PretrainLoader) -> int:
+        if config.num_epochs is not None and hasattr(loader, "__len__"):
+            steps_per_epoch = max(1, len(loader) // max(1, config.grad_accum_steps))
+            return max(1, int(round(config.num_epochs * steps_per_epoch)))
+        return config.max_steps
 
     def __init__(
         self, config: TrainConfig, model: nn.Module, train_loader: PretrainLoader,
@@ -62,6 +76,8 @@ class Trainer:
         self.model = ModelPreparer.prepare(model, config, self.device)
         self.train_loader, self.val_loader = train_loader, val_loader
         self.domain_names = domain_names or self._infer_domain_names(train_loader)
+        self.total_steps = self._resolve_total_steps(config, train_loader)
+        self.dataset_unique_tokens = self._infer_dataset_unique_tokens(train_loader)
         self.optimizer, self.scheduler = self._init_opt_and_schedule(config)
         self.metric_suite = metric_suite or self._default_metric_suite(config.metrics_config)
         self.ckpt_manager = CheckpointManager(self.output_dir, best_metrics=config.best_metrics)
@@ -69,7 +85,7 @@ class Trainer:
         n_params = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
         self.step_runner = StepRunner(
             config, self.model, self.optimizer, self.scheduler,
-            self.device, self.domain_names, n_params,
+            self.device, self.domain_names, n_params, total_steps=self.total_steps,
         )
 
     def _infer_domain_names(self, loader: PretrainLoader) -> dict[int, str]:
@@ -132,7 +148,7 @@ class Trainer:
     def _maybe_validate(
         self, step: int, console: ConsoleLogger, tb: TensorBoardLogger
     ) -> dict[str, float] | None:
-        due = step % self.config.eval_every_steps == 0 or step == self.config.max_steps
+        due = step % self.config.eval_every_steps == 0 or step == self.total_steps
         if self.val_loader is None or not due:
             return None
         self.val_loader.set_epoch(0)
@@ -152,7 +168,7 @@ class Trainer:
         loader_state: dict[str, Any] = {"iter": None}
         last_grads: dict[str, float] = {}
         last_attn, final_step = None, start_step
-        for step in range(start_step + 1, self.config.max_steps + 1):
+        for step in range(start_step + 1, self.total_steps + 1):
             final_step = step
             loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
                 step, lambda: self._next_batch(loader_state),
@@ -162,6 +178,8 @@ class Trainer:
             losses.append(loss_val)
             last_grads = probe_res.get("param_norms") or last_grads
             last_attn = attn.detach().cpu() if attn is not None else last_attn
+            if self.dataset_unique_tokens is not None:
+                batch_out["dataset_unique_tokens"] = self.dataset_unique_tokens
             self.metric_suite.update(batch_out)
             con_s, tb_s = self.metric_suite.collect(step)
             if self.config.z_loss_coeff > 0.0 and "z_loss" in batch_out:
@@ -175,7 +193,7 @@ class Trainer:
                 val_history.append(val_m)
                 val_steps.append(step)
                 val_losses.append(val_m["val/loss"])
-            if step % self.config.save_every_steps == 0 or step == self.config.max_steps:
+            if step % self.config.save_every_steps == 0 or step == self.total_steps:
                 self.ckpt_manager.save_step(
                     step, self._build_state(step), self.config.model_dump(by_alias=True)
                 )
@@ -194,7 +212,10 @@ class Trainer:
         self.metric_suite.start()
         start_step = self._restore(self.config.resume_from) if self.config.resume_from else 0
         ModelSummaryLogger.log_startup(self.model, self.config)
-        logger.info(f"Starting Helion training from step {start_step} to {self.config.max_steps}.")
+        logger.info(
+            f"Starting Helion training from step {start_step} to {self.total_steps} "
+            f"(dataset unique tokens={self.dataset_unique_tokens})."
+        )
         try:
             return self._run_loop(start_step, console, tb)
         finally:
