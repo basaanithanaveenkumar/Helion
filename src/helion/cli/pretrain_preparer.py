@@ -78,7 +78,7 @@ class PretrainPreparer:
             raise ValueError(f"No records available to pack cache '{target}'.")
         logger.info(f"Packing {len(records)} documents into {target} (seq_len={self.seq_len}).")
         packer = TokenPacker(tokenizer=tok, seq_len=self.seq_len, seed=self.seed)
-        packer.pack(records, output_dir=target, cache_key=cache_key, mix_name="pretrain")
+        packer.pack(records, output_dir=target.parent, cache_key=target.name, mix_name="pretrain")
 
     def ensure_ready(self) -> None:
         """Ensure train (and optional val) token cache manifests exist before training starts."""
