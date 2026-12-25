@@ -93,6 +93,45 @@ At `15 GB` with `min_frequency=50`, the final regular tokens are clean domain en
 - Code/Systems: `Ġbfs`, `Ġenums`, `.configs`, `.servers`, `controllers`, `_ADD`, `_SPEC`, `_trig`
 - Prose/Science: `Ġflavonoids`, `ĠMonterey`, `Ġpodcasts`, `Ġattainable`, `Ġcivilized`, `Ġpurposeful`
 
+## Separate Commands (Tokenizer Never Trains Inside Pretraining)
+`PretrainPreparer` **only loads** the frozen tokenizer (`outputs/tokenizer_final/tokenizer.json`) and raises `FileNotFoundError` if it is missing. Run these steps separately:
+
+```bash
+# 1. Train a single 64k Byte-Level Tekken tokenizer
+uv run helion-tokenizer train --config configs/tokenizer/train.yaml
+
+# 2. Optional Stage 1 comparison study (16k / 32k / 64k / 128k)
+uv run helion-tokenizer study --config configs/tokenizer/stage1_study.yaml
+
+# 3. Pack offline memmap token shards using the frozen tokenizer
+uv run helion-tokenizer pack --config configs/tokenizer/pack.yaml
+
+# 4. Run pretraining (reuses outputs/tokenizer_final/tokenizer.json automatically)
+uv run helion-train --config configs/training/pretrain/config.yaml
+```
+
+## Baseline Comparison vs. Qwen2.5 (2.3× Larger Vocab)
+Measured on the identical first `2 MB`/domain of held-out `fineweb_edu`, `stackv2_edu_python`, and `finemath_3plus`:
+
+| Domain | Helion Pure Tekken (`65,536`) | Qwen2.5 (`151,665`) | Diff |
+| :--- | ---: | ---: | ---: |
+| **English** | **`4.7028` B/tok** | `4.7197` B/tok | `-0.36%` |
+| **Python Code** | **`3.9101` B/tok** | `4.0270` B/tok | `-2.90%` |
+| **Math** | **`3.5081` B/tok** | `3.5292` B/tok | `-0.60%` |
+
+At **43% of Qwen2.5's vocabulary size**, Helion Pure Tekken 64k is virtually tied on English and Math.
+
+## Non-English Leakage Audit (`0..65,279`)
+Scanning decoded regular tokens in `outputs/tokenizer_final/tokenizer.json` caught **`1,433` non-English tokens (2.20% of the regular vocab)**:
+
+| Script | Count | Action |
+| :--- | ---: | :--- |
+| CJK (Han/Kana/Hangul) | `1,057` | Filter non-English docs/comments before retraining |
+| Cyrillic | `276` | Filter non-English docs/comments before retraining |
+| Arabic | `45` | Filter non-English docs/comments before retraining |
+| Devanagari | `55` | Filter non-English docs/comments before retraining |
+| **Greek / Math** | **`90`** | **KEEP** (needed for math/science; never ASCII-only!) |
+
 ## Honest Limits & Open Work
 - **SuperBPE A/B not yet finished:** Our pure-Python Stage 2 `MergeContinuation` trainer ran for 25+ minutes on 60 MB before a server restart stopped it. Pure Tekken is frozen as the low-risk production default; a fast Rust/C++ Stage 2 A/B test (`60,280 Tekken + 5,000 SuperBPE`) remains open.
 - **Why 15 GB (5 GB/domain) instead of 5B tokens/domain (~75–80 GB):** At `V = 65,536`, BPE merge tables saturate well before 75 GB (especially compared to 128k–256k vocabularies). Streaming 75–80 GB adds hours and RAM risk with negligible compression gain at 64k.

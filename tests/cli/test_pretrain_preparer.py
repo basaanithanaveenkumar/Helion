@@ -26,3 +26,13 @@ def test_ensure_ready_reuses_existing_manifests_without_restreaming(
 
     monkeypatch.setattr(prep, "_collect_records", _boom)
     prep.ensure_ready()
+
+
+def test_ensure_ready_raises_when_frozen_tokenizer_missing(tmp_path: Path) -> None:
+    """Pretraining never trains a tokenizer automatically when tokenizer_path is missing."""
+    prep = PretrainPreparer(
+        train_cache_dir=tmp_path / "train",
+        tokenizer_path=tmp_path / "missing_tokenizer.json",
+    )
+    with pytest.raises(FileNotFoundError, match="never trains a tokenizer automatically"):
+        prep.ensure_ready()
