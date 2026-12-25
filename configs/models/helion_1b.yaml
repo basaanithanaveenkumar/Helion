@@ -69,10 +69,9 @@ blocks:
   prelude_dense:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
-      - {name: swa_0, type: swa_1024_dense}
-      - {name: swa_1, type: swa_1024_dense}
-      - {name: swa_2, type: swa_2048_dense}
-    outputs: {tokens: {from: swa_2.tokens, shape: [B, T, D], dtype: floating}}
+      - {name: swa_1024, type: swa_1024_dense, stack: 2}
+      - {name: swa_2048, type: swa_2048_dense}
+    outputs: {tokens: {from: swa_2048.tokens, shape: [B, T, D], dtype: floating}}
 
   core_moe:
     inputs:
@@ -80,21 +79,15 @@ blocks:
       input: {shape: [B, T, D], dtype: floating}
     sequence:
       - {name: inject, type: normalized_add, eps: 1.0e-6, scale: 1.0, inputs: {state: state, input: input}}
-      - {name: l0, type: swa_1024_moe}
-      - {name: l1, type: swa_1024_moe}
-      - {name: l2, type: swa_1024_moe}
+      - {name: l0, type: swa_1024_moe, stack: 3}
       - {name: l3, type: gqa_moe}
-      - {name: l4, type: swa_1024_moe}
-      - {name: l5, type: swa_1024_moe}
+      - {name: l4, type: swa_1024_moe, stack: 2}
       - {name: l6, type: swa_2048_moe}
-      - {name: l7, type: swa_1024_moe}
-      - {name: l8, type: swa_1024_moe}
+      - {name: l7, type: swa_1024_moe, stack: 2}
       - {name: l9, type: gqa_moe}
-      - {name: l10, type: swa_1024_moe}
-      - {name: l11, type: swa_1024_moe}
+      - {name: l10, type: swa_1024_moe, stack: 2}
       - {name: l12, type: swa_2048_moe}
-      - {name: l13, type: swa_1024_moe}
-      - {name: l14, type: swa_1024_moe}
+      - {name: l13, type: swa_1024_moe, stack: 2}
       - {name: l15, type: gqa_moe}
       - {name: state_norm, type: l2_norm, eps: 1.0e-6, scale: 1.0}
     outputs:
@@ -109,10 +102,9 @@ blocks:
   coda_dense:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
-      - {name: swa_0, type: swa_2048_dense}
-      - {name: swa_1, type: swa_1024_dense}
-      - {name: swa_2, type: swa_1024_dense}
-    outputs: {tokens: {from: swa_2.tokens, shape: [B, T, D], dtype: floating}}
+      - {name: swa_2048, type: swa_2048_dense}
+      - {name: swa_1024, type: swa_1024_dense, stack: 2}
+    outputs: {tokens: {from: swa_1024.tokens, shape: [B, T, D], dtype: floating}}
 
 models:
   helion_1b:
