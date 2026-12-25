@@ -1020,3 +1020,8 @@ When delegating work to subagents:
 - **Implementation:** use **`Gemini Helium (Medium)`**
 - **Test cases:** use **`Gemini Neon (Low)`**
 - **Code review:** use **`Gemini Hydrogen (Medium)`**
+
+## Branch & PR Workflow
+
+- **One branch & one PR per new task:** Always create a new git branch (e.g., `feat/<topic>`, `fix/<topic>`, `docs/<topic>`) and open a new Pull Request against `main` (or the explicitly named base branch). Never keep reusing or appending unrelated tasks onto an already-open branch/PR unless the user explicitly asks to.
+- Never push directly to `main` or merge a PR without explicit user approval.
