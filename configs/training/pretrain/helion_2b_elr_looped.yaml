@@ -54,6 +54,7 @@ training:
   mixed_depth_warmup_fraction: 0.5
   mixed_depth_k1_prob: 0.4
   mixed_depth_phase_steps: 1000
+  truncated_bptt_steps: null
   use_compile: false
   strict_grad_flow: true
   eval_every_steps: 500
