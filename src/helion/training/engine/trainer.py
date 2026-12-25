@@ -65,6 +65,14 @@ class Trainer:
             self.model = model.to(device=self.device, dtype=torch.bfloat16)
         else:
             self.model = model.to(self.device)
+        if config.flash_attention is not None:
+            for mod in self.model.modules():
+                dispatch = getattr(mod, "fa_dispatch", None)
+                if dispatch is not None:
+                    dispatch.mode = config.flash_attention
+                    dispatch.backend = dispatch.select_backend(
+                        self.device, mode=config.flash_attention, layer_name=dispatch.layer_name
+                    )
         if hasattr(self.model, "set_gradient_checkpointing"):
             self.model.set_gradient_checkpointing(  # type: ignore[operator]
                 config.use_gradient_checkpointing, config.checkpoint_every_n_layers

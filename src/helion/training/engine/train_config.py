@@ -21,7 +21,9 @@ class TrainConfig(StrictModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
     precision: Literal["bf16", "fp16", "fp32"] = "bf16"
-    pure_bf16: bool = False
+    pure_bf16: bool = False  # Cast weights/grads/states to bf16 (fits 1B on 12 GB GPUs).
+    # Attention kernel override: auto (FA4->FA2->SDPA), fa4, fa2, sdpa, off, or null (per-layer).
+    flash_attention: Literal["auto", "fa4", "fa2", "sdpa", "off"] | None = None
     optimizer: dict[str, Any] | None = None
     schedule: dict[str, Any] | None = None
     max_steps: int = Field(default=1000, ge=1)

@@ -37,16 +37,23 @@ class GradientFlowProbe:
         return norms, means, missing, zeros
 
     def inspect(self, model: nn.Module) -> dict[str, Any]:
-        """Return gradient health report; raise ``GradientFlowError`` if ``strict=True``."""
+        """Return gradient health report; raise ``GradientFlowError`` if ``strict=True``.
+
+        Unrouted sparse MoE experts (``*.routed_experts.*``) legitimately receive zero tokens
+        on a given batch, so they are reported in ``unrouted_expert_params`` rather than
+        failing the strict broken-graph check.
+        """
         norms, means, missing, zeros = self._collect_stats(model)
-        if self.strict and missing:
-            sample = ", ".join(missing[:5])
+        unrouted = [n for n in missing if ".routed_experts." in f".{n}"]
+        broken = [n for n in missing if ".routed_experts." not in f".{n}"]
+        if self.strict and broken:
+            sample = ", ".join(broken[:5])
             raise GradientFlowError(
-                f"Broken computation graph: {len(missing)} trainable parameter(s) have "
+                f"Broken computation graph: {len(broken)} trainable parameter(s) have "
                 f"grad=None (e.g. {sample})."
             )
         return {
             "param_norms": norms, "param_abs_means": means,
-            "missing_grad_params": missing, "zero_grad_params": zeros,
-            "is_healthy": len(missing) == 0,
+            "missing_grad_params": missing, "unrouted_expert_params": unrouted,
+            "zero_grad_params": zeros, "is_healthy": len(broken) == 0,
         }
