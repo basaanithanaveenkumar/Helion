@@ -38,7 +38,14 @@ class FlashAttentionDispatch:
 
     @staticmethod
     def _has_module(name: str) -> bool:
-        return importlib.util.find_spec(name) is not None
+        if importlib.util.find_spec(name) is None:
+            return False
+        try:
+            mod: Any = __import__(name)
+            return hasattr(mod, "flash_attn_func")
+        except (ImportError, OSError) as exc:
+            logger.warning(f"Module '{name}' found but failed to import: {exc}")
+            return False
 
     @classmethod
     def select_backend(

@@ -49,10 +49,10 @@ RUN uv venv --python "${PYTHON_VERSION}" /app/.venv
 ENV VIRTUAL_ENV=/app/.venv \
     PATH="/app/.venv/bin:${PATH}"
 
-# Install matching PyTorch cu124 wheels first (matches nvidia/cuda:12.4.1 nvcc).
+# Install matching PyTorch 2.6.0 cu124 wheels (matches nvidia/cuda:12.4.1 nvcc).
 RUN uv pip install \
         --index-url https://download.pytorch.org/whl/cu124 \
-        "torch>=2.5,<2.7" \
+        "torch==2.6.0" \
     && uv pip install packaging wheel setuptools einops ninja
 
 # Copy package metadata and source, then install Helion editable/standard.
@@ -72,9 +72,11 @@ RUN uv pip install --no-deps . && uv pip install \
         "nvidia-ml-py>=12.0" \
         "google-colab-cli>=0.8"
 
-# Optionally install FlashAttention-2 (Ampere/Ada/Hopper) with matching CUDA 12.4 toolkit.
+# Optionally install FlashAttention-2 matching PyTorch 2.6.0 cu124 cxx11abiFALSE cp312.
+ARG FA2_WHEEL_URL=https://github.com/Dao-AILab/flash-attention/releases/download/v2.7.4.post1/flash_attn-2.7.4.post1+cu12torch2.6cxx11abiFALSE-cp312-cp312-linux_x86_64.whl
 RUN if [ "${INSTALL_FA2}" = "1" ]; then \
-        MAX_JOBS="${MAX_JOBS}" uv pip install --no-build-isolation "flash-attn>=2.7"; \
+        uv pip install --no-deps "${FA2_WHEEL_URL}" \
+        && python -c "import torch, flash_attn; from flash_attn import flash_attn_func; print('FA2 OK:', torch.__version__, flash_attn.__version__, 'ABI:', torch._C._GLIBCXX_USE_CXX11_ABI)"; \
     fi
 
 # Optionally install FlashAttention-4 (Hopper/Blackwell SM90+ only).
