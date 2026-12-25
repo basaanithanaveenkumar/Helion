@@ -1,0 +1,72 @@
+# Helion 2B Dory 2.0 Looped Dense pretraining config (4K, bf16 mixed precision, k=2, K_max=4).
+pipeline:
+  generate: {enabled: false}
+  preprocess: {after: [generate]}
+  pretrain: {after: [preprocess]}
+  evaluate: {after: [pretrain]}
+  visualize: {after: [evaluate]}
+logging: default
+output_root: outputs/runs/helion_2b_dory_looped
+seed: 42
+stages:
+  pretrain:
+    model: helion_2b_dory_looped
+    data: pretrain
+    processing: pretrain
+    losses: [pretrain]
+    metrics: [pretrain]
+    training: pretrain
+    init_from: null
+evaluation:
+  checkpoint: pretrain
+  data: pretrain
+  processing: pretrain
+  metrics: [pretrain]
+visualization: [pretrain]
+training:
+  precision: bf16
+  pure_bf16: false
+  flash_attention: auto
+  optimizer:
+    type: muon
+    lr: 0.02
+    momentum: 0.95
+    nesterov: true
+    ns_steps: 5
+    weight_decay: 0.01
+    adamw_lr: 0.0003
+  schedule:
+    type: warmup_cosine
+    warmup_fraction: 0.05
+    min_lr_ratio: 0.1
+  max_steps: 20000
+  batch_size: 1
+  grad_accum_steps: 1
+  grad_clip_norm: 1.0
+  router_bias_rate: 0.0
+  moe_aux_coeff: 0.0
+  z_loss_coeff: 0.0001
+  use_gradient_checkpointing: true
+  checkpoint_every_n_layers: 1
+  use_compile: false
+  strict_grad_flow: true
+  eval_every_steps: 500
+  save_every_steps: 2000
+  best_metrics:
+    val/next_token_error_rate: min
+    val/loss: min
+    val/domain_loss/english: min
+    val/domain_loss/code: min
+    val/domain_loss/math: min
+  seed: 42
+  output_dir: outputs/runs/helion_2b_dory_looped
+  model_config: configs/models/helion_2b_dory_looped.yaml
+  train_cache_dir: data/cache/tokens/pretrain_train_4k
+  val_cache_dir: data/cache/tokens/pretrain_val_4k
+  tokenizer_path: outputs/tokenizer_final/tokenizer.json
+  data_mix_config: configs/data/mixes/pretrain.yaml
+  auto_prepare_data: true
+  seq_len: 4096
+  metrics_config: configs/metrics/pretrain.yaml
+  resume_from: null
+  task_evals: []

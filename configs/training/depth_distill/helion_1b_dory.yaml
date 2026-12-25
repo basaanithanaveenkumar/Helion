@@ -1,0 +1,21 @@
+# Depth distillation stage config for Helion 1B Dory 2.0 Looped MoE (k=4 -> k=1).
+student_loops: 1
+teacher_loops: 4
+temperature: 1.0
+distill_weight: 1.0
+ce_weight: 0.0
+lr: 0.0001
+weight_decay: 0.01
+grad_clip_norm: 1.0
+max_steps: 1000
+batch_size: 1
+grad_accum_steps: 1
+precision: bf16
+seed: 42
+output_dir: outputs/runs/helion_1b_dory_depth_distill
+model_config: configs/models/helion_1b_dory_looped.yaml
+init_from: null
+train_cache_dir: data/cache/tokens/pretrain_train
+val_cache_dir: data/cache/tokens/pretrain_val
+seq_len: 8192
+log_every_steps: 50

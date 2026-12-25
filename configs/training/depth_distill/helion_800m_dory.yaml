@@ -1,0 +1,25 @@
+# Depth distillation stage config for Helion 800M Dory looped transformer.
+# Distills a 4-loop teacher (no_grad) into a 1-loop student via temperature-scaled KL divergence.
+model_config: configs/models/helion_800m_dory_looped.yaml
+init_from: null
+
+student_loops: 1
+teacher_loops: 4
+temperature: 1.0
+distill_weight: 1.0
+ce_weight: 0.0
+
+lr: 1.0e-4
+weight_decay: 0.01
+grad_clip_norm: 1.0
+max_steps: 1000
+batch_size: 1
+grad_accum_steps: 1
+precision: bf16
+seed: 42
+
+output_dir: outputs/runs/depth_distill
+train_cache_dir: data/cache/tokens/pretrain_train_4k
+val_cache_dir: data/cache/tokens/pretrain_val_4k
+seq_len: 4096
+log_every_steps: 50
