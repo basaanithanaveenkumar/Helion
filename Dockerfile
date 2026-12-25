@@ -86,4 +86,10 @@ RUN if [ "${INSTALL_FA4}" = "1" ]; then \
         uv pip install --no-build-isolation "flash-attn-4>=4.0.0b1"; \
     fi
 
+# Smart runtime entrypoint: auto-installs FA4 on Hopper/Blackwell (SM90+) GPUs if missing.
+ENV AUTO_INSTALL_FA4=1
+COPY docker/entrypoint.sh /usr/local/bin/helion-entrypoint.sh
+RUN chmod +x /usr/local/bin/helion-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/helion-entrypoint.sh"]
+
 CMD ["helion-train", "--config", "configs/training/pretrain/nano.yaml"]
