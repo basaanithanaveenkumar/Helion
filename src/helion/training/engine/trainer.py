@@ -25,6 +25,7 @@ from helion.training.engine.train_config import TrainConfig
 from helion.training.optimizers import (  # noqa: F401
     AdamW8BitBuilder,
     AdamWBuilder,
+    GrokfastAdamWBuilder,
     Muon8BitBuilder,
     MuonBuilder,
 )
