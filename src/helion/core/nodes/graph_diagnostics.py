@@ -28,7 +28,7 @@ class GraphDiagnostics:
             return
         if isinstance(raw.get("attention_logit_max"), Tensor):
             self.attention_logit_max.append(raw["attention_logit_max"].detach())
-        if isinstance(raw.get("weights"), Tensor):
+        if isinstance(raw.get("weights"), Tensor) and raw["weights"].numel() > 0:
             self.last_attention_weights = raw["weights"].detach()
         if isinstance(raw.get("expert_load"), Tensor):
             self.expert_load.append(raw["expert_load"].detach())

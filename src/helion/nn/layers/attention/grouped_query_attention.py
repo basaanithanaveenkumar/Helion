@@ -28,7 +28,7 @@ class GroupedQueryAttention(AttentionBase):
     )
     output_ports = (
         PortSpec("output", ("B", "T", "D"), "floating"),
-        PortSpec("weights", ("B", "H", "T", "T"), "floating"),
+        PortSpec("weights", ("B", "H", "T", "T"), "floating", optional=True),
         PortSpec("query", ("B", "H", "T", "d"), "floating"),
         PortSpec("key", ("B", "H", "T", "d"), "floating"),
         PortSpec("value", ("B", "H", "T", "d"), "floating"),
@@ -140,21 +140,35 @@ class GroupedQueryAttention(AttentionBase):
         batch_size, seq_len, _ = tokens.shape
         # Step 2: project tokens into query and repeated key/value heads.
         query, key, value = self._project_qkv(tokens)  # (B, H_q, T, d)
-        # Step 3: build causal and optional user masks.
-        causal_mask = (
-            self._build_causal_mask(seq_len, tokens.device, tokens.dtype)
-            if self.is_causal
-            else None
-        )  # (1, 1, T, T) or None
-        user_mask = self._prepare_mask(
-            attention_mask, batch_size, seq_len, tokens.device, tokens.dtype
-        )  # broadcastable (B, H, T, T) or None
-        combined_mask = self._combine_masks(causal_mask, user_mask)
-        # Step 4: compute scaled dot-product attention and project output.
-        scale = 1.0 / math.sqrt(self.head_dim)
-        attended, weights, logit_max = self._compute_attention_with_stats(
-            query, key, value, scale, mask=combined_mask, logit_softcap=self.logit_softcap
-        )  # (B, H_q, T, d), (B, H_q, T, T), ()
+        # Step 3: run fused FA4/FA2/SDPA on CUDA when no external mask or soft-cap is requested.
+        use_fast = (
+            query.is_cuda
+            and attention_mask is None
+            and self.logit_softcap is None
+            and self.fa_dispatch.mode != "off"
+        )
+        if use_fast:
+            drop_p = self.dropout if self.training else 0.0
+            attended = self.fa_dispatch.forward(
+                query, key, value, is_causal=self.is_causal, dropout_p=drop_p
+            )  # (B, H_q, T, d)
+            weights = query.new_empty(0)  # placeholder; fused kernel does not materialize (B,H,T,T)
+            logit_max = query.new_zeros(())  # ()
+        else:
+            causal_mask = (
+                self._build_causal_mask(seq_len, tokens.device, tokens.dtype)
+                if self.is_causal
+                else None
+            )  # (1, 1, T, T) or None
+            user_mask = self._prepare_mask(
+                attention_mask, batch_size, seq_len, tokens.device, tokens.dtype
+            )  # broadcastable (B, H, T, T) or None
+            combined_mask = self._combine_masks(causal_mask, user_mask)
+            scale = 1.0 / math.sqrt(self.head_dim)
+            attended, weights, logit_max = self._compute_attention_with_stats(
+                query, key, value, scale, mask=combined_mask, logit_softcap=self.logit_softcap
+            )  # (B, H_q, T, d), (B, H_q, T, T), ()
+        # Step 4: merge heads, apply optional sigmoid gate, and project output.
         merged = (
             attended.transpose(1, 2).contiguous().view(batch_size, seq_len, self.model_dim)
         )  # (B, T, D)

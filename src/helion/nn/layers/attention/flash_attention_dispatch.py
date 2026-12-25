@@ -100,13 +100,20 @@ class FlashAttentionDispatch:
         is_causal: bool = True,
         dropout_p: float = 0.0,
         window_size: int | None = None,
+        attn_mask: Tensor | None = None,
     ) -> Tensor:
         """Run attention using the selected hardware backend (B, H, T, d) -> (B, H, T, d)."""
         win = (window_size - 1, 0) if (window_size is not None and is_causal) else None
-        if self.backend == "fa4" and query.dtype in (torch.bfloat16, torch.float16):
-            return self._call_flash("flash_attn_4", query, key, value, is_causal, dropout_p, win)
-        if self.backend == "fa2" and query.dtype in (torch.bfloat16, torch.float16):
-            return self._call_flash("flash_attn", query, key, value, is_causal, dropout_p, win)
+        if attn_mask is None and query.dtype in (torch.bfloat16, torch.float16):
+            if self.backend == "fa4":
+                return self._call_flash("flash_attn_4", query, key, value, is_causal, dropout_p, win)  # noqa: E501
+            if self.backend == "fa2":
+                return self._call_flash("flash_attn", query, key, value, is_causal, dropout_p, win)
         return F.scaled_dot_product_attention(
-            query, key, value, dropout_p=dropout_p, is_causal=is_causal
+            query,
+            key,
+            value,
+            attn_mask=attn_mask,
+            dropout_p=dropout_p,
+            is_causal=is_causal if attn_mask is None else False,
         )  # (B, H, T, d)

@@ -29,7 +29,7 @@ class SlidingWindowAttention(AttentionBase):
     )
     output_ports = (
         PortSpec("output", ("B", "T", "D"), "floating"),
-        PortSpec("weights", ("B", "H", "T", "T"), "floating"),
+        PortSpec("weights", ("B", "H", "T", "T"), "floating", optional=True),
         PortSpec("query", ("B", "H", "T", "d"), "floating"),
         PortSpec("key", ("B", "H", "T", "d"), "floating"),
         PortSpec("value", ("B", "H", "T", "d"), "floating"),
@@ -79,6 +79,17 @@ class SlidingWindowAttention(AttentionBase):
             mode=flash_attention, layer_name=f"swa_{window_size}"
         )
 
+    def _build_bool_window_mask(self, seq_len: int, device: torch.device) -> Tensor:
+        """Build compact boolean keep-mask (True=attend) of shape ``(1, 1, T, T)``."""
+        positions = torch.arange(seq_len, device=device)  # (T,)
+        distance = positions[:, None] - positions[None, :]  # (T, T): i - j
+        allowed = (
+            (distance >= 0) & (distance < self.window_size)
+            if self.is_causal
+            else distance.abs() < self.window_size
+        )  # (T, T)
+        return allowed[None, None, :, :]  # (1, 1, T, T)
+
     def _build_window_mask(
         self,
         seq_len: int,
@@ -86,12 +97,7 @@ class SlidingWindowAttention(AttentionBase):
         dtype: torch.dtype,
     ) -> Tensor:
         """Build additive sliding-window mask of shape ``(1, 1, T, T)``."""
-        positions = torch.arange(seq_len, device=device)  # (T,)
-        distance = positions[:, None] - positions[None, :]  # (T, T): i - j
-        if self.is_causal:
-            allowed = (distance >= 0) & (distance < self.window_size)  # (T, T)
-        else:
-            allowed = distance.abs() < self.window_size  # (T, T)
+        allowed = self._build_bool_window_mask(seq_len, device).squeeze(0).squeeze(0)  # (T, T)
         mask = torch.zeros(seq_len, seq_len, device=device, dtype=dtype)  # (T, T)
         return mask.masked_fill(~allowed, float("-inf"))[None, None, :, :]  # (1, 1, T, T)
 
@@ -124,17 +130,38 @@ class SlidingWindowAttention(AttentionBase):
         batch_size, seq_len, _ = tokens.shape
         # Step 2: project tokens into query and repeated key/value heads.
         query, key, value = self._project_qkv(tokens)  # (B, H_q, T, d)
-        # Step 3: build sliding-window mask and combine with optional user mask.
-        window_mask = self._build_window_mask(seq_len, tokens.device, tokens.dtype)  # (1, 1, T, T)
-        user_mask = self._prepare_mask(
-            attention_mask, batch_size, seq_len, tokens.device, tokens.dtype
-        )  # broadcastable (B, H, T, T) or None
-        combined_mask = self._combine_masks(window_mask, user_mask)
-        # Step 4: compute scaled dot-product attention and project output.
-        scale = 1.0 / math.sqrt(self.head_dim)
-        attended, weights = self._compute_attention(
-            query, key, value, scale, mask=combined_mask
-        )  # (B, H_q, T, d), (B, H_q, T, T)
+        # Step 3: run fused FA4/FA2/SDPA on CUDA when no external mask is requested.
+        use_fast = (
+            query.is_cuda and attention_mask is None and self.fa_dispatch.mode != "off"
+        )
+        if use_fast:
+            drop_p = self.dropout if self.training else 0.0
+            attn_mask = (
+                self._build_bool_window_mask(seq_len, tokens.device)
+                if (self.fa_dispatch.backend == "sdpa" and seq_len > self.window_size)
+                else None
+            )  # (1, 1, T, T) bool or None
+            attended = self.fa_dispatch.forward(
+                query,
+                key,
+                value,
+                is_causal=self.is_causal,
+                dropout_p=drop_p,
+                window_size=self.window_size,
+                attn_mask=attn_mask,
+            )  # (B, H_q, T, d)
+            weights = query.new_empty(0)  # placeholder; fused kernel does not materialize (B,H,T,T)
+        else:
+            window_mask = self._build_window_mask(seq_len, tokens.device, tokens.dtype)  # (1,1,T,T)
+            user_mask = self._prepare_mask(
+                attention_mask, batch_size, seq_len, tokens.device, tokens.dtype
+            )  # broadcastable (B, H, T, T) or None
+            combined_mask = self._combine_masks(window_mask, user_mask)
+            scale = 1.0 / math.sqrt(self.head_dim)
+            attended, weights = self._compute_attention(
+                query, key, value, scale, mask=combined_mask
+            )  # (B, H_q, T, d), (B, H_q, T, T)
+        # Step 4: merge heads, apply optional sigmoid gate, and project output.
         merged = (
             attended.transpose(1, 2).contiguous().view(batch_size, seq_len, self.model_dim)
         )  # (B, T, D)

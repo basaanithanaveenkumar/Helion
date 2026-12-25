@@ -39,6 +39,9 @@ class Trainer:
             "total_steps": config.max_steps, "warmup_fraction": config.warmup_fraction,
             "min_lr_ratio": config.min_lr_ratio,
         }
+        if sched_cfg.get("type") == "warmup_cosine":
+            sched_cfg.setdefault("base_lr", opt_cfg.get("lr", config.lr))
+            sched_cfg.setdefault("total_steps", config.max_steps)
         return OPTIMIZERS.build(opt_cfg).build(self.model), SCHEDULES.build(sched_cfg)
 
     def __init__(
