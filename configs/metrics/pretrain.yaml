@@ -63,6 +63,12 @@ metrics:
     every_n_steps: 2000
     params:
       window_steps: 2000
+  - type: sample_window_time
+    log_console: true
+    log_tensorboard: true
+    every_n_steps: 500
+    params:
+      window_samples: 1000
   # --- Tier 2: Internal Stability & Quantization Probes (every 250-500 steps) ---
   - type: attention_logit_max
     log_console: false

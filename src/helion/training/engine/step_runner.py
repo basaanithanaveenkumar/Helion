@@ -195,5 +195,6 @@ class StepRunner:
             "grad_norm": grad_norm, "update_norm": lr * eff_norm, "weight_norm": weight_norm,
             "lr": lr, "step_time_seconds": max(1e-9, time.perf_counter() - t0),
             "data_wait_seconds": wait_total, "num_active_params": self.num_params,
+            "num_samples": int(merged["loss_mask"].shape[0]),
         }
         return merged["loss"], batch_outputs, probe_res, merged["last_attn"]
