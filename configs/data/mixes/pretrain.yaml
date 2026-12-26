@@ -25,6 +25,8 @@ stages:
     fraction: 1.0
   - dataset: ultradata_math
     fraction: 1.0
+  - dataset: starcoderdata_python
+    fraction: 1.0
 validation:
   split: validation
   held_out_fraction: 0.005
@@ -56,3 +58,5 @@ validation:
     domain: code
   - dataset: ultradata_math
     domain: math
+  - dataset: starcoderdata_python
+    domain: code
