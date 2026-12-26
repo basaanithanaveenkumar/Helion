@@ -1,4 +1,4 @@
-# Note: verify exact HF license_field names when streaming online.
+# Verified online: metadata.license holds values like 'MIT'.
 type: hf_text
 name: github_archive_filtered
 hf_repo: common-pile/github_archive_filtered
@@ -7,7 +7,7 @@ split: train
 text_field: text
 domain: code
 license: apache-2.0
-license_field: metadata.detected_licenses
+license_field: metadata.license
 requires_attribution: false
 filters:
   allowed_record_licenses:

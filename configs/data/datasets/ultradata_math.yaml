@@ -1,10 +1,10 @@
-# Note: verify exact HF text_field name when streaming online.
+# Verified online: UltraData-Math-L2-preview uses 'content' column (split='train').
 type: hf_text
 name: ultradata_math
 hf_repo: openbmb/UltraData-Math
-subset: null
+subset: UltraData-Math-L2-preview
 split: train
-text_field: text
+text_field: content
 domain: math
 license: apache-2.0
 requires_attribution: false
