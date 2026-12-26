@@ -29,6 +29,34 @@ stages:
     fraction: 1.0
   - dataset: the_stack_dedup_python_permissive
     fraction: 1.0
+  - dataset: nemotron_code_concepts
+    fraction: 1.0
+  - dataset: nemotron_unconditional_algo
+    fraction: 1.0
+  - dataset: swallow_code_v2
+    fraction: 1.0
+  - dataset: ultradata_code_l2_py
+    fraction: 1.0
+  - dataset: starcoderdata_cpp
+    fraction: 1.0
+  - dataset: starcoderdata_c
+    fraction: 1.0
+  - dataset: starcoderdata_rust
+    fraction: 1.0
+  - dataset: starcoderdata_go
+    fraction: 1.0
+  - dataset: starcoderdata_typescript
+    fraction: 1.0
+  - dataset: starcoderdata_javascript
+    fraction: 1.0
+  - dataset: starcoderdata_shell
+    fraction: 1.0
+  - dataset: starcoderdata_sql
+    fraction: 1.0
+  - dataset: starcoderdata_github_issues
+    fraction: 1.0
+  - dataset: starcoderdata_jupyter
+    fraction: 1.0
 validation:
   split: validation
   held_out_fraction: 0.005
@@ -63,4 +91,32 @@ validation:
   - dataset: starcoderdata_python
     domain: code
   - dataset: the_stack_dedup_python_permissive
+    domain: code
+  - dataset: nemotron_code_concepts
+    domain: code
+  - dataset: nemotron_unconditional_algo
+    domain: code
+  - dataset: swallow_code_v2
+    domain: code
+  - dataset: ultradata_code_l2_py
+    domain: code
+  - dataset: starcoderdata_cpp
+    domain: code
+  - dataset: starcoderdata_c
+    domain: code
+  - dataset: starcoderdata_rust
+    domain: code
+  - dataset: starcoderdata_go
+    domain: code
+  - dataset: starcoderdata_typescript
+    domain: code
+  - dataset: starcoderdata_javascript
+    domain: code
+  - dataset: starcoderdata_shell
+    domain: code
+  - dataset: starcoderdata_sql
+    domain: code
+  - dataset: starcoderdata_github_issues
+    domain: code
+  - dataset: starcoderdata_jupyter
     domain: code

@@ -1,0 +1,11 @@
+# Verified live: ungated, apache-2.0 (UltraData-Code-L2 split='py', 'content' column).
+type: hf_text
+name: ultradata_code_l2_py
+hf_repo: openbmb/UltraData-Code
+subset: UltraData-Code-L2
+split: py
+text_field: content
+domain: code
+license: apache-2.0
+requires_attribution: false
+filters: {}

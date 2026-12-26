@@ -1,0 +1,13 @@
+# Verified online: gated=auto (HF_TOKEN required); pre-filtered permissive by BigCode.
+type: hf_text
+name: starcoderdata_cpp
+hf_repo: bigcode/starcoderdata
+subset: null
+split: train
+data_dir: cpp
+text_field: content
+domain: code
+license: apache-2.0
+requires_attribution: false
+requires_hf_token: true
+filters: {}

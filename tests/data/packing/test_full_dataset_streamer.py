@@ -14,7 +14,7 @@ from helion.data.packing.rolling_producer import RollingProducer
 
 
 def test_reads_pretrain_mix_full_mode_and_twelve_datasets() -> None:
-    """Real pretrain.yaml has mode=full, all 13 permissive datasets, and 0.5% validation."""
+    """Real pretrain.yaml has mode=full, all 27 permissive datasets, and 0.5% validation."""
     mix_path = Path("configs/data/mixes/pretrain.yaml")
     raw = yaml.safe_load(mix_path.read_text(encoding="utf-8"))
     assert raw["mode"] == "full"
@@ -34,6 +34,20 @@ def test_reads_pretrain_mix_full_mode_and_twelve_datasets() -> None:
         "ultradata_math",
         "starcoderdata_python",
         "the_stack_dedup_python_permissive",
+        "nemotron_code_concepts",
+        "nemotron_unconditional_algo",
+        "swallow_code_v2",
+        "ultradata_code_l2_py",
+        "starcoderdata_cpp",
+        "starcoderdata_c",
+        "starcoderdata_rust",
+        "starcoderdata_go",
+        "starcoderdata_typescript",
+        "starcoderdata_javascript",
+        "starcoderdata_shell",
+        "starcoderdata_sql",
+        "starcoderdata_github_issues",
+        "starcoderdata_jupyter",
     ]
     assert streamer.held_out_fraction == pytest.approx(0.005)
 
