@@ -66,3 +66,14 @@ def test_warmup_cosine_invalid_parameters() -> None:
         WarmupCosine(base_lr=1e-3, total_steps=10, warmup_fraction=1.0)
     with pytest.raises((ValueError, ConfigSchemaError)):
         WarmupCosine(base_lr=1e-3, total_steps=10, min_lr_ratio=1.5)
+
+
+def test_warmup_cosine_none_total_steps_holds_base_lr() -> None:
+    """total_steps=None holds base_lr constant for unknown-length streaming epochs."""
+    sched = WarmupCosine(base_lr=5e-4, total_steps=None, warmup_fraction=0.1, min_lr_ratio=0.1)
+    assert sched.get_lr(0) == pytest.approx(5e-4)
+    assert sched.get_lr(1000) == pytest.approx(5e-4)
+    restored = WarmupCosine(base_lr=1e-4, total_steps=10)
+    restored.load_state_dict(sched.state_dict())
+    assert restored.total_steps is None
+    assert restored.get_lr(50) == pytest.approx(5e-4)

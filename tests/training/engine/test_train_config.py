@@ -81,3 +81,30 @@ def test_train_config_from_yaml_rejects_duplicate_or_unknown_keys(tmp_path: Path
     bad_yaml.write_text("precision: fp8\n", encoding="utf-8")
     with pytest.raises((ConfigSchemaError, ValidationError)):
         TrainConfig.from_yaml(bad_yaml)
+
+
+def test_train_config_allows_null_max_steps_only_with_num_epochs() -> None:
+    """max_steps=None is valid when num_epochs is set and rejected otherwise."""
+    cfg = TrainConfig(max_steps=None, num_epochs=1)
+    assert cfg.max_steps is None
+    assert cfg.num_epochs == 1
+    with pytest.raises((ValidationError, ConfigSchemaError)):
+        TrainConfig(max_steps=None, num_epochs=None)
+
+
+def test_elr_looped_pretrain_configs_full_epoch_and_ckpt_intervals() -> None:
+    """5B/7B/8B ELR pretrain configs run 1 full epoch with 5B ckpt=2 and 8B ckpt=1."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    expected = {
+        "helion_5b_elr_looped.yaml": 2,
+        "helion_7b_elr_looped.yaml": None,
+        "helion_8b_elr_looped.yaml": 1,
+    }
+    for name, ckpt_n in expected.items():
+        raw = RecipeRunner().load_recipe(f"configs/training/pretrain/{name}")
+        cfg = TrainConfig(**raw["training"])
+        assert cfg.max_steps is None
+        assert cfg.num_epochs == 1
+        if ckpt_n is not None:
+            assert cfg.checkpoint_every_n_layers == ckpt_n

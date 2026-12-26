@@ -208,3 +208,42 @@ def test_trainer_pure_bf16_casts_weights_and_validates_precision(tmp_path: Path)
         config=ok_cfg, model=_build_tiny_lm(), train_loader=train_loader, device="cpu"
     )
     assert all(p.dtype == torch.bfloat16 for p in trainer.model.parameters())
+
+
+def test_trainer_streaming_epoch_with_null_max_steps_runs_to_eof(tmp_path: Path) -> None:
+    """Streaming loader without __len__ runs until EOF when max_steps=None and num_epochs=1."""
+    batches = [
+        {
+            "input_ids": torch.randint(0, 544, (2, 8)),
+            "labels": torch.randint(0, 544, (2, 8)),
+        }
+        for _ in range(3)
+    ]
+
+    class _StreamingStub:
+        def __init__(self) -> None:
+            self.dataset = None
+            self.last_wait_seconds = 0.0
+            self.epoch = 0
+
+        def __iter__(self) -> Any:
+            return iter(batches)
+
+        def set_epoch(self, epoch: int) -> None:
+            self.epoch = epoch
+
+        def state_dict(self) -> dict[str, int]:
+            return {"epoch": self.epoch}
+
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=None,
+        num_epochs=1,
+        batch_size=2,
+        output_dir=str(tmp_path / "stream_out"),
+        use_mixed_depth_loops=True,
+    )
+    res = Trainer(
+        config=cfg, model=_build_tiny_lm(), train_loader=_StreamingStub(), device="cpu"  # type: ignore[arg-type]
+    ).train()
+    assert res["final_step"] == 3

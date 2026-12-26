@@ -60,7 +60,7 @@ class Trainer:
             return len(loader.dataset) * self.config.seq_len
         return None
 
-    def _resolve_total_steps(self, config: TrainConfig, loader: PretrainLoader) -> int:
+    def _resolve_total_steps(self, config: TrainConfig, loader: PretrainLoader) -> int | None:
         if config.num_epochs is not None and hasattr(loader, "__len__"):
             steps_per_epoch = max(1, len(loader) // max(1, config.grad_accum_steps))
             return max(1, int(round(config.num_epochs * steps_per_epoch)))
@@ -183,7 +183,9 @@ class Trainer:
         last_grads: dict[str, float] = {}
         last_attn, final_step = None, start_step
         step = start_step
-        while self._stop_on_stream_eof or step < self.total_steps:
+        while self._stop_on_stream_eof or (
+            self.total_steps is not None and step < self.total_steps
+        ):
             step += 1
             try:
                 loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
@@ -241,8 +243,9 @@ class Trainer:
         self.metric_suite.start()
         start_step = self._restore(self.config.resume_from) if self.config.resume_from else 0
         ModelSummaryLogger.log_startup(self.model, self.config)
+        horizon = self.total_steps if self.total_steps is not None else "EOF"
         logger.info(
-            f"Starting Helion training from step {start_step} to {self.total_steps} "
+            f"Starting Helion training from step {start_step} to {horizon} "
             f"(dataset unique tokens={self.dataset_unique_tokens})."
         )
         try:

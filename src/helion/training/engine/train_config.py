@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import ConfigDict, Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError, model_validator
 
 from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
@@ -28,7 +28,7 @@ class TrainConfig(StrictModel):
     flash_attention: Literal["auto", "fa4", "fa2", "sdpa", "off"] | None = None
     optimizer: dict[str, Any] | None = None
     schedule: dict[str, Any] | None = None
-    max_steps: int = Field(default=1000, ge=1)
+    max_steps: int | None = Field(default=1000, ge=1)
     num_epochs: float | None = Field(default=None, gt=0.0)
     batch_size: int = Field(default=4, ge=1)
     grad_accum_steps: int = Field(default=1, ge=1)
@@ -75,6 +75,13 @@ class TrainConfig(StrictModel):
     strict_grad_flow: bool = True
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _require_stop_criterion(self) -> "TrainConfig":
+        """Require either ``max_steps`` or ``num_epochs`` so training can terminate."""
+        if self.max_steps is None and self.num_epochs is None:
+            raise ValueError("At least one of max_steps or num_epochs must be set.")
+        return self
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "TrainConfig":

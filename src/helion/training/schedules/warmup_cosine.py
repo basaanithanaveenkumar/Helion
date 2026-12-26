@@ -14,14 +14,14 @@ class WarmupCosine:
     def __init__(
         self,
         base_lr: float,
-        total_steps: int,
+        total_steps: int | None,
         warmup_fraction: float = 0.1,
         min_lr_ratio: float = 0.1,
     ) -> None:
-        """Validate schedule parameters."""
+        """Validate schedule parameters (``total_steps=None`` holds ``base_lr`` constant)."""
         if base_lr <= 0.0:
             raise ValueError(f"base_lr must be > 0, got {base_lr}.")
-        if total_steps < 1:
+        if total_steps is not None and total_steps < 1:
             raise ValueError(f"total_steps must be >= 1, got {total_steps}.")
         if not 0.0 <= warmup_fraction < 1.0:
             raise ValueError(f"warmup_fraction must be in [0, 1), got {warmup_fraction}.")
@@ -37,6 +37,8 @@ class WarmupCosine:
         """Return learning rate for 0-based ``step``."""
         if step < 0:
             raise ValueError(f"step must be >= 0, got {step}.")
+        if self.total_steps is None:
+            return self.base_lr
         min_lr = self.base_lr * self.min_lr_ratio
         warmup_steps = int(round(self.total_steps * self.warmup_fraction))
         if warmup_steps > 0 and step < warmup_steps:
@@ -62,7 +64,7 @@ class WarmupCosine:
         self.last_step = step
         return lr
 
-    def state_dict(self) -> dict[str, float | int]:
+    def state_dict(self) -> dict[str, float | int | None]:
         """Return serializable schedule state."""
         return {
             "base_lr": self.base_lr,
@@ -72,10 +74,11 @@ class WarmupCosine:
             "last_step": self.last_step,
         }
 
-    def load_state_dict(self, state: dict[str, float | int]) -> None:
+    def load_state_dict(self, state: dict[str, float | int | None]) -> None:
         """Restore schedule state."""
         self.base_lr = float(state["base_lr"])
-        self.total_steps = int(state["total_steps"])
+        total = state["total_steps"]
+        self.total_steps = int(total) if total is not None else None
         self.warmup_fraction = float(state["warmup_fraction"])
         self.min_lr_ratio = float(state["min_lr_ratio"])
         self.last_step = int(state.get("last_step", 0))

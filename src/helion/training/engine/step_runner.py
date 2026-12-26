@@ -52,9 +52,10 @@ class StepRunner:
         if self.config.mixed_depth_mode == "alternating":
             phase = ((step - 1) // self.config.mixed_depth_phase_steps) % 2
             return 1 if phase == 0 else self._loop_rng.randint(1, int(self.model.max_loops))
-        warmup_end = self.total_steps * self.config.mixed_depth_warmup_fraction
-        if step <= warmup_end:
-            return 1
+        if self.total_steps is not None:
+            warmup_end = self.total_steps * self.config.mixed_depth_warmup_fraction
+            if step <= warmup_end:
+                return 1
         k_max, p1 = int(self.model.max_loops), self.config.mixed_depth_k1_prob
         if p1 is not None and k_max > 1:
             return 1 if self._loop_rng.random() < p1 else self._loop_rng.randint(2, k_max)
