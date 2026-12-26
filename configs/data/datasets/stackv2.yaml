@@ -1,4 +1,4 @@
-# Note: verify exact HF license_field names when streaming online.
+# Verified from HF README: per-document license is metadata.license (Blue Oak Council certified).
 type: hf_text
 name: stackv2
 hf_repo: common-pile/stackv2
@@ -7,7 +7,7 @@ split: train
 text_field: text
 domain: code
 license: apache-2.0
-license_field: metadata.detected_licenses
+license_field: metadata.license
 requires_attribution: false
 filters:
   allowed_record_licenses:

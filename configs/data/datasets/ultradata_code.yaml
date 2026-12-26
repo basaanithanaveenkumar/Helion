@@ -1,10 +1,10 @@
-# Note: verify exact HF text_field name when streaming online.
+# Verified via HF Datasets Server: UltraData-Code-L3 split='py' uses 'content' column.
 type: hf_text
 name: ultradata_code
 hf_repo: openbmb/UltraData-Code
-subset: null
-split: train
-text_field: text
+subset: UltraData-Code-L3
+split: py
+text_field: content
 domain: code
 license: apache-2.0
 requires_attribution: false
