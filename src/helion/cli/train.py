@@ -1,8 +1,10 @@
 """CLI entry point ``helion-train`` for launching and resuming pretraining runs."""
 
 import argparse
-import threading
+import multiprocessing as mp
 from collections.abc import Sequence
+from multiprocessing.process import BaseProcess
+from multiprocessing.synchronize import Event as MpEvent
 from pathlib import Path
 
 import torch
@@ -68,29 +70,52 @@ def _load_train_config(path: str | Path) -> TrainConfig:
     return TrainConfig.from_yaml(yaml_path)
 
 
-def _build_rolling_train_loader(
-    cfg: TrainConfig,
-) -> tuple[RollingBatchLoader, threading.Event, threading.Thread]:
-    """Start a background ``RollingProducer`` and return a paired ``RollingBatchLoader``."""
-    tok = HelionTokenizer.load(cfg.tokenizer_path)
-    streamer = FullDatasetStreamer(cfg.data_mix_config)
+def _run_rolling_producer(
+    tokenizer_path: str,
+    data_mix_config: str,
+    cache_dir: str,
+    budget_gb: float,
+    shard_tokens: int,
+    poll_seconds: float,
+    seed: int,
+    stop_event: MpEvent,
+) -> None:
+    """Entry point for the isolated OS process running ``RollingProducer``."""
+    tok = HelionTokenizer.load(tokenizer_path)
+    streamer = FullDatasetStreamer(data_mix_config)
     sources = streamer.build_sources(split="train")
     producer = RollingProducer(
-        cache_dir=cfg.train_cache_dir,
-        budget_gb=cfg.rolling_budget_gb,
-        shard_tokens=cfg.rolling_shard_tokens,
-        poll_seconds=cfg.rolling_poll_seconds,
-        seed=cfg.seed,
+        cache_dir=cache_dir,
+        budget_gb=budget_gb,
+        shard_tokens=shard_tokens,
+        poll_seconds=poll_seconds,
+        seed=seed,
     )
-    stop_event = threading.Event()
     eos_id = getattr(tok, "eos_id", None)
-    thread = threading.Thread(
-        target=producer.produce,
-        args=(sources, tok.encode),
-        kwargs={"eos_id": eos_id, "stop_event": stop_event},
+    producer.produce(sources, tok.encode, eos_id=eos_id, stop_event=stop_event)
+
+
+def _build_rolling_train_loader(
+    cfg: TrainConfig,
+) -> tuple[RollingBatchLoader, MpEvent, BaseProcess]:
+    """Start an independent ``RollingProducer`` process and paired ``RollingBatchLoader``."""
+    ctx = mp.get_context("spawn")
+    stop_event = ctx.Event()
+    proc = ctx.Process(
+        target=_run_rolling_producer,
+        args=(
+            cfg.tokenizer_path,
+            cfg.data_mix_config,
+            cfg.train_cache_dir,
+            cfg.rolling_budget_gb,
+            cfg.rolling_shard_tokens,
+            cfg.rolling_poll_seconds,
+            cfg.seed,
+            stop_event,
+        ),
         daemon=True,
     )
-    thread.start()
+    proc.start()
     rolling_ds = RollingTokenDataset(
         cache_dir=cfg.train_cache_dir,
         seq_len=cfg.seq_len + 1,
@@ -103,7 +128,7 @@ def _build_rolling_train_loader(
         prefetch_batches=cfg.rolling_prefetch_batches,
         pin_memory=torch.cuda.is_available(),
     )
-    return loader, stop_event, thread
+    return loader, stop_event, proc
 
 
 def _run_train_cli(argv: Sequence[str] | None = None) -> int:
@@ -121,14 +146,14 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     if not cfg.model_config_path:
         raise ConfigSchemaError("TrainConfig must specify 'model_config'.")
     model = _load_model_from_yaml(cfg.model_config_path)
-    stop_event: threading.Event | None = None
-    producer_thread: threading.Thread | None = None
+    stop_event: MpEvent | None = None
+    producer_proc: BaseProcess | None = None
     if cfg.use_rolling_cache:
         logger.info(
-            f"Enabling rolling full-dataset cache at '{cfg.train_cache_dir}' "
+            f"Enabling rolling full-dataset cache process at '{cfg.train_cache_dir}' "
             f"(budget={cfg.rolling_budget_gb}GB, shard_tokens={cfg.rolling_shard_tokens})."
         )
-        train_loader, stop_event, producer_thread = _build_rolling_train_loader(cfg)
+        train_loader, stop_event, producer_proc = _build_rolling_train_loader(cfg)
     else:
         if cfg.auto_prepare_data:
             PretrainPreparer(
@@ -171,8 +196,11 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     finally:
         if stop_event is not None:
             stop_event.set()
-        if producer_thread is not None:
-            producer_thread.join(timeout=5.0)
+        if producer_proc is not None:
+            producer_proc.join(timeout=5.0)
+            if producer_proc.is_alive():
+                producer_proc.terminate()
+                producer_proc.join(timeout=2.0)
     logger.info(f"Training completed at step {summary['final_step']} -> {summary['ckpt_dir']}.")
     return 0
 
