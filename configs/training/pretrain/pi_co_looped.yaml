@@ -39,7 +39,7 @@ training:
     type: warmup_cosine
     warmup_fraction: 0.05
     min_lr_ratio: 0.1
-  max_steps: 20000
+  max_steps: null
   num_epochs: 1
   batch_size: 2
   grad_accum_steps: 4
@@ -66,6 +66,9 @@ training:
   val_cache_dir: data/cache/tokens/pretrain_val
   tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
   data_mix_config: configs/data/mixes/pretrain.yaml
+  use_rolling_cache: true
+  rolling_budget_gb: 50.0
+  rolling_shard_tokens: 4000000
   auto_prepare_data: true
   seq_len: 8192
   metrics_config: configs/metrics/pretrain.yaml

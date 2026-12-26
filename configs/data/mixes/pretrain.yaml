@@ -29,7 +29,7 @@ stages:
     fraction: 1.0
 validation:
   split: validation
-  held_out_fraction: 0.02
+  held_out_fraction: 0.0
   cache_dir: data/cache/tokens/pretrain_val
   domains:
   - english

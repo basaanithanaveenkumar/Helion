@@ -93,18 +93,31 @@ def test_train_config_allows_null_max_steps_only_with_num_epochs() -> None:
 
 
 def test_elr_looped_pretrain_configs_full_epoch_and_ckpt_intervals() -> None:
-    """5B/7B/8B ELR pretrain configs run 1 full epoch with 5B ckpt=2 and 8B ckpt=1."""
+    """All full pretrain configs stream 100% for 1 epoch; 5B ckpt=2 and 8B ckpt=1."""
     from helion.core.nodes.recipe_runner import RecipeRunner
 
-    expected = {
-        "helion_5b_elr_looped.yaml": 2,
-        "helion_7b_elr_looped.yaml": None,
-        "helion_8b_elr_looped.yaml": 1,
-    }
-    for name, ckpt_n in expected.items():
+    full_configs = (
+        "config.yaml",
+        "helion_800m.yaml",
+        "helion_800m_elr_looped.yaml",
+        "helion_800m_elr_looped_alternating.yaml",
+        "helion_1b_elr_looped.yaml",
+        "helion_2b_elr_looped.yaml",
+        "helion_5b_elr_looped.yaml",
+        "helion_7b_elr_looped.yaml",
+        "helion_8b_elr_looped.yaml",
+        "pi_co.yaml",
+        "pi_co_looped.yaml",
+        "pi_co_moe.yaml",
+        "pi_co_moe_looped.yaml",
+    )
+    for name in full_configs:
         raw = RecipeRunner().load_recipe(f"configs/training/pretrain/{name}")
         cfg = TrainConfig(**raw["training"])
-        assert cfg.max_steps is None
-        assert cfg.num_epochs == 1
-        if ckpt_n is not None:
-            assert cfg.checkpoint_every_n_layers == ckpt_n
+        assert cfg.max_steps is None, name
+        assert cfg.num_epochs == 1, name
+        assert cfg.use_rolling_cache is True, name
+    raw_5b = RecipeRunner().load_recipe("configs/training/pretrain/helion_5b_elr_looped.yaml")
+    raw_8b = RecipeRunner().load_recipe("configs/training/pretrain/helion_8b_elr_looped.yaml")
+    assert TrainConfig(**raw_5b["training"]).checkpoint_every_n_layers == 2
+    assert TrainConfig(**raw_8b["training"]).checkpoint_every_n_layers == 1

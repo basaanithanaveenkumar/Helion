@@ -37,7 +37,7 @@ training:
     type: warmup_cosine
     warmup_fraction: 0.05
     min_lr_ratio: 0.1
-  max_steps: 100000
+  max_steps: null
   num_epochs: 1
   batch_size: 1
   grad_accum_steps: 1
@@ -62,6 +62,10 @@ training:
   model_config: configs/models/helion_1b.yaml
   train_cache_dir: data/cache/tokens/pretrain_train
   val_cache_dir: data/cache/tokens/pretrain_val
+  data_mix_config: configs/data/mixes/pretrain.yaml
+  use_rolling_cache: true
+  rolling_budget_gb: 50.0
+  rolling_shard_tokens: 4000000
   metrics_config: configs/metrics/pretrain.yaml
   resume_from: null
   task_evals: []
