@@ -49,7 +49,7 @@ training:
   checkpoint_every_n_layers: 1
   use_compile: false
   strict_grad_flow: true
-  eval_every_steps: 20000
+  eval_every_steps: 1000000
   save_every_steps: 10000
   best_metrics:
     val/next_token_error_rate: min

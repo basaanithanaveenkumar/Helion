@@ -14,7 +14,7 @@ from helion.data.packing.rolling_producer import RollingProducer
 
 
 def test_reads_pretrain_mix_full_mode_and_twelve_datasets() -> None:
-    """Real pretrain.yaml has mode=full, all 12 datasets, and 0% held-out validation."""
+    """Real pretrain.yaml has mode=full, all 12 datasets, and 0.5% held-out validation."""
     mix_path = Path("configs/data/mixes/pretrain.yaml")
     raw = yaml.safe_load(mix_path.read_text(encoding="utf-8"))
     assert raw["mode"] == "full"
@@ -34,7 +34,7 @@ def test_reads_pretrain_mix_full_mode_and_twelve_datasets() -> None:
         "ultradata_math",
         "proof_pile_2_algebraic_stack",
     ]
-    assert streamer.held_out_fraction == pytest.approx(0.0)
+    assert streamer.held_out_fraction == pytest.approx(0.005)
 
 
 def test_deterministic_98_2_split_with_zero_dropping(tmp_path: Path) -> None:

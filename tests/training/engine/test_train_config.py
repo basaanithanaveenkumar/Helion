@@ -117,6 +117,7 @@ def test_elr_looped_pretrain_configs_full_epoch_and_ckpt_intervals() -> None:
         assert cfg.max_steps is None, name
         assert cfg.num_epochs == 1, name
         assert cfg.use_rolling_cache is True, name
+        assert cfg.eval_every_steps == 1_000_000, name
     raw_5b = RecipeRunner().load_recipe("configs/training/pretrain/helion_5b_elr_looped.yaml")
     raw_8b = RecipeRunner().load_recipe("configs/training/pretrain/helion_8b_elr_looped.yaml")
     assert TrainConfig(**raw_5b["training"]).checkpoint_every_n_layers == 2
