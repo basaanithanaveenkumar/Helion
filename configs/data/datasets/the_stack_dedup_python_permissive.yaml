@@ -1,0 +1,22 @@
+# Verified online: gated=auto (HF_TOKEN required); filtered per file via max_stars_repo_licenses.
+type: hf_text
+name: the_stack_dedup_python_permissive
+hf_repo: bigcode/the-stack-dedup
+data_dir: data/python
+split: train
+text_field: content
+domain: code
+license: apache-2.0
+license_field: max_stars_repo_licenses
+enabled: true
+requires_attribution: false
+requires_hf_token: true
+filters:
+  allowed_record_licenses:
+    - mit
+    - apache-2.0
+    - bsd-2-clause
+    - bsd-3-clause
+    - isc
+    - unlicense
+    - 0bsd
