@@ -42,7 +42,7 @@ training:
   max_steps: null
   num_epochs: 1
   batch_size: 1
-  grad_accum_steps: 8
+  grad_accum_steps: 1
   grad_clip_norm: 1.0
   router_bias_rate: 0.001
   moe_aux_coeff: 0.0
