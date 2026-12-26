@@ -81,9 +81,21 @@ class FlashAttentionDispatch:
             else:
                 logger.info(f"[{layer_name}] Picked FlashAttention-2 (SM{major}{minor}).")
             return "fa2"
+        flash_sdp = bool(
+            major >= 8
+            and hasattr(torch.backends, "cuda")
+            and torch.backends.cuda.flash_sdp_enabled()
+        )
+        if flash_sdp:
+            logger.info(
+                f"[{layer_name}] Picked PyTorch SDPA (built-in FlashAttention-2 kernels "
+                f"enabled on SM{major}{minor}; fa4={has_fa4}, fa2={has_fa2})."
+            )
+            return "sdpa"
         logger.warning(
             f"[{layer_name}] FlashAttention dropped on SM{major}{minor} "
-            f"(mode={mode}, fa4={has_fa4}, fa2={has_fa2}); falling back to SDPA."
+            f"(mode={mode}, fa4={has_fa4}, fa2={has_fa2}, flash_sdp={flash_sdp}); "
+            f"falling back to SDPA."
         )
         return "sdpa"
 
