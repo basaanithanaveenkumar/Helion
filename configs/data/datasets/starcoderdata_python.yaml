@@ -1,4 +1,5 @@
-# Note: gated=auto; accept agreement on Hugging Face and pass HF_TOKEN.
+# Verified online: gated=auto; pre-filtered permissive by BigCode.
+# Exposes ['max_stars_repo_path', 'max_stars_repo_name', 'max_stars_count', 'id', 'content'].
 type: hf_text
 name: starcoderdata_python
 hf_repo: bigcode/starcoderdata
@@ -8,16 +9,6 @@ data_dir: python
 text_field: content
 domain: code
 license: apache-2.0
-license_field: max_stars_repo_licenses
 requires_attribution: false
 requires_hf_token: true
-filters:
-  allowed_record_licenses:
-    - cc0
-    - 0bsd
-    - mit
-    - apache-2.0
-    - bsd-2-clause
-    - bsd-3-clause
-    - isc
-    - unlicense
+filters: {}
