@@ -42,3 +42,19 @@ def test_sdpa_bool_attn_mask_matches_causal() -> None:
     out_causal = dispatch.forward(q, k, v, is_causal=True)
     out_masked = dispatch.forward(q, k, v, is_causal=True, attn_mask=causal_bool)
     torch.testing.assert_close(out_masked, out_causal, atol=1e-6, rtol=1e-6)
+
+
+def test_swa_masked_sdpa_warns_once() -> None:
+    """SWA masked fallback logs a warning once when standalone FA2/FA4 is unavailable."""
+    messages: list[str] = []
+    hid = logger.add(messages.append, format="{message}")
+    try:
+        dispatch = FlashAttentionDispatch(torch.device("cpu"), mode="sdpa", layer_name="swa_1024")
+        q = torch.randn(1, 2, 4, 8)
+        mask = torch.tril(torch.ones(4, 4, dtype=torch.bool))[None, None, :, :]
+        dispatch.forward(q, q, q, is_causal=True, window_size=2, attn_mask=mask)
+        dispatch.forward(q, q, q, is_causal=True, window_size=2, attn_mask=mask)
+    finally:
+        logger.remove(hid)
+    warnings = [m for m in messages if "requires standalone flash-attn" in m and "swa_1024" in m]
+    assert len(warnings) == 1

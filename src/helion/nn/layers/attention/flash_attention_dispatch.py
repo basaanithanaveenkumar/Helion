@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from loguru import logger
 from torch import Tensor
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 _VALID_MODES = ("auto", "fa4", "fa2", "sdpa", "off")
 
@@ -27,6 +28,17 @@ class FlashAttentionDispatch:
         self.mode = norm_mode
         self.layer_name = layer_name
         self.backend = self.select_backend(device, mode=norm_mode, layer_name=layer_name)
+        self._warned_swa_fallback = False
+
+    @staticmethod
+    def _sdpa_flash_available(query: Tensor) -> bool:
+        return bool(
+            query.is_cuda
+            and query.dtype in (torch.bfloat16, torch.float16)
+            and torch.cuda.get_device_capability(query.device)[0] >= 8
+            and hasattr(torch.backends, "cuda")
+            and torch.backends.cuda.flash_sdp_enabled()
+        )
 
     @staticmethod
     def _normalize_mode(mode: str | bool) -> str:
@@ -135,6 +147,23 @@ class FlashAttentionDispatch:
                 return self._call_flash(mod_name, query, key, value, is_causal, dropout_p, win)
             if self.backend == "fa2":
                 return self._call_flash("flash_attn", query, key, value, is_causal, dropout_p, win)
+        if window_size is not None and attn_mask is not None and not self._warned_swa_fallback:
+            self._warned_swa_fallback = True
+            logger.warning(
+                f"[{self.layer_name}] SWA (window_size={window_size}) requires standalone "
+                f"flash-attn (FA2) or flash-attn-4 (FA4) for native FlashAttention; "
+                f"falling back to non-flash SDPA."
+            )
+        if attn_mask is None and self.mode != "off" and self._sdpa_flash_available(query):
+            with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+                return F.scaled_dot_product_attention(
+                    query,
+                    key,
+                    value,
+                    attn_mask=None,
+                    dropout_p=dropout_p,
+                    is_causal=is_causal,
+                )  # (B, H, T, d)
         return F.scaled_dot_product_attention(
             query,
             key,
