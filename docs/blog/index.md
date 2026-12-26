@@ -40,3 +40,5 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
     Covers `helion_800m_bf16_muon8bit.yaml` and `Muon8Bit` inspired by `bitsandbytes` issue #1973 (`13.63 GB` vs `23.73 GB` allocated, `−43%`, `−26%` peak on `Qwen3-4B-Base` `bf16`), Newton-Schulz orthogonalization, and local MIT packages `ext_pkgs/bitsandbytes` and `thirdparty/grokfast`.
 18. **[Benchmarking Helion's 60 GB SuperBPE-64k Tokenizer](super_bpe_64k_benchmark.md)**
     Documents the 60 GB (`20 GB × 3`) tokenizer comparison (`super_bpe_64k_60gb`: `5.4332` EN / `4.2696` Code / `3.9534` Math B/tok; `+15.6% / +9.0% / +12.7%` vs 15 GB baseline), the 256 reserved special tokens, freezing under `artifacts/tokenizer/super_bpe_64k/`, and the `tekken_64k_60gb` code regression.
+19. **[4,000-Step Optimizer & Precision Ablation on `helion_800m`](ablation_4000_results.md)**
+    Side-by-side RTX 3060 `12 GB` results for `pure_bf16_kahan_8bit` (`val/loss=7.0658`, `2,067 tok/s`), `bf16_adamw8bit` (`7.0833`, `10,216 MB`), `bf16_muon8bit` (`8,490 MB`, `train/loss_ce=3.1872`), and `bf16_grokfast` (`OOM` at step 0).
