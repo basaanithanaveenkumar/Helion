@@ -86,3 +86,19 @@ def test_warmup_cosine_explicit_warmup_steps_with_none_total_steps() -> None:
     assert sched.get_lr(49) == pytest.approx(5e-4)
     assert sched.get_lr(99) == pytest.approx(1e-3)
     assert sched.get_lr(500) == pytest.approx(1e-3)
+
+
+def test_warmup_cosine_wsd_cooldown_and_state_roundtrip() -> None:
+    """WSD cooldown decays from base_lr to min_lr when triggered on total_steps=None."""
+    sched = WarmupCosine(base_lr=1e-3, total_steps=None, warmup_steps=10, min_lr_ratio=0.1)
+    assert sched.get_lr(50) == pytest.approx(1e-3)
+    sched.start_cooldown(step=100, cooldown_steps=20)
+    assert sched.get_lr(99) == pytest.approx(1e-3)
+    assert sched.get_lr(100) == pytest.approx(1e-3)
+    assert sched.get_lr(110) == pytest.approx(5.5e-4, rel=1e-5)
+    assert sched.get_lr(120) == pytest.approx(1e-4, rel=1e-5)
+    assert sched.get_lr(200) == pytest.approx(1e-4, rel=1e-5)
+    restored = WarmupCosine(base_lr=1e-4, total_steps=10)
+    restored.load_state_dict(sched.state_dict())
+    assert restored.get_lr(110) == pytest.approx(5.5e-4, rel=1e-5)
+    assert restored.get_lr(120) == pytest.approx(1e-4, rel=1e-5)

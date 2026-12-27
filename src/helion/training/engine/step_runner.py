@@ -49,15 +49,23 @@ class StepRunner:
         """Return active loop depth for mixed-depth training, or None when disabled."""
         if not self.config.use_mixed_depth_loops or not hasattr(self.model, "max_loops"):
             return None
+        warmup_end: float = 0.0
         if self.config.mixed_depth_mode == "alternating":
             phase = ((step - 1) // self.config.mixed_depth_phase_steps) % 2
             if phase == 0:
+                return 1
+        elif self.config.mixed_depth_warmup_steps is not None:
+            warmup_end = float(self.config.mixed_depth_warmup_steps)
+            if step <= warmup_end:
                 return 1
         elif self.total_steps is not None:
             warmup_end = self.total_steps * self.config.mixed_depth_warmup_fraction
             if step <= warmup_end:
                 return 1
         k_max, p1 = int(self.model.max_loops), self.config.mixed_depth_k1_prob
+        if self.config.mixed_depth_stage_steps > 0 and self.config.mixed_depth_mode == "warmup_then_sample":  # noqa: E501
+            stage_idx = max(0, int(step - warmup_end - 1) // self.config.mixed_depth_stage_steps)
+            k_max = min(k_max, 2 + stage_idx)
         if p1 is not None and k_max > 1:
             return 1 if self._loop_rng.random() < p1 else self._loop_rng.randint(2, k_max)
         return self._loop_rng.randint(1, k_max)

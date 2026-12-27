@@ -163,3 +163,28 @@ def test_elr_loop_runner_tbptt_default_and_validation() -> None:
     out = tbptt_runner(tokens=x, num_loops=4)
     out["tokens"].sum().backward()
     assert x.grad is not None and torch.isfinite(x.grad).all()
+
+
+def test_elr_loop_runner_gradient_checkpointing_matches_uncheckpointed() -> None:
+    """Loop-level checkpointing produces identical outputs and gradients."""
+    torch.manual_seed(7)
+    _, spec, blocks = SequentialModelExpander().expand(_tiny_elr_yaml())
+    model = GraphModule(spec, level="model", block_defs=blocks)
+    tokens = torch.randint(0, 32, (2, 5))
+
+    model.train()
+    model.set_gradient_checkpointing(False, 1)
+    out_plain = model(token_ids=tokens, num_loops=4)["logits"]
+    out_plain.pow(2).mean().backward()
+    grads_plain = {n: p.grad.detach().clone() for n, p in model.named_parameters() if p.grad is not None}  # noqa: E501
+
+    model.zero_grad(set_to_none=True)
+    model.set_gradient_checkpointing(True, 1)
+    out_ckpt = model(token_ids=tokens, num_loops=4)["logits"]
+    out_ckpt.pow(2).mean().backward()
+    grads_ckpt = {n: p.grad.detach().clone() for n, p in model.named_parameters() if p.grad is not None}  # noqa: E501
+
+    torch.testing.assert_close(out_ckpt, out_plain, atol=1e-5, rtol=1e-5)
+    assert set(grads_ckpt.keys()) == set(grads_plain.keys())
+    for name in grads_plain:
+        torch.testing.assert_close(grads_ckpt[name], grads_plain[name], atol=1e-5, rtol=1e-5)

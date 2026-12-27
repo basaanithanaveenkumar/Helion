@@ -3,8 +3,10 @@
 from collections.abc import Mapping
 from typing import Any
 
+import torch
 import torch.nn as nn
 from torch import Tensor
+from torch.utils.checkpoint import checkpoint
 
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.nodes.elr_sublayer_modulator import ElrSublayerModulator
@@ -108,22 +110,40 @@ class ElrLoopRunner(nn.Module):
         last_cond: Tensor = self.loop_conditioner(1, k, self.max_loops)  # (1, 1, C)
         # Step 1: iterate conditioned entry modulation -> shared block -> adaptive delta update.
         tbptt = self.truncated_bptt_steps
+        use_ckpt = (
+            self.training
+            and torch.is_grad_enabled()
+            and bool(getattr(self.block, "use_gradient_checkpointing", False))
+        )
         for loop_idx in range(1, k + 1):
             c_i = self.loop_conditioner(loop_idx, k, self.max_loops)  # (1, 1, C)
             s_tilde = state + h_in  # (B, T, D)
             z_i = self.entry_modulation(s_tilde, h_in, c_i, loop_idx=loop_idx)  # (B, T, D)
-            iter_kw = {**kwargs, self.primary_in: z_i}
-            if use_sublayer_cond:
-                iter_kw["cond"] = c_i
-            raw = self.block(**iter_kw)
-            raw_map = raw if isinstance(raw, Mapping) else {self.primary_out: raw}
-            candidate: Tensor = raw_map[self.primary_out]  # (B, T, D)
+            if use_ckpt:
+                def _run_block(z: Tensor, c: Tensor) -> Tensor:
+                    iter_kw = {**kwargs, self.primary_in: z}
+                    if use_sublayer_cond:
+                        iter_kw["cond"] = c
+                    raw_res = self.block(**iter_kw)
+                    if isinstance(raw_res, Mapping):
+                        return raw_res[self.primary_out]
+                    return raw_res
+
+                candidate = checkpoint(_run_block, z_i, c_i, use_reentrant=False)  # (B, T, D)
+                last_out = {self.primary_out: candidate}
+            else:
+                iter_kw = {**kwargs, self.primary_in: z_i}
+                if use_sublayer_cond:
+                    iter_kw["cond"] = c_i
+                raw = self.block(**iter_kw)
+                raw_map = raw if isinstance(raw, Mapping) else {self.primary_out: raw}
+                candidate = raw_map[self.primary_out]  # (B, T, D)
+                last_out = dict(raw_map)
+                self._accumulate_aux(aux_acc, raw_map)
             state = self.adaptive_delta(state, candidate, s_tilde, c_i, loop_idx=loop_idx)  # (B, T, D)  # noqa: E501
             if self.training and tbptt is not None and loop_idx <= k - tbptt:
                 state = state.detach()  # (B, T, D)
-            last_out = dict(raw_map)
             last_cond = c_i
-            self._accumulate_aux(aux_acc, raw_map)
         # Step 2: return final state on primary port plus accumulated scalar aux losses.
         out = {**last_out, **aux_acc, self.primary_out: state}
         return (out, last_cond) if return_cond else out

@@ -35,17 +35,33 @@ class WarmupCosine:
         self.warmup_fraction = warmup_fraction
         self.min_lr_ratio = min_lr_ratio
         self.warmup_steps = warmup_steps
+        self.cooldown_start: int | None = None
+        self.cooldown_steps: int | None = None
         self.last_step = 0
+
+    def start_cooldown(self, step: int, cooldown_steps: int) -> None:
+        """Start WSD cosine decay from ``base_lr`` to ``min_lr`` at 0-based ``step``."""
+        if step < 0:
+            raise ValueError(f"step must be >= 0, got {step}.")
+        if cooldown_steps < 1:
+            raise ValueError(f"cooldown_steps must be >= 1, got {cooldown_steps}.")
+        self.cooldown_start = step
+        self.cooldown_steps = cooldown_steps
 
     def get_lr(self, step: int) -> float:
         """Return learning rate for 0-based ``step``."""
         if step < 0:
             raise ValueError(f"step must be >= 0, got {step}.")
+        min_lr = self.base_lr * self.min_lr_ratio
         if self.total_steps is None:
             if self.warmup_steps is not None and self.warmup_steps > 0 and step < self.warmup_steps:
                 return self.base_lr * float(step + 1) / float(self.warmup_steps)
+            if self.cooldown_start is not None and self.cooldown_steps is not None:
+                if step >= self.cooldown_start:
+                    progress = min(1.0, float(step - self.cooldown_start) / float(self.cooldown_steps))  # noqa: E501
+                    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+                    return min_lr + (self.base_lr - min_lr) * cosine
             return self.base_lr
-        min_lr = self.base_lr * self.min_lr_ratio
         warmup_steps = (
             self.warmup_steps
             if self.warmup_steps is not None
@@ -82,6 +98,8 @@ class WarmupCosine:
             "warmup_fraction": self.warmup_fraction,
             "min_lr_ratio": self.min_lr_ratio,
             "warmup_steps": self.warmup_steps,
+            "cooldown_start": self.cooldown_start,
+            "cooldown_steps": self.cooldown_steps,
             "last_step": self.last_step,
         }
 
@@ -94,4 +112,8 @@ class WarmupCosine:
         self.min_lr_ratio = float(state["min_lr_ratio"])
         ws = state.get("warmup_steps")
         self.warmup_steps = int(ws) if ws is not None else None
+        cs = state.get("cooldown_start")
+        self.cooldown_start = int(cs) if cs is not None else None
+        cd = state.get("cooldown_steps")
+        self.cooldown_steps = int(cd) if cd is not None else None
         self.last_step = int(state.get("last_step", 0))

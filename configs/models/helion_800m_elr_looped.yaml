@@ -1,10 +1,10 @@
-# Helion 800M ELR Hybrid Looped Dense (8K, d_model=2048, 4+8+4=16L, 50.0% non-looped / 50.0% looped, k=2/4).
+# Helion 800M ELR Hybrid Looped Dense (8K, d_model=2048, 5+10+4=19L, tied embeddings, 47.4% non-looped / 52.6% looped, k=2/4).
 defaults:
   model_dim: 2048
   vocab_size: 65536
   max_seq_len: 8192
-  num_layers: 16
-  effective_depth: 24
+  num_layers: 19
+  effective_depth: 29
   positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
@@ -64,6 +64,15 @@ blocks:
     outputs:
       tokens: {from: edge_s2.tokens, shape: [B, T, D], dtype: floating}
 
+  prelude_block:
+    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+    sequence:
+      - {name: edge_u, type: hybrid_edge_unit}
+      - {name: edge_s2, type: swa_2048_dense}
+      - {name: edge_gqa, type: gqa_dense}
+    outputs:
+      tokens: {from: edge_gqa.tokens, shape: [B, T, D], dtype: floating}
+
   hybrid_core_unit:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
@@ -71,12 +80,14 @@ blocks:
       - {name: s2_a, type: swa_2048_dense}
       - {name: s1_b, type: swa_1024_dense}
       - {name: gqa_a, type: gqa_dense}
+      - {name: gqa_c, type: gqa_dense}
       - {name: s1_c, type: swa_1024_dense}
       - {name: s2_b, type: swa_2048_dense}
       - {name: s1_d, type: swa_1024_dense}
       - {name: gqa_b, type: gqa_dense}
+      - {name: gqa_d, type: gqa_dense}
     outputs:
-      tokens: {from: gqa_b.tokens, shape: [B, T, D], dtype: floating}
+      tokens: {from: gqa_d.tokens, shape: [B, T, D], dtype: floating}
 
 models:
   helion_800m_elr_looped:
@@ -84,7 +95,7 @@ models:
       token_ids: {shape: [B, T], dtype: int64}
     sequence:
       - {name: embed, type: token_embedding_block}
-      - {name: prelude, type: edge_block}
+      - {name: prelude, type: prelude_block}
       - name: core
         type: hybrid_core_unit
         loop: 2
@@ -94,6 +105,6 @@ models:
         use_gradient_checkpointing: true
       - {name: coda, type: edge_block}
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
-      - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false}
+      - {name: lm_head, type: causal_lm_head, tie_embeddings: true, use_norm: false}
     outputs:
       logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}

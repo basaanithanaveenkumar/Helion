@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 import torch
-from loguru import logger
 from torch import Tensor
 
 from helion.core.registry import DATASETS
@@ -129,6 +128,17 @@ class RollingTokenDataset:
             cursor += take
         return torch.from_numpy(flat).view(self.batch_size, self.seq_len)  # (B, T)
 
+    def remaining_unconsumed_tokens(self, consumed_steps: int) -> int | None:
+        """Return unconsumed tokens left once ``producer.done`` exists, else ``None``."""
+        if not self.done_path.is_file():
+            return None
+        ready = self.manifest.ready_entries()
+        if not ready:
+            return 0
+        final_token = max(int(entry["last_token"]) for entry in ready)
+        consumed = max(0, consumed_steps) * self.batch_size * self.seq_len
+        return max(0, final_token - consumed)
+
     def on_checkpoint(self, next_step: int) -> int:
         """Evict ready shards strictly behind ``next_step * batch_size * seq_len``."""
         cursor = next_step * self.batch_size * self.seq_len
@@ -141,8 +151,4 @@ class RollingTokenDataset:
                 shard_path = self.cache_dir / str(entry["file"])
                 shard_path.unlink(missing_ok=True)
                 evicted += 1
-        if evicted:
-            logger.debug(
-                "RollingTokenDataset evicted {} shard(s) at next_step={}", evicted, next_step
-            )
         return evicted

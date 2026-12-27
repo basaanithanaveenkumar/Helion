@@ -247,3 +247,49 @@ def test_trainer_streaming_epoch_with_null_max_steps_runs_to_eof(tmp_path: Path)
         config=cfg, model=_build_tiny_lm(), train_loader=_StreamingStub(), device="cpu"  # type: ignore[arg-type]
     ).train()
     assert res["final_step"] == 3
+
+
+def test_trainer_wsd_cooldown_triggers_on_remaining_tokens_and_resumes(tmp_path: Path) -> None:
+    """Cooldown triggers only when remaining tokens <= threshold and preserves state on resume."""
+
+    class _DatasetStub:
+        def __init__(self, remaining: int | None) -> None:
+            self.remaining = remaining
+
+        def remaining_unconsumed_tokens(self, _consumed_steps: int) -> int | None:
+            return self.remaining
+
+    class _StreamStub:
+        def __init__(self, remaining: int | None) -> None:
+            self.dataset = _DatasetStub(remaining)
+
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=None,
+        num_epochs=1,
+        batch_size=2,
+        grad_accum_steps=1,
+        seq_len=8,
+        cooldown_steps=4,
+        output_dir=str(tmp_path / "cd_out"),
+    )
+    # threshold = 4 * 2 * 1 * 8 = 64 tokens
+    trainer = Trainer(
+        config=cfg, model=_build_tiny_lm(), train_loader=_StreamStub(200), device="cpu"  # type: ignore[arg-type]
+    )
+    trainer._maybe_trigger_cooldown(step=10)
+    assert trainer.scheduler.cooldown_start is None
+
+    trainer.train_loader.dataset.remaining = 64  # type: ignore[attr-defined]
+    trainer._maybe_trigger_cooldown(step=11)
+    assert trainer.scheduler.cooldown_start == 10
+    assert trainer.scheduler.cooldown_steps == 4
+
+    saved = trainer.scheduler.state_dict()
+    resumed = Trainer(
+        config=cfg, model=_build_tiny_lm(), train_loader=_StreamStub(16), device="cpu"  # type: ignore[arg-type]
+    )
+    resumed.scheduler.load_state_dict(saved)
+    resumed._maybe_trigger_cooldown(step=13)
+    assert resumed.scheduler.cooldown_start == 10
+    assert resumed._cooldown_started is True

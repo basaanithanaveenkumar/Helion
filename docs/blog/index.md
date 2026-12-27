@@ -42,3 +42,5 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
     Documents the 60 GB (`20 GB × 3`) tokenizer comparison (`super_bpe_64k_60gb`: `5.4332` EN / `4.2696` Code / `3.9534` Math B/tok; `+15.6% / +9.0% / +12.7%` vs 15 GB baseline), the 256 reserved special tokens, freezing under `artifacts/tokenizer/super_bpe_64k/`, and the `tekken_64k_60gb` code regression.
 19. **[4,000-Step Optimizer & Precision Ablation on `helion_800m`](ablation_4000_results.md)**
     Side-by-side RTX 3060 `12 GB` results for `pure_bf16_kahan_8bit` (`val/loss=7.0658`, `2,067 tok/s`), `bf16_adamw8bit` (`7.0833`, `10,216 MB`), `bf16_muon8bit` (`8,490 MB`, `train/loss_ce=3.1872`), and `bf16_grokfast` (`OOM` at step 0).
+20. **[Alternating Mixed-Depth Looping (`k = 1..4`) and Faster Convergence in Helion](elr_mixed_depth_loop_schedule.md)**
+    Walks through the 500-step alternating `k = 1` vs `k ∈ {1..4}` loop schedule, `100`-step phase re-warmup (`0.1× → 1.0×`), `inv_sqrt_k` depth LR scaling, `truncated_bptt_steps = 2`, and concrete throughput/convergence levers for `helion_800m_elr_looped`.

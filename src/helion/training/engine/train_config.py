@@ -70,11 +70,14 @@ class TrainConfig(StrictModel):
     use_mixed_depth_loops: bool = False  # Enable ELR mixed-depth pretraining schedule.
     mixed_depth_mode: Literal["warmup_then_sample", "alternating"] = "warmup_then_sample"
     mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
+    mixed_depth_warmup_steps: int | None = Field(default=None, ge=0)
+    mixed_depth_stage_steps: int = Field(default=0, ge=0)
     mixed_depth_k1_prob: float | None = Field(default=None, gt=0.0, lt=1.0)
     mixed_depth_phase_steps: int = Field(default=1000, ge=1)
     depth_lr_scaling: Literal["none", "inv_sqrt_k", "inv_k"] = "none"
     phase_rewarmup_steps: int = Field(default=0, ge=0)
     phase_rewarmup_start_scale: float = Field(default=0.1, gt=0.0, le=1.0)
+    cooldown_steps: int = Field(default=0, ge=0)
     truncated_bptt_steps: int | None = Field(default=None, ge=1)
     strict_grad_flow: bool = True
     resume_from: str | None = None

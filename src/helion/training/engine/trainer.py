@@ -87,6 +87,7 @@ class Trainer:
             train_loader, "__len__"
         )
         self._stream_epochs_done = 0
+        self._cooldown_started = False
         self.dataset_unique_tokens = self._infer_dataset_unique_tokens(train_loader)
         self.optimizer, self.scheduler = self._init_opt_and_schedule(config)
         self.metric_suite = metric_suite or self._default_metric_suite(config.metrics_config)
@@ -185,6 +186,36 @@ class Trainer:
             self.ckpt_manager.update_best(val_m, step, self._build_state(step))
         return val_m or None
 
+    def _maybe_trigger_cooldown(self, step: int) -> None:
+        """Start WSD cosine cooldown when remaining unconsumed tokens fit in ``cooldown_steps``."""
+        cd = self.config.cooldown_steps
+        if cd <= 0 or self._cooldown_started or self.total_steps is not None:
+            return
+        if getattr(self.scheduler, "cooldown_start", None) is not None:
+            self._cooldown_started = True
+            return
+        start_fn = getattr(self.scheduler, "start_cooldown", None)
+        ds = getattr(self.train_loader, "dataset", None)
+        rem_fn = getattr(ds, "remaining_unconsumed_tokens", None)
+        if start_fn is None or rem_fn is None:
+            return
+        consumed_micro_steps = max(0, step - 1) * self.config.grad_accum_steps
+        remaining = rem_fn(consumed_micro_steps)
+        if remaining is None:
+            return
+        tokens_per_opt_step = (
+            self.config.batch_size * self.config.grad_accum_steps * self.config.seq_len
+        )
+        threshold = cd * tokens_per_opt_step
+        if remaining > threshold:
+            return
+        start_fn(step - 1, cd)
+        self._cooldown_started = True
+        logger.info(
+            f"WSD cooldown triggered at step {step} for {cd} steps "
+            f"(remaining={remaining:,} tokens <= threshold={threshold:,})."
+        )
+
     def _run_loop(
         self, start_step: int, console: ConsoleLogger, tb: TensorBoardLogger
     ) -> dict[str, Any]:
@@ -197,6 +228,7 @@ class Trainer:
             self.total_steps is not None and step < self.total_steps
         ):
             step += 1
+            self._maybe_trigger_cooldown(step)
             try:
                 loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
                     step, lambda: self._next_batch(loader_state),

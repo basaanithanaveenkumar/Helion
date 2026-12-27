@@ -2,6 +2,7 @@
 
 import argparse
 import multiprocessing as mp
+import sys
 from collections.abc import Sequence
 from multiprocessing.process import BaseProcess
 from multiprocessing.synchronize import Event as MpEvent
@@ -82,6 +83,8 @@ def _run_rolling_producer(
     stop_event: MpEvent,
 ) -> None:
     """Entry point for the isolated OS process running ``RollingProducer``."""
+    logger.remove()
+    logger.add(sys.stderr, level="WARNING")
     tok = HelionTokenizer.load(tokenizer_path)
     mix_raw = yaml.load(Path(data_mix_config).read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
     streamer_cls = (
@@ -181,14 +184,15 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
             pin_memory=torch.cuda.is_available(),
         )
     val_loader = None
-    if cfg.val_cache_dir and not cfg.use_rolling_cache:
+    if cfg.val_cache_dir:
         val_dir = Path(cfg.val_cache_dir)
-        if not val_dir.is_dir():
+        if val_dir.is_dir():
+            val_ds = PackedTokenDataset(val_dir)
+            val_loader = PretrainLoader(
+                val_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=False, drop_last=False
+            )
+        elif not cfg.use_rolling_cache:
             raise FileNotFoundError(f"Validation cache directory not found: {val_dir}")
-        val_ds = PackedTokenDataset(val_dir)
-        val_loader = PretrainLoader(
-            val_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=False, drop_last=False
-        )
     metrics_path = Path(cfg.metrics_config)
     suite = MetricSuite.from_yaml(metrics_path) if metrics_path.is_file() else None
     trainer = Trainer(

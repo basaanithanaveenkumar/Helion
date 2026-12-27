@@ -67,12 +67,6 @@ class RollingProducer:
         while self.manifest.total_ready_bytes() + shard_bytes > self.budget_bytes:
             if stop_event is not None and stop_event.is_set():
                 return False
-            logger.debug(
-                "RollingProducer waiting for budget: ready={}B + shard={}B > budget={}B",
-                self.manifest.total_ready_bytes(),
-                shard_bytes,
-                self.budget_bytes,
-            )
             time.sleep(self.poll_seconds)
         return True
 

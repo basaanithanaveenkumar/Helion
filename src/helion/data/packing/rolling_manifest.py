@@ -9,8 +9,6 @@ import os
 from pathlib import Path
 from typing import Any
 
-from loguru import logger
-
 _VALID_STATUSES = frozenset({"ready", "evicted"})
 _REQUIRED_KEYS = frozenset({"shard_id", "status"})
 _READY_REQUIRED_KEYS = frozenset({"size_bytes", "file", "num_tokens", "first_token", "last_token"})
@@ -82,7 +80,6 @@ class RollingManifest:
                 self._append_locked(fh, entry)
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        logger.debug("Manifest recorded shard {} status={}", entry["shard_id"], status)
 
     def mark_evicted(self, shard_id: int) -> None:
         """Append an ``evicted`` tombstone record for ``shard_id``."""
@@ -97,7 +94,6 @@ class RollingManifest:
                 self._append_locked(fh, evicted)
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        logger.debug("Manifest marked shard {} evicted", shard_id)
 
     def load_entries(self) -> list[dict[str, Any]]:
         """Return the latest record for each ``shard_id``, sorted ascending."""
