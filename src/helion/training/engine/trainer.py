@@ -166,9 +166,19 @@ class Trainer:
         if self.val_loader is None or not due:
             return None
         self.val_loader.set_epoch(0)
-        val_m = self.validator.evaluate(
-            self.model, self.val_loader, self.device, self.config.precision, self.domain_names
-        )
+        if self.config.use_mixed_depth_loops and hasattr(self.model, "max_loops"):
+            val_m = self.validator.evaluate_all_loops(
+                self.model,
+                self.val_loader,
+                max_loops=int(self.model.max_loops),
+                device=self.device,
+                precision=self.config.precision,
+                domain_names=self.domain_names,
+            )
+        else:
+            val_m = self.validator.evaluate(
+                self.model, self.val_loader, self.device, self.config.precision, self.domain_names
+            )
         if val_m:
             console.log_scalars(step, val_m)
             tb.log_scalars(step, val_m)
@@ -223,9 +233,10 @@ class Trainer:
                 val_steps.append(step)
                 val_losses.append(val_m["val/loss"])
             if step % self.config.save_every_steps == 0 or step == self.total_steps:
-                self.ckpt_manager.save_step(
-                    step, self._build_state(step), self.config.model_dump(by_alias=True)
-                )
+                if not self.config.save_only_best:
+                    self.ckpt_manager.save_step(
+                        step, self._build_state(step), self.config.model_dump(by_alias=True)
+                    )
                 if hasattr(self.train_loader, "on_checkpoint"):
                     self.train_loader.on_checkpoint(step + 1)
         self._render_plots(steps, losses, val_steps, val_losses, last_grads, last_attn)

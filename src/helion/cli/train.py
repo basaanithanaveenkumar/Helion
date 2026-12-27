@@ -26,6 +26,7 @@ from helion.data.datasets.rolling_token_dataset import RollingTokenDataset
 from helion.data.loaders.pretrain_loader import PretrainLoader
 from helion.data.loaders.rolling_batch_loader import RollingBatchLoader
 from helion.data.packing.full_dataset_streamer import FullDatasetStreamer
+from helion.data.packing.mini_dataset_streamer import MiniDatasetStreamer
 from helion.data.packing.rolling_producer import RollingProducer
 from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.logging_utils.exception_handler import ExceptionHandler
@@ -82,7 +83,13 @@ def _run_rolling_producer(
 ) -> None:
     """Entry point for the isolated OS process running ``RollingProducer``."""
     tok = HelionTokenizer.load(tokenizer_path)
-    streamer = FullDatasetStreamer(data_mix_config)
+    mix_raw = yaml.load(Path(data_mix_config).read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
+    streamer_cls = (
+        MiniDatasetStreamer
+        if isinstance(mix_raw, dict) and mix_raw.get("mode") == "mini"
+        else FullDatasetStreamer
+    )
+    streamer = streamer_cls(data_mix_config)
     sources = streamer.build_sources(split="train")
     producer = RollingProducer(
         cache_dir=cache_dir,

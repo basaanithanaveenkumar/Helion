@@ -51,8 +51,9 @@ class StepRunner:
             return None
         if self.config.mixed_depth_mode == "alternating":
             phase = ((step - 1) // self.config.mixed_depth_phase_steps) % 2
-            return 1 if phase == 0 else self._loop_rng.randint(1, int(self.model.max_loops))
-        if self.total_steps is not None:
+            if phase == 0:
+                return 1
+        elif self.total_steps is not None:
             warmup_end = self.total_steps * self.config.mixed_depth_warmup_fraction
             if step <= warmup_end:
                 return 1
@@ -158,17 +159,35 @@ class StepRunner:
         return [torch.stack([s[i].detach().float() for s in seqs]).mean(dim=0) for i in range(len(seqs[0]))] if seqs else []  # noqa: E501
 
     def _optimizer_step(
-        self, step: int, inspect_grads: bool | None
+        self, step: int, inspect_grads: bool | None, active_loops: int | None = None
     ) -> tuple[dict[str, Any], float, float, float]:
         if self.scaler.is_enabled():
             self.scaler.unscale_(self.optimizer)
         probe = (step == 1) if inspect_grads is None else inspect_grads
-        probe_res = self.grad_probe.inspect(self.model) if probe else {}
+        probe_res = self.grad_probe.inspect(self.model, active_loops=active_loops) if probe else {}
         clip = self.config.grad_clip_norm if self.config.grad_clip_norm > 0 else float("inf")
         g_norm = float(torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip).item())
         w_sq = sum(float(p.detach().float().pow(2).sum().item()) for p in self.model.parameters())
         self.scaler.step(self.optimizer), self.scaler.update()
         return probe_res, g_norm, min(g_norm, clip), max(math.sqrt(w_sq), 1e-12)
+
+    def _lr_multiplier(self, step: int, num_loops: int | None) -> float:
+        """Return depth-based and phase-rewarmup LR scaling factor for ``step``."""
+        scale = 1.0
+        if num_loops is not None and num_loops > 1:
+            if self.config.depth_lr_scaling == "inv_sqrt_k":
+                scale *= 1.0 / math.sqrt(float(num_loops))
+            elif self.config.depth_lr_scaling == "inv_k":
+                scale *= 1.0 / float(num_loops)
+        rw = self.config.phase_rewarmup_steps
+        if rw > 0 and self.config.mixed_depth_mode == "alternating":
+            phase_len = self.config.mixed_depth_phase_steps
+            phase = ((step - 1) // phase_len) % 2
+            pos = (step - 1) % phase_len
+            if phase == 1 and pos < rw:
+                s0 = self.config.phase_rewarmup_start_scale
+                scale *= s0 + (1.0 - s0) * (float(pos + 1) / float(rw))
+        return scale
 
     def run_step(
         self, step: int, next_batch_fn: Callable[[], dict[str, Tensor]],
@@ -179,6 +198,11 @@ class StepRunner:
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
         lr = self.scheduler.step(self.optimizer, step - 1)
+        lr_mult = self._lr_multiplier(step, num_loops)
+        if lr_mult != 1.0:
+            for group in self.optimizer.param_groups:
+                group["lr"] *= lr_mult
+            lr *= lr_mult
         batches, wait_total = [], 0.0
         for _ in range(self.config.grad_accum_steps):
             batches.append(next_batch_fn())
@@ -188,7 +212,9 @@ class StepRunner:
         weights = [c / sum(counts) if sum(counts) > 0 else 1.0 / len(batches) for c in counts]
         records = [self._micro_step(b, w, num_loops) for b, w in zip(batches, weights, strict=True)]
         wait_total = wait_total if callable(data_wait_seconds) else float(data_wait_seconds)
-        probe_res, grad_norm, eff_norm, weight_norm = self._optimizer_step(step, inspect_grads)
+        probe_res, grad_norm, eff_norm, weight_norm = self._optimizer_step(
+            step, inspect_grads, active_loops=num_loops
+        )
         merged = self._merge_micro_records(records)
         loop_stats = self.loop_probe.inspect(self.model, merged) if merged.get("loop_act_rms") else {}  # noqa: E501
         if num_loops is not None:

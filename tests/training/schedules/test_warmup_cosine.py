@@ -77,3 +77,12 @@ def test_warmup_cosine_none_total_steps_holds_base_lr() -> None:
     restored.load_state_dict(sched.state_dict())
     assert restored.total_steps is None
     assert restored.get_lr(50) == pytest.approx(5e-4)
+
+
+def test_warmup_cosine_explicit_warmup_steps_with_none_total_steps() -> None:
+    """warmup_steps ramps linearly to base_lr even when total_steps is None."""
+    sched = WarmupCosine(base_lr=1e-3, total_steps=None, warmup_steps=100)
+    assert sched.get_lr(0) == pytest.approx(1e-5)
+    assert sched.get_lr(49) == pytest.approx(5e-4)
+    assert sched.get_lr(99) == pytest.approx(1e-3)
+    assert sched.get_lr(500) == pytest.approx(1e-3)

@@ -122,6 +122,11 @@ def test_pretrain_mix_yaml_stage_weights_sum_to_one() -> None:
                     f"{mix_file.name}:{stage_name} full mode requires fraction=1.0"
                 )
                 continue
+            if cfg.get("mode") == "mini":
+                assert all(0.0 < float(item["fraction"]) <= 1.0 for item in entries), (
+                    f"{mix_file.name}:{stage_name} mini mode requires 0 < fraction <= 1.0"
+                )
+                continue
             weight_sum = sum(float(item["weight"]) for item in entries)
             # Mix config stage weights must sum to 1.0 within MixtureSampler's 1e-6 tolerance.
             assert abs(weight_sum - 1.0) <= 1e-6, f"{mix_file.name}:{stage_name} sum={weight_sum}"

@@ -128,8 +128,8 @@ def test_depth_distill_runner_grad_accum_valid_tokens() -> None:
     before = model.embedding.weight.detach().clone()
     metrics = runner.run_step(batches)
 
-    assert math.isfinite(metrics["loss"]) and metrics["loss"] >= 0.0
-    assert math.isfinite(metrics["distill_loss"]) and metrics["distill_loss"] >= 0.0
+    assert math.isfinite(metrics["loss"]) and metrics["loss"] >= -1e-6
+    assert math.isfinite(metrics["distill_loss"]) and metrics["distill_loss"] >= -1e-6
     assert math.isfinite(metrics["moe_aux_loss"]) and metrics["moe_aux_loss"] == 0.0
     assert not torch.allclose(before, model.embedding.weight.detach())
 

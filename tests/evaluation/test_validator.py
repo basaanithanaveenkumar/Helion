@@ -106,3 +106,44 @@ def test_validator_respects_max_batches_cap() -> None:
     )
     assert consumed == 1
     assert "val/loss" in metrics
+
+
+def test_validator_evaluate_all_loops_emits_per_k_domain_and_pos_metrics() -> None:
+    """evaluate_all_loops emits val/k{k}/... with domain_perplexity and pos_loss buckets."""
+
+    class _LoopedStub(_TinyCausalModel):
+        num_loops = 2
+        max_loops = 4
+
+        def forward(
+            self,
+            input_ids: torch.Tensor,
+            attention_mask: torch.Tensor | None = None,
+            num_loops: int | None = None,
+        ) -> dict[str, Any]:
+            out = super().forward(input_ids, attention_mask)
+            scale = float(num_loops or 1)
+            out["logits"] = out["logits"] * scale
+            return out
+
+    model = _LoopedStub(vocab_size=32, hidden_dim=16)
+    batches = _make_validation_batches()
+    metrics = Validator().evaluate_all_loops(
+        model=model,
+        loader=batches,
+        max_loops=4,
+        device="cpu",
+        precision="fp32",
+        domain_names={0: "python", 1: "math"},
+    )
+    for k in range(1, 5):
+        assert f"val/k{k}/loss" in metrics
+        assert f"val/k{k}/perplexity" in metrics
+        assert f"val/k{k}/bits_per_byte" in metrics
+        assert f"val/k{k}/domain_loss/python" in metrics
+        assert f"val/k{k}/domain_perplexity/python" in metrics
+        assert f"val/k{k}/domain_loss/math" in metrics
+        assert f"val/k{k}/domain_perplexity/math" in metrics
+        assert f"val/k{k}/pos_loss/0_512" in metrics
+    assert metrics["val/loss"] == pytest.approx(metrics["val/k2/loss"])
+    assert metrics["val/k1/loss"] != pytest.approx(metrics["val/k4/loss"])

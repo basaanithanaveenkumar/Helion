@@ -50,9 +50,9 @@ class EntryModulation(nn.Module):
             raise ValueError(f"Shape mismatch: s_tilde={s_tilde.shape}, h_in={h_in.shape}.")
         if loop_idx < 1:
             raise ValueError(f"loop_idx must be >= 1, got {loop_idx}.")
-        # Step 1: pass through untouched on the first loop iteration.
+        # Step 1: on loop 1, state == h_in so s_tilde == 2 * h_in; halve to avoid 2x scale jump.
         if loop_idx == 1:
-            return s_tilde  # (B, T, D)
+            return 0.5 * s_tilde  # (B, T, D)
         # Step 2: compute RMS normalization of the recurrent sum.
         rms = s_tilde.pow(2).mean(dim=-1, keepdim=True).add(self.eps).sqrt()  # (B, T, 1)
         normed = s_tilde / rms  # (B, T, D)

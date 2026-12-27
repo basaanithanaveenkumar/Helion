@@ -17,8 +17,9 @@ class WarmupCosine:
         total_steps: int | None,
         warmup_fraction: float = 0.1,
         min_lr_ratio: float = 0.1,
+        warmup_steps: int | None = None,
     ) -> None:
-        """Validate schedule parameters (``total_steps=None`` holds ``base_lr`` constant)."""
+        """Validate schedule parameters (``total_steps=None`` holds ``base_lr`` after warmup)."""
         if base_lr <= 0.0:
             raise ValueError(f"base_lr must be > 0, got {base_lr}.")
         if total_steps is not None and total_steps < 1:
@@ -27,10 +28,13 @@ class WarmupCosine:
             raise ValueError(f"warmup_fraction must be in [0, 1), got {warmup_fraction}.")
         if not 0.0 <= min_lr_ratio <= 1.0:
             raise ValueError(f"min_lr_ratio must be in [0, 1], got {min_lr_ratio}.")
+        if warmup_steps is not None and warmup_steps < 0:
+            raise ValueError(f"warmup_steps must be >= 0, got {warmup_steps}.")
         self.base_lr = base_lr
         self.total_steps = total_steps
         self.warmup_fraction = warmup_fraction
         self.min_lr_ratio = min_lr_ratio
+        self.warmup_steps = warmup_steps
         self.last_step = 0
 
     def get_lr(self, step: int) -> float:
@@ -38,9 +42,15 @@ class WarmupCosine:
         if step < 0:
             raise ValueError(f"step must be >= 0, got {step}.")
         if self.total_steps is None:
+            if self.warmup_steps is not None and self.warmup_steps > 0 and step < self.warmup_steps:
+                return self.base_lr * float(step + 1) / float(self.warmup_steps)
             return self.base_lr
         min_lr = self.base_lr * self.min_lr_ratio
-        warmup_steps = int(round(self.total_steps * self.warmup_fraction))
+        warmup_steps = (
+            self.warmup_steps
+            if self.warmup_steps is not None
+            else int(round(self.total_steps * self.warmup_fraction))
+        )
         if warmup_steps > 0 and step < warmup_steps:
             return self.base_lr * float(step + 1) / float(warmup_steps)
         if step >= self.total_steps:
@@ -71,6 +81,7 @@ class WarmupCosine:
             "total_steps": self.total_steps,
             "warmup_fraction": self.warmup_fraction,
             "min_lr_ratio": self.min_lr_ratio,
+            "warmup_steps": self.warmup_steps,
             "last_step": self.last_step,
         }
 
@@ -81,4 +92,6 @@ class WarmupCosine:
         self.total_steps = int(total) if total is not None else None
         self.warmup_fraction = float(state["warmup_fraction"])
         self.min_lr_ratio = float(state["min_lr_ratio"])
+        ws = state.get("warmup_steps")
+        self.warmup_steps = int(ws) if ws is not None else None
         self.last_step = int(state.get("last_step", 0))

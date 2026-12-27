@@ -14,13 +14,13 @@ def test_entry_modulation_registered() -> None:
 
 
 def test_entry_modulation_loop_one_unchanged() -> None:
-    """On loop_idx=1, EntryModulation returns s_tilde unchanged."""
+    """On loop_idx=1, EntryModulation returns 0.5 * s_tilde to avoid the 2*h_in scale jump."""
     mod = EntryModulation(model_dim=16, d_cond=8)
     s_tilde = torch.randn(2, 4, 16)
     h_in = torch.randn(2, 4, 16)
     cond = torch.randn(1, 1, 8)
     out = mod(s_tilde, h_in, cond, loop_idx=1)
-    assert out is s_tilde
+    torch.testing.assert_close(out, 0.5 * s_tilde)
 
 
 def test_entry_modulation_loop_two_normalizes_and_modulates() -> None:

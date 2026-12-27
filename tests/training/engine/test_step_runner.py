@@ -297,3 +297,49 @@ def test_step_runner_alternating_mixed_depth_schedule() -> None:
             assert batch_out["active_loops"] == 1.0
         else:
             assert 1.0 <= batch_out["active_loops"] <= 4.0
+
+
+def test_step_runner_alternating_respects_k1_prob_when_total_steps_none() -> None:
+    """Alternating mode switches every phase_steps and applies mixed_depth_k1_prob."""
+    model = _build_tiny_model()
+    model.max_loops = 4  # type: ignore[assignment]
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=None,
+        num_epochs=1,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="alternating",
+        mixed_depth_phase_steps=1000,
+        mixed_depth_k1_prob=0.4,
+        seed=7,
+    )
+    runner = _make_runner(model, cfg)
+    assert runner.total_steps is None
+    assert all(runner._select_num_loops(s) == 1 for s in (1, 500, 1000, 2001, 3000))
+    sampled = [runner._select_num_loops(s) for s in range(1001, 2001)]
+    k1_rate = sum(1 for k in sampled if k == 1) / len(sampled)
+    assert 0.34 <= k1_rate <= 0.46
+    assert set(sampled) == {1, 2, 3, 4}
+
+
+def test_step_runner_depth_lr_scaling_and_phase_rewarmup() -> None:
+    """inv_sqrt_k scales LR by 1/sqrt(k) and phase_rewarmup ramps at phase 1 entry."""
+    model = _build_tiny_model()
+    model.max_loops = 4  # type: ignore[assignment]
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=None,
+        num_epochs=1,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="alternating",
+        mixed_depth_phase_steps=1000,
+        depth_lr_scaling="inv_sqrt_k",
+        phase_rewarmup_steps=200,
+        phase_rewarmup_start_scale=0.1,
+    )
+    runner = _make_runner(model, cfg)
+    assert runner._lr_multiplier(step=1, num_loops=1) == pytest.approx(1.0)
+    assert runner._lr_multiplier(step=1001, num_loops=4) == pytest.approx(
+        0.5 * (0.1 + 0.9 / 200.0)
+    )
+    assert runner._lr_multiplier(step=1201, num_loops=4) == pytest.approx(0.5)

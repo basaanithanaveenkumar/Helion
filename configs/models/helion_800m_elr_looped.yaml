@@ -1,10 +1,10 @@
-# Helion 800M ELR Hybrid Looped Dense (8K, d_model=2048, 5+10+5=20L, 50.0% non-looped / 50.0% looped, k=2/4).
+# Helion 800M ELR Hybrid Looped Dense (8K, d_model=2048, 4+8+4=16L, 50.0% non-looped / 50.0% looped, k=2/4).
 defaults:
   model_dim: 2048
   vocab_size: 65536
   max_seq_len: 8192
-  num_layers: 20
-  effective_depth: 30
+  num_layers: 16
+  effective_depth: 24
   positional_encoding: {type: rope, theta: 10000.0}
 
 blocks:
@@ -60,7 +60,6 @@ blocks:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
       - {name: edge_u, type: hybrid_edge_unit}
-      - {name: edge_s1, type: swa_1024_dense}
       - {name: edge_s2, type: swa_2048_dense}
     outputs:
       tokens: {from: edge_s2.tokens, shape: [B, T, D], dtype: floating}
@@ -68,9 +67,9 @@ blocks:
   hybrid_core_unit:
     inputs: {tokens: {shape: [B, T, D], dtype: floating}}
     sequence:
-      - {name: s1_a, type: swa_1024_dense, stack: 2}
+      - {name: s1_a, type: swa_1024_dense}
       - {name: s2_a, type: swa_2048_dense}
-      - {name: s1_b, type: swa_1024_dense, stack: 2}
+      - {name: s1_b, type: swa_1024_dense}
       - {name: gqa_a, type: gqa_dense}
       - {name: s1_c, type: swa_1024_dense}
       - {name: s2_b, type: swa_2048_dense}

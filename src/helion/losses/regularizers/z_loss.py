@@ -22,13 +22,16 @@ class ZLoss(nn.Module):
     coeff: float
     ignore_index: int
 
-    def __init__(self, coeff: float = 1e-4, ignore_index: int = -100) -> None:
-        """Validate non-negative z-loss coefficient and ignore index."""
+    def __init__(
+        self, coeff: float = 1e-4, ignore_index: int = -100, chunk_size: int = 1024
+    ) -> None:
+        """Validate non-negative z-loss coefficient, ignore index, and fp32 chunk size."""
         super().__init__()
         if coeff < 0.0:
             raise ValueError(f"coeff must be >= 0, got {coeff}.")
         self.coeff = coeff
         self.ignore_index = ignore_index
+        self.chunk_size = chunk_size
 
     def forward(
         self,
@@ -37,9 +40,17 @@ class ZLoss(nn.Module):
         loss_mask: Tensor | None = None,
     ) -> dict[str, Tensor]:
         """Return ``{"loss": ()}`` bounding logit magnitude over non-ignored tokens."""
-        # Step 1: compute log-partition function in float32 (even under bf16/fp16 autocast).
-        log_z = torch.logsumexp(logits.float(), dim=-1)  # (...,)
-        z_sq = log_z.pow(2)  # (...,)
+        # Step 1: compute log-partition function in float32 (chunked to cap peak VRAM).
+        flat = logits.reshape(-1, logits.shape[-1])  # (N, V)
+        num_tokens = int(flat.shape[0])
+        if self.chunk_size > 0 and num_tokens > self.chunk_size:
+            chunks = [
+                torch.logsumexp(flat[s : s + self.chunk_size].float(), dim=-1).pow(2)
+                for s in range(0, num_tokens, self.chunk_size)
+            ]
+            z_sq = torch.cat(chunks, dim=0).view(logits.shape[:-1])  # (...,)
+        else:
+            z_sq = torch.logsumexp(logits.float(), dim=-1).pow(2)  # (...,)
         # Step 2: mask out ignored/padded tokens when labels or loss_mask are provided.
         if labels is not None or loss_mask is not None:
             valid = (

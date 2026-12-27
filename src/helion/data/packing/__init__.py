@@ -1,7 +1,8 @@
 """Rolling bounded token-shard manifest and producer."""
 
 from helion.data.packing.full_dataset_streamer import FullDatasetStreamer
+from helion.data.packing.mini_dataset_streamer import MiniDatasetStreamer
 from helion.data.packing.rolling_manifest import RollingManifest
 from helion.data.packing.rolling_producer import RollingProducer
 
-__all__ = ["FullDatasetStreamer", "RollingManifest", "RollingProducer"]
+__all__ = ["FullDatasetStreamer", "MiniDatasetStreamer", "RollingManifest", "RollingProducer"]

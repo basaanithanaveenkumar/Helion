@@ -44,6 +44,7 @@ class TrainConfig(StrictModel):
     ponder_prior_p: float = Field(default=0.2, gt=0.0, lt=1.0)
     eval_every_steps: int = Field(default=500, ge=1)
     save_every_steps: int = Field(default=10000, ge=1)
+    save_only_best: bool = False
     best_metrics: dict[str, Literal["min", "max"]] = Field(
         default_factory=_default_best_metrics
     )
@@ -71,6 +72,9 @@ class TrainConfig(StrictModel):
     mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
     mixed_depth_k1_prob: float | None = Field(default=None, gt=0.0, lt=1.0)
     mixed_depth_phase_steps: int = Field(default=1000, ge=1)
+    depth_lr_scaling: Literal["none", "inv_sqrt_k", "inv_k"] = "none"
+    phase_rewarmup_steps: int = Field(default=0, ge=0)
+    phase_rewarmup_start_scale: float = Field(default=0.1, gt=0.0, le=1.0)
     truncated_bptt_steps: int | None = Field(default=None, ge=1)
     strict_grad_flow: bool = True
     resume_from: str | None = None
