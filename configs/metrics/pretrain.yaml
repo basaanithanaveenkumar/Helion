@@ -4,27 +4,27 @@
 # Tier 2 (every 200-500 steps): internal stability & quantization probes.
 # Conditional tags (every 100-250 steps): MoE / MTP / loop stats.
 metrics:
-  # --- Tier 1: Training Losses & Quality (every 100 steps) ---
+  # --- Tier 1: Training Losses & Quality (every 10 steps) ---
   - type: loss_ce
     log_console: true
     log_tensorboard: true
-    every_n_steps: 100
+    every_n_steps: 10
   - type: next_token_error_rate
     log_console: true
     log_tensorboard: true
-    every_n_steps: 100
+    every_n_steps: 10
   - type: perplexity
     log_console: true
     log_tensorboard: true
-    every_n_steps: 100
+    every_n_steps: 10
   - type: bits_per_byte
     log_console: true
     log_tensorboard: true
-    every_n_steps: 100
+    every_n_steps: 10
   - type: learning_rate
     log_console: true
     log_tensorboard: true
-    every_n_steps: 100
+    every_n_steps: 10
   # --- System & Stability Heartbeat (every 500 steps) ---
   - type: gradient_norm
     log_console: true

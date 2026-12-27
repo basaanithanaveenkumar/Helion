@@ -27,6 +27,8 @@ class TokenEmbedding(nn.Module):
         self.vocab_size = vocab_size
         self.model_dim = model_dim
         self.embedding = nn.Embedding(vocab_size, model_dim)
+        # Standard LLM embedding init (std=0.02) avoids massive initial logits when tied to lm_head.
+        nn.init.normal_(self.embedding.weight, mean=0.0, std=0.02)
 
     @property
     def weight(self) -> nn.Parameter:

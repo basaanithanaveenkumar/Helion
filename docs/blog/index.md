@@ -44,3 +44,5 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
     Side-by-side RTX 3060 `12 GB` results for `pure_bf16_kahan_8bit` (`val/loss=7.0658`, `2,067 tok/s`), `bf16_adamw8bit` (`7.0833`, `10,216 MB`), `bf16_muon8bit` (`8,490 MB`, `train/loss_ce=3.1872`), and `bf16_grokfast` (`OOM` at step 0).
 20. **[Alternating Mixed-Depth Looping (`k = 1..4`) and Faster Convergence in Helion](elr_mixed_depth_loop_schedule.md)**
     Walks through the 500-step alternating `k = 1` vs `k ∈ {1..4}` loop schedule, `100`-step phase re-warmup (`0.1× → 1.0×`), `inv_sqrt_k` depth LR scaling, `truncated_bptt_steps = 2`, and concrete throughput/convergence levers for `helion_800m_elr_looped`.
+21. **[Why Our Tied-Embedding Model Started at Loss 1,939 (and the 1-Line Fix)](tied_embedding_init_fix.md)**
+    Diagnoses PyTorch's `nn.Embedding` `N(0, 1)` default blowing up tied `lm_head` logits (`loss = 1,938.97`, `ppl = 5.18e+21`) and shows the 1-line `std = 0.02` fix dropping initial loss to **`11.5467`** (`logit_std = 0.9038`, `grad_norm = 6.68`).
