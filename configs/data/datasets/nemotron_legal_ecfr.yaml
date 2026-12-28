@@ -1,0 +1,11 @@
+# Verified live: ungated, cc-by-4.0 (sample row license=cc-by-4.0, text_len=1703).
+type: hf_text
+name: nemotron_legal_ecfr
+hf_repo: nvidia/Nemotron-Pretraining-Legal-v1
+subset: Nemotron-Pretraining-Legal-eCFR
+split: train
+text_field: text
+domain: english
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

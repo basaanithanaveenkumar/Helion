@@ -48,6 +48,8 @@ def test_reads_pretrain_mix_full_mode_and_twelve_datasets() -> None:
         "starcoderdata_sql",
         "starcoderdata_github_issues",
         "starcoderdata_jupyter",
+        "nemotron_specialized_generative",
+        "nemotron_specialized_fact_seeking",
     ]
     assert streamer.held_out_fraction == pytest.approx(0.005)
 

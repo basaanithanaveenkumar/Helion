@@ -20,6 +20,7 @@ from helion.logging_utils.tensor_board_logger import TensorBoardLogger
 from helion.training.checkpointing.checkpoint_manager import CheckpointManager
 from helion.training.checkpointing.rng_state import RngState
 from helion.training.engine.model_preparer import ModelPreparer
+from helion.training.engine.progressive_layer_scheduler import ProgressiveLayerScheduler
 from helion.training.engine.step_runner import StepRunner
 from helion.training.engine.train_config import TrainConfig
 from helion.training.optimizers import (  # noqa: F401
@@ -93,6 +94,11 @@ class Trainer:
         self.metric_suite = metric_suite or self._default_metric_suite(config.metrics_config)
         self.ckpt_manager = CheckpointManager(self.output_dir, best_metrics=config.best_metrics)
         self.validator = Validator()
+        self.progressive_scheduler: ProgressiveLayerScheduler | None = (
+            ProgressiveLayerScheduler(self.model, config.progressive_layer_training)
+            if config.progressive_layer_training.enabled
+            else None
+        )
         n_params = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
         self.step_runner = StepRunner(
             config, self.model, self.optimizer, self.scheduler,
@@ -129,11 +135,14 @@ class Trainer:
                 state["iter"] = iter(self.train_loader)
 
     def _build_state(self, step: int) -> dict[str, Any]:
-        return {
+        state: dict[str, Any] = {
             "step": step, "model": self.model.state_dict(),
             "optimizer": self.optimizer.state_dict(), "scheduler": self.scheduler.state_dict(),
             "loader": self.train_loader.state_dict(), "rng": RngState.capture(),
         }
+        if self.progressive_scheduler is not None:
+            state["progressive_scheduler"] = self.progressive_scheduler.state_dict()
+        return state
 
     def _restore(self, resume_path: str | Path) -> int:
         ckpt = self.ckpt_manager.load(resume_path, map_location=str(self.device))
@@ -143,6 +152,8 @@ class Trainer:
             self.scheduler.load_state_dict(ckpt["scheduler"])
         if "loader" in ckpt:
             self.train_loader.load_state_dict(ckpt["loader"])
+        if self.progressive_scheduler is not None and "progressive_scheduler" in ckpt:
+            self.progressive_scheduler.load_state_dict(ckpt["progressive_scheduler"])
         RngState.restore(ckpt.get("rng"))
         return int(ckpt.get("step", 0))
 
@@ -229,6 +240,8 @@ class Trainer:
         ):
             step += 1
             self._maybe_trigger_cooldown(step)
+            if self.progressive_scheduler is not None:
+                self.progressive_scheduler.apply(step)
             try:
                 loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
                     step, lambda: self._next_batch(loader_state),

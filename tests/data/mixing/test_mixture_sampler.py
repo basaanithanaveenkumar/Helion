@@ -122,9 +122,10 @@ def test_pretrain_mix_yaml_stage_weights_sum_to_one() -> None:
                     f"{mix_file.name}:{stage_name} full mode requires fraction=1.0"
                 )
                 continue
-            if cfg.get("mode") == "mini":
+            if cfg.get("mode") in ("mini", "smoke"):
                 assert all(0.0 < float(item["fraction"]) <= 1.0 for item in entries), (
-                    f"{mix_file.name}:{stage_name} mini mode requires 0 < fraction <= 1.0"
+                    f"{mix_file.name}:{stage_name} {cfg.get('mode')} mode requires "
+                    "0 < fraction <= 1.0"
                 )
                 continue
             weight_sum = sum(float(item["weight"]) for item in entries)

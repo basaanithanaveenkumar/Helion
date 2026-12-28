@@ -29,11 +29,18 @@ from helion.data.loaders.rolling_batch_loader import RollingBatchLoader
 from helion.data.packing.full_dataset_streamer import FullDatasetStreamer
 from helion.data.packing.mini_dataset_streamer import MiniDatasetStreamer
 from helion.data.packing.rolling_producer import RollingProducer
+from helion.data.packing.smoke_dataset_streamer import SmokeDatasetStreamer
 from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.logging_utils.exception_handler import ExceptionHandler
 from helion.logging_utils.metric_suite import MetricSuite
 from helion.training.engine.train_config import TrainConfig
 from helion.training.engine.trainer import Trainer
+
+_DATASET_MODE_MIX: dict[str, str] = {
+    "full_pretrain": "configs/data/mixes/pretrain.yaml",
+    "mini_pretrain": "configs/data/mixes/pretrain_mini.yaml",
+    "smoke_pretrain": "configs/data/mixes/smoke_pretrain.yaml",
+}
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -87,9 +94,12 @@ def _run_rolling_producer(
     logger.add(sys.stderr, level="WARNING")
     tok = HelionTokenizer.load(tokenizer_path)
     mix_raw = yaml.load(Path(data_mix_config).read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
+    mode = mix_raw.get("mode") if isinstance(mix_raw, dict) else None
     streamer_cls = (
-        MiniDatasetStreamer
-        if isinstance(mix_raw, dict) and mix_raw.get("mode") == "mini"
+        SmokeDatasetStreamer
+        if mode == "smoke"
+        else MiniDatasetStreamer
+        if mode == "mini"
         else FullDatasetStreamer
     )
     streamer = streamer_cls(data_mix_config)
@@ -111,11 +121,16 @@ def _build_rolling_train_loader(
     """Start an independent ``RollingProducer`` process and paired ``RollingBatchLoader``."""
     ctx = mp.get_context("spawn")
     stop_event = ctx.Event()
+    mix_config = (
+        _DATASET_MODE_MIX[cfg.dataset_mode]
+        if cfg.dataset_mode is not None
+        else cfg.data_mix_config
+    )
     proc = ctx.Process(
         target=_run_rolling_producer,
         args=(
             cfg.tokenizer_path,
-            cfg.data_mix_config,
+            mix_config,
             cfg.train_cache_dir,
             cfg.rolling_budget_gb,
             cfg.rolling_shard_tokens,

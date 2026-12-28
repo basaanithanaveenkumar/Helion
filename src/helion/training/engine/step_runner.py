@@ -50,7 +50,9 @@ class StepRunner:
         if not self.config.use_mixed_depth_loops or not hasattr(self.model, "max_loops"):
             return None
         warmup_end: float = 0.0
-        if self.config.mixed_depth_mode == "alternating":
+        if self.config.mixed_depth_mode == "uniform":
+            pass  # Always sample k uniformly from step 1 (no separate k=1 phase).
+        elif self.config.mixed_depth_mode == "alternating":
             phase = ((step - 1) // self.config.mixed_depth_phase_steps) % 2
             if phase == 0:
                 return 1

@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field, ValidationError, model_validator
 from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.strict_model import StrictModel
+from helion.training.engine.progressive_layer_config import ProgressiveLayerConfig
 
 
 def _default_best_metrics() -> dict[str, Literal["min", "max"]]:
@@ -54,6 +55,7 @@ class TrainConfig(StrictModel):
     train_cache_dir: str = "data/cache/tokens/train"
     val_cache_dir: str | None = None
     tokenizer_path: str = "artifacts/tokenizer/super_bpe_64k/tokenizer.json"
+    dataset_mode: Literal["full_pretrain", "mini_pretrain", "smoke_pretrain"] | None = None
     data_mix_config: str = "configs/data/mixes/pretrain.yaml"
     auto_prepare_data: bool = True
     use_rolling_cache: bool = False
@@ -68,7 +70,7 @@ class TrainConfig(StrictModel):
     use_gradient_checkpointing: bool = False
     checkpoint_every_n_layers: int = Field(default=1, ge=1)
     use_mixed_depth_loops: bool = False  # Enable ELR mixed-depth pretraining schedule.
-    mixed_depth_mode: Literal["warmup_then_sample", "alternating"] = "warmup_then_sample"
+    mixed_depth_mode: Literal["warmup_then_sample", "alternating", "uniform"] = "warmup_then_sample"  # noqa: E501
     mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
     mixed_depth_warmup_steps: int | None = Field(default=None, ge=0)
     mixed_depth_stage_steps: int = Field(default=0, ge=0)
@@ -79,6 +81,9 @@ class TrainConfig(StrictModel):
     phase_rewarmup_start_scale: float = Field(default=0.1, gt=0.0, le=1.0)
     cooldown_steps: int = Field(default=0, ge=0)
     truncated_bptt_steps: int | None = Field(default=None, ge=1)
+    progressive_layer_training: ProgressiveLayerConfig = Field(
+        default_factory=ProgressiveLayerConfig
+    )
     strict_grad_flow: bool = True
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)
