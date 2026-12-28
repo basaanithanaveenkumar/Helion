@@ -24,6 +24,7 @@ from helion.training.engine.histogram_watcher import HistogramWatcher
 from helion.training.engine.model_preparer import ModelPreparer
 from helion.training.engine.progressive_layer_scheduler import ProgressiveLayerScheduler
 from helion.training.engine.step_runner import StepRunner
+from helion.training.engine.torch_titan_fp8_preparer import TorchTitanFp8Preparer
 from helion.training.engine.train_config import TrainConfig
 from helion.training.optimizers import (  # noqa: F401
     AdamW8BitBuilder,
@@ -83,6 +84,8 @@ class Trainer:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         RngState.seed_all(config.seed)
         self.model = ModelPreparer.prepare(model, config, self.device)
+        if config.torch_titan_fp8.enabled:
+            self.model = TorchTitanFp8Preparer.prepare(self.model, config.torch_titan_fp8)
         self.train_loader, self.val_loader = train_loader, val_loader
         self.domain_names = domain_names or self._infer_domain_names(train_loader)
         self.total_steps = self._resolve_total_steps(config, train_loader)

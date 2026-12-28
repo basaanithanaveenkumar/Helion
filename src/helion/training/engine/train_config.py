@@ -11,6 +11,7 @@ from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.strict_model import StrictModel
 from helion.training.engine.hf_sync_config import HfSyncConfig
 from helion.training.engine.progressive_layer_config import ProgressiveLayerConfig
+from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
 
 
 def _default_best_metrics() -> dict[str, Literal["min", "max"]]:
@@ -88,6 +89,7 @@ class TrainConfig(StrictModel):
     )
     histogram_every_steps: int = Field(default=500, ge=0)
     hf_sync: HfSyncConfig = Field(default_factory=HfSyncConfig)
+    torch_titan_fp8: TorchTitanFp8Config = Field(default_factory=TorchTitanFp8Config)
     strict_grad_flow: bool = True
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)
