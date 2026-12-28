@@ -10,11 +10,12 @@ from helion.training.engine.train_config import TrainConfig
 
 
 def test_train_config_defaults_match_spec() -> None:
-    """Requirement: M4 TrainConfig — bf16 default, save_every_steps=8000, z_loss off."""
+    """Requirement: M4 TrainConfig — bf16 default, save_every_steps=5000, z_loss off."""
     cfg = TrainConfig()
     assert cfg.precision == "bf16"
     assert cfg.pure_bf16 is False
-    assert cfg.save_every_steps == 8000
+    assert cfg.eval_every_steps == 10000
+    assert cfg.save_every_steps == 5000
     assert cfg.save_only_best is False
     assert cfg.hf_sync.enabled is True
     assert cfg.hf_sync.repo_id == "basaanithanaveenkumar/helion"
@@ -52,7 +53,8 @@ def test_train_config_loads_pretrain_yaml() -> None:
     assert cfg.model_config_path == "configs/models/helion_1b.yaml"
     assert cfg.use_gradient_checkpointing is True
     assert cfg.optimizer is not None and cfg.optimizer["type"] == "muon"
-    assert cfg.save_every_steps == 8000
+    assert cfg.eval_every_steps == 10000
+    assert cfg.save_every_steps == 5000
     assert cfg.moe_aux_coeff == 0.01
     assert cfg.z_loss_coeff == 0.0001
     assert cfg.best_metrics["val/domain_loss/code"] == "min"
@@ -122,8 +124,8 @@ def test_elr_looped_pretrain_configs_full_epoch_and_ckpt_intervals() -> None:
         assert cfg.max_steps is None, name
         assert cfg.num_epochs == 1, name
         assert cfg.use_rolling_cache is True, name
-        expected_eval = 10_000 if name == "helion_8b_elr_looped.yaml" else 1_000_000
-        assert cfg.eval_every_steps == expected_eval, name
+        assert cfg.eval_every_steps == 10_000, name
+        assert cfg.save_every_steps == 5_000, name
     raw_5b = RecipeRunner().load_recipe("configs/training/pretrain/helion_5b_elr_looped.yaml")
     raw_8b = RecipeRunner().load_recipe("configs/training/pretrain/helion_8b_elr_looped.yaml")
     assert TrainConfig(**raw_5b["training"]).checkpoint_every_n_layers == 2

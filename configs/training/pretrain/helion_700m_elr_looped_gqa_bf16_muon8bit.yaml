@@ -43,13 +43,11 @@ training:
     warmup_fraction: 0.05
     warmup_steps: 500
     min_lr_ratio: 0.1
-  max_steps: null
-  num_epochs: 1
+  max_steps: 20000
+  num_epochs: null
   batch_size: 1
   grad_accum_steps: 2
   grad_clip_norm: 1.0
-  router_bias_rate: 0.001
-  moe_aux_coeff: 0.0
   z_loss_coeff: 0.0
   use_gradient_checkpointing: true
   checkpoint_every_n_layers: 1
@@ -77,8 +75,8 @@ training:
     seed: null
   use_compile: false
   strict_grad_flow: true
-  eval_every_steps: 5000
-  save_every_steps: 8000
+  eval_every_steps: 10000
+  save_every_steps: 5000
   save_only_best: false
   best_metrics:
     val/loss: min
@@ -89,8 +87,8 @@ training:
   train_cache_dir: data/cache/tokens/smoke_pretrain_train
   val_cache_dir: data/cache/tokens/smoke_pretrain_val
   tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
-  dataset_mode: smoke_pretrain
-  data_mix_config: configs/data/mixes/smoke_pretrain.yaml
+  dataset_mode: null
+  data_mix_config: configs/data/mixes/wsd_pretrain.yaml
   use_rolling_cache: true
   rolling_budget_gb: 50.0
   rolling_shard_tokens: 4000000
