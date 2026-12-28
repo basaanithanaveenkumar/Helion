@@ -57,6 +57,10 @@ stages:
     fraction: 0.05
   - dataset: starcoderdata_jupyter
     fraction: 0.05
+  - dataset: nemotron_specialized_generative
+    fraction: 0.05
+  - dataset: nemotron_specialized_fact_seeking
+    fraction: 0.05
 validation:
   split: validation
   held_out_fraction: 0.002
@@ -120,3 +124,7 @@ validation:
     domain: code
   - dataset: starcoderdata_jupyter
     domain: code
+  - dataset: nemotron_specialized_generative
+    domain: english
+  - dataset: nemotron_specialized_fact_seeking
+    domain: english

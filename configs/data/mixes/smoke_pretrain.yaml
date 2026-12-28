@@ -1,0 +1,130 @@
+name: smoke_pretrain
+mode: smoke
+seed: 42
+stages:
+  stable:
+  - dataset: mixturevitae
+    fraction: 0.007
+  - dataset: cosmopedia
+    fraction: 0.007
+  - dataset: stackv2_edu_python
+    fraction: 0.007
+  - dataset: python_enhancement_proposals_filtered
+    fraction: 0.007
+  - dataset: github_archive_filtered
+    fraction: 0.007
+  - dataset: opc_fineweb_code_corpus
+    fraction: 0.007
+  - dataset: stackv2
+    fraction: 0.007
+  - dataset: common_corpus
+    fraction: 0.007
+  - dataset: ultradata_code
+    fraction: 0.007
+  - dataset: opc_annealing_corpus
+    fraction: 0.007
+  - dataset: ultradata_math
+    fraction: 0.007
+  - dataset: starcoderdata_python
+    fraction: 0.007
+  - dataset: the_stack_dedup_python_permissive
+    fraction: 0.007
+  - dataset: nemotron_code_concepts
+    fraction: 0.007
+  - dataset: nemotron_unconditional_algo
+    fraction: 0.007
+  - dataset: swallow_code_v2
+    fraction: 0.007
+  - dataset: ultradata_code_l2_py
+    fraction: 0.007
+  - dataset: starcoderdata_cpp
+    fraction: 0.007
+  - dataset: starcoderdata_c
+    fraction: 0.007
+  - dataset: starcoderdata_rust
+    fraction: 0.007
+  - dataset: starcoderdata_go
+    fraction: 0.007
+  - dataset: starcoderdata_typescript
+    fraction: 0.007
+  - dataset: starcoderdata_javascript
+    fraction: 0.007
+  - dataset: starcoderdata_shell
+    fraction: 0.007
+  - dataset: starcoderdata_sql
+    fraction: 0.007
+  - dataset: starcoderdata_github_issues
+    fraction: 0.007
+  - dataset: starcoderdata_jupyter
+    fraction: 0.007
+  - dataset: nemotron_specialized_generative
+    fraction: 0.007
+  - dataset: nemotron_specialized_fact_seeking
+    fraction: 0.007
+validation:
+  split: validation
+  held_out_fraction: 0.001
+  cache_dir: data/cache/tokens/smoke_pretrain_val
+  domains:
+  - english
+  - code
+  - math
+  sources:
+  - dataset: mixturevitae
+    domain: english
+  - dataset: cosmopedia
+    domain: english
+  - dataset: stackv2_edu_python
+    domain: code
+  - dataset: python_enhancement_proposals_filtered
+    domain: code
+  - dataset: github_archive_filtered
+    domain: code
+  - dataset: opc_fineweb_code_corpus
+    domain: code
+  - dataset: stackv2
+    domain: code
+  - dataset: common_corpus
+    domain: english
+  - dataset: ultradata_code
+    domain: code
+  - dataset: opc_annealing_corpus
+    domain: code
+  - dataset: ultradata_math
+    domain: math
+  - dataset: starcoderdata_python
+    domain: code
+  - dataset: the_stack_dedup_python_permissive
+    domain: code
+  - dataset: nemotron_code_concepts
+    domain: code
+  - dataset: nemotron_unconditional_algo
+    domain: code
+  - dataset: swallow_code_v2
+    domain: code
+  - dataset: ultradata_code_l2_py
+    domain: code
+  - dataset: starcoderdata_cpp
+    domain: code
+  - dataset: starcoderdata_c
+    domain: code
+  - dataset: starcoderdata_rust
+    domain: code
+  - dataset: starcoderdata_go
+    domain: code
+  - dataset: starcoderdata_typescript
+    domain: code
+  - dataset: starcoderdata_javascript
+    domain: code
+  - dataset: starcoderdata_shell
+    domain: code
+  - dataset: starcoderdata_sql
+    domain: code
+  - dataset: starcoderdata_github_issues
+    domain: code
+  - dataset: starcoderdata_jupyter
+    domain: code
+  - dataset: nemotron_specialized_generative
+    domain: english
+  - dataset: nemotron_specialized_fact_seeking
+    domain: english

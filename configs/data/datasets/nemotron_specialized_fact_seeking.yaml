@@ -1,0 +1,11 @@
+# Verified live: ungated, cc-by-4.0 (sample row license=cc-by-4.0).
+type: hf_text
+name: nemotron_specialized_fact_seeking
+hf_repo: nvidia/Nemotron-Pretraining-Specialized-v1.2
+subset: Nemotron-Pretraining-Fact-Seeking
+split: train
+text_field: text
+domain: english
+license: cc-by-4.0
+requires_attribution: true
+filters: {}

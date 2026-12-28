@@ -45,16 +45,16 @@ training:
     min_lr_ratio: 0.1
   max_steps: null
   num_epochs: 1
-  batch_size: 1
-  grad_accum_steps: 4
+  batch_size: 2
+  grad_accum_steps: 2
   grad_clip_norm: 1.0
   router_bias_rate: 0.001
   moe_aux_coeff: 0.0
   z_loss_coeff: 0.0
   use_gradient_checkpointing: true
-  checkpoint_every_n_layers: 2
+  checkpoint_every_n_layers: 1
   use_mixed_depth_loops: true
-  mixed_depth_mode: alternating
+  mixed_depth_mode: uniform
   mixed_depth_warmup_fraction: 0.5
   mixed_depth_warmup_steps: null
   mixed_depth_stage_steps: 0
@@ -64,10 +64,20 @@ training:
   phase_rewarmup_steps: 0
   phase_rewarmup_start_scale: 0.1
   cooldown_steps: 5000
-  truncated_bptt_steps: 2
+  truncated_bptt_steps: null  # BPTT: null backprops through all k loops (up to 4); set int (e.g. 2) to truncate.
+  progressive_layer_training:
+    enabled: false
+    granularity: auto  # auto -> macro for looped models, layer for stacked transformers
+    steps_per_stage: 10000
+    upper_sample_fraction: 0.1
+    sample_interval_steps: 100
+    min_upper_sampled: 1
+    freeze_embeddings: false
+    freeze_head: false
+    seed: null
   use_compile: false
   strict_grad_flow: true
-  eval_every_steps: 20000
+  eval_every_steps: 5000
   save_every_steps: 500
   save_only_best: true
   best_metrics:
@@ -75,10 +85,11 @@ training:
   seed: 42
   output_dir: outputs/runs/helion_700m_elr_looped_gqa_bf16_muon8bit
   model_config: configs/models/helion_700m_elr_looped_gqa.yaml
-  train_cache_dir: data/cache/tokens/pretrain_mini_train
-  val_cache_dir: data/cache/tokens/pretrain_mini_val
+  train_cache_dir: data/cache/tokens/smoke_pretrain_train
+  val_cache_dir: data/cache/tokens/smoke_pretrain_val
   tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
-  data_mix_config: configs/data/mixes/pretrain_mini.yaml
+  dataset_mode: smoke_pretrain
+  data_mix_config: configs/data/mixes/smoke_pretrain.yaml
   use_rolling_cache: true
   rolling_budget_gb: 50.0
   rolling_shard_tokens: 4000000
