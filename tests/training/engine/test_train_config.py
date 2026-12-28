@@ -18,7 +18,7 @@ def test_train_config_defaults_match_spec() -> None:
     assert cfg.z_loss_coeff == 0.0
     assert cfg.strict_grad_flow is True
     assert cfg.num_epochs is None
-    assert cfg.mixed_depth_mode == "warmup_then_sample"
+    assert cfg.mixed_depth_mode == "uniform"
     assert cfg.mixed_depth_phase_steps == 1000
     assert cfg.best_metrics["val/next_token_error_rate"] == "min"
     assert cfg.best_metrics["val/loss"] == "min"
