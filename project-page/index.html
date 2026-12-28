@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Helion: a modular, registry-driven Elastic Latent Recurrence (ELR) LLM pretraining stack with permissive licensing, SuperBPE-64k, and bounded rolling streaming.">
-  <meta name="theme-color" content="#fbf9f5">
+  <meta name="theme-color" content="#fdf6f4">
   <meta property="og:title" content="Helion: Elastic Latent Recurrence LLM Pretraining Stack">
   <meta property="og:description" content="One checkpoint that scales depth from k=1 to k=4 at inference, trained end to end with commercial permissive data.">
-  <meta property="og:image" content="./assets/blog/helion_elr_architecture.jpg">
+  <meta property="og:image" content="./assets/blog/helion_hero_overview.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <title>Helion: Elastic Latent Recurrence LLM Stack</title>
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
@@ -60,17 +60,18 @@
         <p class="lead">A production, registry-driven LLM pretraining stack built around <strong>Elastic Latent Recurrence (ELR)</strong>: a non-looped prelude, a shared recurrent core looped <code>k = 1..4</code> times with adaptive-delta updates and loop conditioning, and a non-looped coda—all trained on strictly permissive commercial corpora.</p>
         <div class="controls">
           <div class="tabs" role="group" aria-label="Helion diagram view">
-            <button type="button" aria-pressed="true" data-arch-src="./assets/blog/helion_elr_architecture.jpg" data-arch-alt="Helion Elastic Latent Recurrence architecture diagram" data-arch-caption="Helion ELR Architecture: Prelude -> shared Core looped k=1..4 times with adaptive-delta updates, h_in re-injection, and loop conditioning (tau=i/k, kappa=k/K) -> Coda.">ELR Architecture</button>
+            <button type="button" aria-pressed="true" data-arch-src="./assets/blog/helion_hero_overview.jpg" data-arch-alt="Helion red-and-white overview diagram" data-arch-caption="Helion Overview: DATA (English, Math, Code) -> TOKENIZE (SuperBPE-64k, Rolling Cache) -> ELR CORE (Prelude, Core k=1..4, Coda) -> TRAIN (Muon 8-bit, Race / GCP).">Overview</button>
+            <button type="button" aria-pressed="false" data-arch-src="./assets/blog/helion_elr_architecture.jpg" data-arch-alt="Helion Elastic Latent Recurrence architecture diagram" data-arch-caption="Helion ELR Architecture: Prelude -> shared Core looped k=1..4 times with adaptive-delta updates, h_in re-injection, and loop conditioning (tau=i/k, kappa=k/K) -> Coda.">ELR Architecture</button>
             <button type="button" aria-pressed="false" data-arch-src="./assets/blog/helion_pretrain_pipeline.jpg" data-arch-alt="Helion end-to-end pretraining pipeline diagram" data-arch-caption="End-to-End Pipeline: License &amp; English Filter -> SuperBPE-64k (60 GB balanced) -> Bounded 50 GB Rolling Cache -> bf16 + Muon 8-bit ELR Pretrain -> Eval &amp; Cloud.">Pretraining Pipeline</button>
             <button type="button" aria-pressed="false" data-arch-src="./assets/blog/helion_data_mix_5b_70b.jpg" data-arch-alt="Helion 5B and 70B weighted pretraining mix infographic" data-arch-caption="5B &amp; 70B Weighted Pretraining Mix: sequential English (45%) -> Math (15%) -> Code (40%), with English-only filtering and cross-dataset code deduplication.">5B / 70B Data Mix</button>
-            <button type="button" aria-pressed="false" data-arch-src="./assets/blog/progressive_layer_training_diagram.jpg" data-arch-alt="Progressive layer-by-layer training diagram" data-arch-caption="Progressive Layer-by-Layer Training (opt-in): bottom-up atomic whole-block freezing with sparse upper-block sampling (15.0% faster and -472 MB VRAM in our 300-step RTX 3060 ablation).">Progressive Training</button>
+            <button type="button" aria-pressed="false" data-arch-src="./assets/blog/progressive_layer_training_diagram.jpg" data-arch-alt="Progressive layer-by-layer training diagram" data-arch-caption="Progressive Layer-by-Layer Training (opt-in, disabled by default): bottom-up atomic whole-block freezing with sparse upper-block sampling.">Progressive Training</button>
           </div>
         </div>
         <figure class="card">
-          <a id="arch-demo-link" href="./assets/blog/helion_elr_architecture.jpg" title="Open at full size">
-            <img id="arch-demo-img" src="./assets/blog/helion_elr_architecture.jpg" alt="Helion Elastic Latent Recurrence architecture diagram" loading="lazy">
+          <a id="arch-demo-link" href="./assets/blog/helion_hero_overview.jpg" title="Open at full size">
+            <img id="arch-demo-img" src="./assets/blog/helion_hero_overview.jpg" alt="Helion red-and-white overview diagram" loading="lazy">
           </a>
-          <figcaption id="arch-demo-caption">Helion ELR Architecture: Prelude -> shared Core looped k=1..4 times with adaptive-delta updates, h_in re-injection, and loop conditioning (tau=i/k, kappa=k/K) -> Coda.</figcaption>
+          <figcaption id="arch-demo-caption">Helion Overview: DATA (English, Math, Code) -> TOKENIZE (SuperBPE-64k, Rolling Cache) -> ELR CORE (Prelude, Core k=1..4, Coda) -> TRAIN (Muon 8-bit, Race / GCP).</figcaption>
         </figure>
         <ol class="stages">
           <li><b>01</b><h3>Filter &amp; Tokenize</h3><p>Commercial license gate (<code>CC-BY</code>, <code>Apache-2.0</code>, <code>ODC-BY</code>), strict English filtering, and frozen <code>SuperBPE-64k</code> (60 GB balanced EN/Code/Math).</p></li>
