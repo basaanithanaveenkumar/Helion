@@ -15,7 +15,7 @@ def test_mini_dataset_streamer_inherits_and_samples_5pct_train_0p2pct_val(tmp_pa
     """MiniDatasetStreamer subclasses FullDatasetStreamer and samples ~5% train / ~0.2% val."""
     assert issubclass(MiniDatasetStreamer, FullDatasetStreamer)
     real = MiniDatasetStreamer("configs/data/mixes/pretrain_mini.yaml")
-    assert len(real.dataset_names) == 29
+    assert len(real.dataset_names) == 27
     assert real.held_out_fraction == pytest.approx(0.002)
     assert all(v == pytest.approx(0.05) for v in real.train_fractions.values())
 

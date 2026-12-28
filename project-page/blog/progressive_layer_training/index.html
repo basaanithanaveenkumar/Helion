@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Progressive Layer-by-Layer Training in Helion · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/progressive_layer_training.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · TRAIN</p>
+    <h1>Progressive Layer-by-Layer Training in Helion</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Progressive Layer-by-Layer Training in Helion" loading="eager">
+      <h2>Why</h2>
+<p>Training every layer of a deep language model at once means early layers and late layers chase moving targets at the same time. It also spends backward-pass compute and activation memory updating every block on every step, even while lower blocks are still forming basic representations.</p>
+<h2>What</h2>
+<p>Helion adds an <strong>opt-in</strong> bottom-up progressive training scheduler (<code>ProgressiveLayerScheduler</code> + <code>ProgressiveLayerConfig</code>) that trains <strong>complete, atomic transformer blocks</strong> (never half-layers or isolated projections) from the bottom of the network upward:</p>
+<ul>
+<li><strong><code>enabled: false</code> by default</strong> — standard end-to-end training is unchanged.</li>
+<li><strong>Atomic whole-block granularity:</strong> all attention, feed-forward network (FFN), normalization, and Explicit Loop Routing (ELR) modulation parameters inside a block toggle <code>requires_grad</code> together.</li>
+<li><strong>Auto granularity (<code>auto</code> / <code>macro</code> / <code>layer</code>):</strong></li>
+<li><code>macro</code> (default for looped models with <code>core</code> / <code>ElrLoopRunner</code>): <code>[prelude, core, coda]</code>.</li>
+<li><code>layer</code> (default for standard <code>nn.ModuleList</code> stacked transformers): individual whole layers in execution order (e.g., <code>prelude.gqa_1</code>, <code>prelude.s1_1</code>, ..., <code>core.block.gqa_a</code>, ..., <code>coda.gqa_3</code>).</li>
+<li><strong>Sparse upper-block sampling:</strong> while stage <code>active_idx</code> is fully trainable and stages <code>&lt; active_idx</code> are permanently frozen, a small random fraction of upper stages (<code>&gt; active_idx</code>) are sampled as whole blocks every <code>sample_interval_steps</code> so upper layers stay alive without updating all of them every step.</li>
+<li><strong>Tied-embedding safety:</strong> if <code>embed</code> and <code>lm_head</code> share the same parameter storage (<code>data_ptr()</code>), the shared tensor stays trainable unless <strong>both</strong> <code>freeze_embeddings</code> and <code>freeze_head</code> are <code>true</code>.</li>
+<li><strong>Full checkpoint resume:</strong> <code>state_dict()</code> / <code>load_state_dict()</code> persist <code>active_idx</code>, <code>sampled_upper</code>, <code>last_sample_bucket</code>, and the Python RNG state.</li>
+</ul>
+<p>On the <strong>RTX 3060 (<code>12 GiB</code>, Docker FlashAttention-2)</strong> with <strong><code>helion_700m_elr_looped_gqa</code></strong> (<code>4+9+4 = 17L</code>, <code>697.23M</code> unique params, <code>seq_len = 4096</code>, <code>uniform k ∈ {1..4}</code>, <code>full BPTT</code>, <code>pure_bf16: false</code>, <code>muon_8bit</code>, <code>pretrain_train_4k</code> / <code>pretrain_val_4k</code>), our <strong>300-step</strong> comparison (<code>steps_per_stage = 100</code>) measured:</p>
+<ul>
+<li><strong>Speed:</strong> <strong><code>15.0%</code> faster</strong> (<code>5.17s</code> vs <code>6.08s/step</code>; <code>1,550.2s</code> vs <code>1,823.2s</code> total)</li>
+<li><strong>Peak allocated VRAM:</strong> <strong><code>-472.1 MB</code></strong> (<code>8,789.3 MB</code> vs <code>9,261.4 MB</code>)</li>
+<li><strong>Best validation loss (<code>step 200</code>):</strong> matched within <strong><code>+0.015</code></strong> (<code>6.8636 / 6.8670 / 6.8662</code> vs <code>6.8524 / 6.8505 / 6.8520</code> for <code>k = 1 / 2 / 4</code>) — <strong><code>98.4s</code> faster</strong></li>
+<li><strong>Data-repeat regularization (<code>steps 250–300</code>):</strong> beat baseline by <strong><code>-0.34</code></strong> at step <code>250</code> (<code>7.1369</code> vs <code>7.4750</code>) and <strong><code>-0.26</code> to <code>-0.33</code></strong> at step <code>300</code> (<code>7.3245</code> vs <code>7.6497</code>)</li>
+</ul>
+<p><img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Progressive Layer-by-Layer Training (10-Block Example)" loading="lazy"></p>
+<p><em>Notice how every stage keeps the active block trainable (teal), permanently freezes earlier blocks (slate blue), and randomly samples a small fraction of whole upper blocks (amber) while leaving unsampled upper blocks frozen for that interval.</em></p>
+<hr>
+<h2>A tiny worked example first</h2>
+<p>Imagine a 3-stage looped model with <code>prelude</code>, <code>core</code>, and <code>coda</code>, <code>steps_per_stage = 10000</code>, <code>upper_sample_fraction = 0.1</code>, and <code>min_upper_sampled = 1</code>:</p>
+<ul>
+<li><strong>Steps <code>1–10000</code> (<code>active_idx = 0</code>):</strong> <code>prelude</code> is always trainable. From the 2 upper stages (<code>core</code>, <code>coda</code>), <code>k = min(2, max(1, ceil(2 × 0.1))) = 1</code> whole stage is sampled every <code>100</code> steps.</li>
+<li><strong>Steps <code>10001–20000</code> (<code>active_idx = 1</code>):</strong> <code>prelude</code> is <strong>permanently frozen</strong> (<code>requires_grad = False</code>, <code>grad = None</code>). <code>core</code> is always trainable. <code>coda</code> (the only remaining upper stage) is sampled with <code>k = 1</code>.</li>
+<li><strong>Steps <code>20001+</code> (<code>active_idx = 2</code>):</strong> <code>prelude</code> and <code>core</code> are frozen. <code>coda</code> is trainable. No upper stages remain.</li>
+</ul>
+<p><code>embed</code> and <code>lm_head</code> stay trainable by default (<code>freeze_embeddings: false</code>, <code>freeze_head: false</code>), and <code>GradientFlowProbe</code> automatically skips frozen parameters (<code>not param.requires_grad</code>).</p>
+<hr>
+<h2>Stage schedule flow</h2>
+<pre><code>flowchart LR
+    S0[&quot;Stage 0: active_idx = 0\nprelude: trainable\nupper: sample k whole blocks&quot;] --&gt; S1[&quot;Stage 1: active_idx = 1\nprelude: frozen\ncore: trainable\nupper: sample k whole blocks&quot;]
+    S1 --&gt; S2[&quot;Stage 2: active_idx = 2\nprelude, core: frozen\ncoda: trainable\nupper: none&quot;]</code></pre>
+<hr>
+<h2>Measured RTX 3060 ablations (<code>helion_700m_elr_looped_gqa</code>, <code>seq_len = 4096</code>, <code>full BPTT</code>)</h2>
+<h3>60-step ablation (<code>steps_per_stage = 20</code>, <code>sample_interval_steps = 5</code>)</h3>
+<table><thead><tr><th>Metric</th><th>Baseline (all trainable)</th><th>Progressive Macro</th><th>Delta</th></tr></thead><tbody>
+<tr><td>Total time (<code>60</code> steps)</td><td><code>341.7s</code> (<code>5.70s/step</code>)</td><td><strong><code>292.7s</code> (<code>4.88s/step</code>)</strong></td><td><strong><code>14.3%</code> faster</strong></td></tr>
+<tr><td>Peak allocated VRAM</td><td><code>9,261.4 MB</code></td><td><strong><code>8,789.3 MB</code></strong></td><td><strong><code>-472.1 MB</code></strong></td></tr>
+<tr><td><code>step 20</code> <code>val(k=2)</code></td><td><code>7.9326</code></td><td><strong><code>7.9131</code></strong></td><td><code>-0.0195</code></td></tr>
+<tr><td><code>step 40</code> <code>val(k=2)</code></td><td><strong><code>7.6573</code></strong></td><td><code>7.8266</code></td><td><code>+0.1693</code></td></tr>
+<tr><td><code>step 60</code> <code>val(k=2)</code></td><td><strong><code>7.4935</code></strong></td><td><code>7.7328</code></td><td><code>+0.2393</code></td></tr>
+</tbody></table>
+<h3>300-step ablation (<code>steps_per_stage = 100</code>, <code>sample_interval_steps = 10</code>)</h3>
+<table><thead><tr><th>Step</th><th>Baseline <code>val(k1/k2/k4)</code></th><th>Progressive <code>val(k1/k2/k4)</code></th><th>Baseline <code>t</code></th><th>Progressive <code>t</code></th></tr></thead><tbody>
+<tr><td><code>1</code></td><td><code>11.1744 / 11.1779 / 11.1792</code></td><td><code>11.2026 / 11.2050 / 11.2058</code></td><td><code>21.6s</code></td><td><code>21.9s</code></td></tr>
+<tr><td><code>50</code></td><td><code>7.5400 / 7.5428 / 7.5428</code></td><td><code>7.5643 / 7.5727 / 7.5850</code></td><td><code>298.9s</code></td><td><code>276.4s</code></td></tr>
+<tr><td><code>100</code></td><td><code>7.1541 / 7.1522 / 7.1505</code></td><td><code>7.1807 / 7.1753 / 7.1715</code></td><td><code>614.0s</code></td><td><code>561.2s</code></td></tr>
+<tr><td><code>150</code></td><td><code>6.9781 / 6.9805 / 6.9807</code></td><td><code>6.9949 / 6.9990 / 7.0015</code></td><td><code>919.6s</code></td><td><code>845.0s</code></td></tr>
+<tr><td><strong><code>200</code></strong> <em>(best)</em></td><td><strong><code>6.8524 / 6.8505 / 6.8520</code></strong></td><td><code>6.8636 / 6.8670 / 6.8662</code></td><td><code>1,220.3s</code></td><td><strong><code>1,121.9s</code></strong></td></tr>
+<tr><td><code>250</code> <em>(repeat)</em></td><td><code>7.4790 / 7.4750 / 7.4802</code></td><td><strong><code>7.1380 / 7.1369 / 7.1318</code></strong></td><td><code>1,523.0s</code></td><td><strong><code>1,336.9s</code></strong></td></tr>
+<tr><td><code>300</code> <em>(repeat)</em></td><td><code>7.6497 / 7.6396 / 7.6447</code></td><td><strong><code>7.3245 / 7.3788 / 7.4023</code></strong></td><td><code>1,823.2s</code></td><td><strong><code>1,550.2s</code></strong></td></tr>
+</tbody></table>
+<ul>
+<li><strong>Totals:</strong> Baseline <code>1,823.2s</code> (<code>6.08s/step</code>, <code>9,261.4 MB</code>) vs Progressive <strong><code>1,550.2s</code> (<code>5.17s/step</code>, <code>8,789.3 MB</code>)</strong> — <strong><code>15.0%</code> faster</strong> and <strong><code>-472.1 MB</code> peak VRAM</strong>.</li>
+</ul>
+<hr>
+<h2>Honest limits &amp; open questions</h2>
+<ul>
+<li><strong>Short repeated corpus:</strong> <code>pretrain_train_4k</code> begins repeating windows around step <code>200</code>, which is why both runs&#x27; validation loss rose at steps <code>250–300</code> (though progressive overfit noticeably less). A multi-thousand-step non-repeating streaming run is still needed to measure true scaling quality.</li>
+<li><strong>No separation across <code>k = 1, 2, 4</code> yet:</strong> at <code>300</code> steps, <code>val(k=1)</code>, <code>val(k=2)</code>, and <code>val(k=4)</code> stayed within <code>~0.01</code> of each other; deeper loops need more training tokens to separate from <code>k = 1</code>.</li>
+<li><strong>Optimizer state memory:</strong> setting <code>requires_grad = False</code> removes gradient tensors (<code>p.grad = None</code>) and backward weight-gradient compute, saving <strong><code>-472.1 MB</code></strong> here, but does <strong>not</strong> evict <code>fp32</code> master weights or pre-existing optimizer state buffers.</li>
+<li><strong>Macro vs layer on looped models:</strong> <code>auto</code> chooses <code>macro</code> (<code>prelude</code>, <code>core</code>, <code>coda</code>) for looped models because <code>core</code> weights are shared across multiple recurrent passes. Switching to <code>layer</code> mode is supported and groups <code>ElrLoopRunner</code>&#x27;s conditioning parameters (<code>loop_conditioner</code>, <code>entry_modulation</code>, <code>adaptive_delta</code>) with the first <code>core.block.*</code> layer stage so no parameter is orphaned.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../permissive_data_licensing/">← Permissive Data Licensing, Offline Packing, and </a><a href="../pure_bf16_kahan_8bit/">Pure BF16 Low-Memory Training: Kahan Summation + →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

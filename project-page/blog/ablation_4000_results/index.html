@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>4,000-Step Optimizer &amp; Precision Ablation on `helion_800m` (12 GB RTX 3060) · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/ablation_4000_results.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · TRAIN</p>
+    <h1>4,000-Step Optimizer &amp; Precision Ablation on `helion_800m` (12 GB RTX 3060)</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="4,000-Step Optimizer &amp; Precision Ablation on `helion_800m` (12 GB RTX 3060)" loading="eager">
+      <h2>Why</h2>
+<p>Training an 827M-parameter Mixture-of-Experts (MoE) language model on a single 12 GB RTX 3060 (<code>11.63 GiB</code> usable VRAM) leaves almost no room for optimizer state. Standard <code>fp32</code> AdamW stores two <code>fp32</code> buffers per parameter (<code>m</code> and <code>v</code>), costing <strong>8 bytes per parameter</strong> — over <code>6.6 GB</code> before weights, gradients, or activations are even allocated.</p>
+<p>We wanted to measure, side by side on the exact same model, seed, and 4K dataset cache, which <strong>low-memory optimizer and precision recipe</strong> gives the best validation loss, lowest peak VRAM, and highest throughput without diverging.</p>
+<h2>What</h2>
+<p>We ran 4 controlled <code>4,000</code>-step runs of <code>helion_800m</code> (<code>827,038,976</code> unique params, <code>seq_len=4096</code>, <code>batch_size=1</code>, FlashAttention-2 on <code>SM86</code>, <code>z_loss_coeff=0.0</code>, <code>moe_aux_coeff=0.001</code>) inside Docker (<code>helion-cuda:cu124</code>).</p>
+<p>All three 8-bit runs completed all <code>4,000</code> steps with <strong><code>non_finite_count = 0</code></strong>:</p>
+<ul>
+<li><strong>Best validation loss &amp; BPB:</strong> <strong><code>pure_bf16_kahan_8bit</code></strong> — <code>val/loss = 7.0658</code>, <code>val/bpb = 1.2460</code>, <strong>2,067.3 tok/s</strong> (<code>9,250.7 MB</code> peak)</li>
+<li><strong>Lowest peak VRAM &amp; lowest train loss:</strong> <strong><code>bf16_muon8bit</code></strong> — <strong><code>8,490.4 MB</code></strong> peak, <code>train/loss_ce = 3.1872</code>, <code>val/next_token_error_rate = 0.7935</code>, <code>grad_norm = 1.94</code> (<code>val/loss = 7.3759</code> — stronger overfitting on repeated data)</li>
+<li><strong>Baseline 8-bit mixed precision:</strong> <strong><code>bf16_adamw8bit</code></strong> — <code>val/loss = 7.0833</code>, <code>val/bpb = 1.2491</code>, <code>10,215.9 MB</code> peak, <code>1,832.7 tok/s</code></li>
+<li><strong>Out of memory:</strong> <strong><code>bf16_grokfast</code></strong> (<code>grokfast_adamw</code>) — <strong>OOM at step 0</strong> (<code>&gt; 11.63 GiB</code>)</li>
+</ul>
+<hr>
+<h2>Which Optimizers Were Used (From Scratch)</h2>
+<p>Every optimizer updates model weights using gradients, but they differ in <strong>what extra state they store</strong> and <strong>how many bits they use per number</strong>:</p>
+<pre><code>flowchart LR
+    G[&quot;Gradient g&quot;] --&gt; A[&quot;adamw_8bit (BF16 AMP)&lt;br/&gt;FP32 master + 8-bit m &amp; uint8 v&quot;]
+    G --&gt; B[&quot;adamw_8bit (Pure BF16 + Kahan)&lt;br/&gt;BF16 weights + Kahan comp + 8-bit m, v&quot;]
+    G --&gt; C[&quot;muon_8bit (BF16 AMP)&lt;br/&gt;8-bit Nesterov momentum + NS-5&lt;br/&gt;+ 8-bit aux AdamW&quot;]
+    G --&gt; D[&quot;grokfast_adamw (BF16 AMP)&lt;br/&gt;Full FP32 m, v + EMA grad buffer&lt;br/&gt;(OOM on 12 GB)&quot;]</code></pre>
+<p><em>What to notice:</em> 8-bit quantization shrinks optimizer momentum and variance buffers roughly <strong>4×</strong> (<code>2 B/param</code> vs <code>8 B/param</code>), which is what lets an <code>827M</code> model fit comfortably inside <code>11.63 GiB</code>.</p>
+<ol>
+<li><strong><code>adamw_8bit</code> (BF16 autocast, <code>use_kahan: false</code>)</strong> — <code>lr=3e-4</code>, <code>block_size=256</code>. Keeps <code>fp32</code> master weights and quantizes first moment <code>m</code> (signed <code>int8</code>) and second moment <code>v</code> (non-negative <code>sqrt</code>-compressed <code>uint8</code> so a single outlier $g^2$ cannot zero out a whole 256-element block).</li>
+<li><strong><code>adamw_8bit</code> (Pure BF16 + Kahan summation, <code>use_kahan: true</code>)</strong> — Drops the <code>fp32</code> master-weight copy to save VRAM and keeps a small Kahan compensation residual buffer so tiny weight updates are not lost to <code>bfloat16</code> rounding (e.g., <code>1.0 + 0.001 == 1.0</code> in <code>bf16</code>).</li>
+<li><strong><code>muon_8bit</code> (BF16 autocast, <code>use_kahan: false</code>)</strong> — <code>lr=0.02</code>, <code>momentum=0.95</code>, <code>nesterov=true</code>, <code>ns_steps=5</code>, <code>weight_decay=0.01</code>, <code>adamw_lr=3e-4</code>, <code>block_size=256</code>. Applies 5 Newton-Schulz orthogonalization steps to 2D matrix updates using 8-bit momentum, while using 8-bit auxiliary AdamW for embeddings, norms, biases, and 1D parameters.</li>
+<li><strong><code>grokfast_adamw</code> (BF16 autocast)</strong> — <code>lr=3e-4</code>, <code>grokfast_alpha=0.98</code>, <code>grokfast_lamb=2.0</code>. Wraps standard full-precision <code>fp32</code> AdamW with an exponential moving average (EMA) gradient filter. Storing full <code>fp32</code> <code>m</code>, <code>v</code>, and <code>grokfast_ema</code> buffers exceeded <code>11.63 GiB</code> on the RTX 3060.</li>
+</ol>
+<hr>
+<h2>Measured Results (<code>step = 4,000</code>)</h2>
+<p>All values are read directly from <code>outputs/runs/ablation_4000_v2/*.log</code>:</p>
+<table><thead><tr><th>Config</th><th>Optimizer</th><th>Status</th><th><code>train/loss_ce</code></th><th><code>val/loss</code></th><th><code>val/bpb</code></th><th><code>val/err_rate</code></th><th><code>peak_mem</code> (MB)</th><th><code>tok/s</code></th><th><code>grad_norm</code></th></tr></thead><tbody>
+<tr><td><code>helion_800m_pure_bf16_kahan_8bit</code></td><td><code>adamw_8bit</code> (Kahan)</td><td><strong>OK</strong></td><td>4.2810</td><td><strong>7.0658</strong></td><td><strong>1.2460</strong></td><td>0.8173</td><td>9,250.7</td><td><strong>2,067.3</strong></td><td>3.78</td></tr>
+<tr><td><code>helion_800m_bf16_adamw8bit</code></td><td><code>adamw_8bit</code></td><td><strong>OK</strong></td><td>4.2614</td><td>7.0833</td><td>1.2491</td><td>0.8192</td><td>10,215.9</td><td>1,832.7</td><td>9.02</td></tr>
+<tr><td><code>helion_800m_bf16_muon8bit</code></td><td><code>muon_8bit</code></td><td><strong>OK</strong></td><td><strong>3.1872</strong></td><td>7.3759</td><td>1.3007</td><td><strong>0.7935</strong></td><td><strong>8,490.4</strong></td><td>1,928.4</td><td><strong>1.94</strong></td></tr>
+<tr><td><code>helion_800m_bf16_grokfast</code></td><td><code>grokfast_adamw</code></td><td><strong>OOM</strong></td><td>—</td><td>—</td><td>—</td><td>—</td><td>&gt; 11,909</td><td>—</td><td>—</td></tr>
+</tbody></table>
+<h3>Domain Validation Losses (<code>step = 4,000</code>)</h3>
+<table><thead><tr><th>Config</th><th><code>val/domain_loss/english</code></th><th><code>val/domain_loss/code</code></th><th><code>val/domain_loss/math</code></th><th><code>val/perplexity</code></th></tr></thead><tbody>
+<tr><td><code>pure_bf16_kahan_8bit</code></td><td>7.3886</td><td><strong>6.8769</strong></td><td><strong>6.7129</strong></td><td><strong>1,171.26</strong></td></tr>
+<tr><td><code>bf16_adamw8bit</code></td><td><strong>7.3813</strong></td><td>6.9387</td><td>6.7166</td><td>1,191.94</td></tr>
+<tr><td><code>bf16_muon8bit</code></td><td>7.6949</td><td>7.2502</td><td>6.9433</td><td>1,596.94</td></tr>
+</tbody></table>
+<hr>
+<h2>Honest Limits &amp; Open Items</h2>
+<ol>
+<li><strong>Data repetition / overfitting:</strong> All 4 runs trained on the static <code>pretrain_train_4k</code> cache (<code>4,396,538</code> unique tokens), meaning <code>4,000</code> steps of <code>4K</code> tokens is <strong><code>~3.7×</code> passes over the same data</strong>. That explains why <code>bf16_muon8bit</code> pushed <code>train/loss_ce</code> down to <code>3.1872</code> while its <code>val/loss</code> rose to <code>7.3759</code> (memorization). Re-running with the full rolling-cache dataset mix is required before crowning a winner for long pretraining.</li>
+<li><strong><code>bf16_grokfast</code> did not run on 12 GB:</strong> To benchmark <code>grokfast_adamw</code> fairly, either run it on a larger GPU (L4 24 GB / A100 40–80 GB) or add an 8-bit EMA buffer variant.</li>
+<li><strong>Previous divergence root cause:</strong> Earlier runs diverged due to <code>z_loss_coeff &gt; 0</code> combined with signed <code>int8</code> quantization of $v$ (where one outlier $g^2$ zeroed out an entire 256-element block). Switching to <code>z_loss_coeff: 0.0</code>, <code>moe_aux_coeff: 0.001</code>, and <code>sqrt</code>-compressed <code>uint8</code> <code>v</code> completely resolved divergence (<code>non_finite_count = 0</code> across all 3 completed runs).</li>
+</ol>
+      <nav class="post-nav" aria-label="Post navigation"><span></span><a href="../attention_layers/">Efficient Attention in Helion: GQA, MLA, and Sli →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

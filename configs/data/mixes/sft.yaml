@@ -4,7 +4,7 @@ anneal_start_fraction: 0.0
 stages:
   stable:
     - dataset: smoltalk2
-      weight: 0.30
+      weight: 0.25
     - dataset: mixture_of_thoughts
       weight: 0.25
     - dataset: nemotron_sft_math_v4
@@ -13,6 +13,8 @@ stages:
       weight: 0.12
     - dataset: nemotron_agentic_v1
       weight: 0.10
+    - dataset: ultradata_code
+      weight: 0.05
     - dataset: nemotron_sft_cuda_v1
       weight: 0.03
     - dataset: ultrachat_200k

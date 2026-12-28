@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Byte-Level BPE, SuperBPE, and Helion&#x27;s 256-Slot Special Token Layout · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/tokenizer_and_special_tokens.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · DATA</p>
+    <h1>Byte-Level BPE, SuperBPE, and Helion&#x27;s 256-Slot Special Token Layout</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Byte-Level BPE, SuperBPE, and Helion&#x27;s 256-Slot Special Token Layout" loading="eager">
+      <h2>Why</h2>
+<p>A language model cannot read letters directly—it reads integer <strong>token IDs</strong>. Once you start pretraining, your tokenizer is effectively frozen: adding a special token later forces you to resize the embedding table and the output projection, while changing how digits or spaces split invalidates everything the model learned. Choosing the vocabulary size and reserving control tokens up front avoids costly retraining.</p>
+<h2>What</h2>
+<p>Helion ships a from-scratch <strong>Byte-Pair Encoding (BPE)</strong> tokenizer as the default (<code>bpe</code>), an optional <strong>SuperBPE</strong> trainer (<code>super_bpe</code>), a contiguous <strong>256-slot special/reserved token block</strong> at the tail of the vocabulary (<code>[V - 256, V - 1]</code>), a <strong>Supervised Fine-Tuning (SFT)</strong> loss-mask builder, and a 3-stage selection pipeline (<code>helion-tokenizer study</code>).</p>
+<p>Measured Stage 1 CPU comparison on a bounded 4.5 MB local multi-domain corpus (<code>english.txt</code> 2.0 MB, <code>code.txt</code> 1.5 MB, <code>math.txt</code> 1.0 MB; <code>seed=42</code>, <code>min_frequency=2</code>, <code>target_model_dim=2048</code>, <code>target_total_params=1B</code>, untied embeddings):</p>
+<table><thead><tr><th>Vocab Size</th><th>Bytes/Token (Overall)</th><th>English</th><th>Code</th><th>Math</th><th>Rare Fraction</th><th>Embed Overhead %</th><th>Unfilled Slots</th><th>Kept</th></tr></thead><tbody>
+<tr><td>16,384</td><td>2.7403</td><td>5.0206</td><td>2.9407</td><td>1.3587</td><td>0.8589</td><td>6.71%</td><td>10,244</td><td>True</td></tr>
+<tr><td>32,768</td><td>2.7403</td><td>5.0206</td><td>2.9407</td><td>1.3587</td><td>0.9300</td><td>13.42%</td><td>26,628</td><td>False</td></tr>
+<tr><td>65,536</td><td>2.7403</td><td>5.0206</td><td>2.9407</td><td>1.3587</td><td>0.9652</td><td>26.84%</td><td>59,396</td><td>False</td></tr>
+<tr><td>131,072</td><td>2.7403</td><td>5.0206</td><td>2.9407</td><td>1.3587</td><td>0.9826</td><td>53.69%</td><td>124,932</td><td>False</td></tr>
+</tbody></table>
+<p><em>Notice:</em> On this small synthetic test corpus, BPE saturated at <strong>5,884 learned regular tokens</strong>, so every size above 16k gained <code>0.0000</code> bytes/token and was dropped by <code>min_gain=0.02</code>. <strong>Math sits at 1.36 bytes/token</strong> while <strong>English hits 5.02 bytes/token</strong> because our pre-tokenizer intentionally splits every digit individually.</p>
+<h2>Ideas from Scratch</h2>
+<h3>1. Byte-Level BPE (and Byte Fallback Instead of <code>&lt;|unk|&gt;</code>)</h3>
+<p>Imagine starting with an alphabet of the <strong>256 possible raw UTF-8 bytes</strong> (<code>0..255</code>). Every string in the world—English, Python, emojis, rare scripts, binary snippets—can already be written with those 256 symbols. <strong>BPE</strong> repeatedly finds the most frequent neighboring pair of symbols in your pretraining text and merges them into one new token until you reach your target vocabulary size.</p>
+<p>Because all 256 raw bytes are always present, Helion has <strong>no <code>&lt;|unk|&gt;</code> (unknown) token</strong>. Rare text simply falls back to shorter byte pieces instead of silently collapsing into an unrecoverable placeholder.</p>
+<h3>2. Optional SuperBPE</h3>
+<p>Standard BPE blocks merges across whitespace boundaries (<code>&quot;New&quot;</code> and <code>&quot; York&quot;</code> stay separate). <strong>SuperBPE</strong> runs standard BPE in Stage 1, then relaxes the whitespace split in Stage 2 (<code>MergeContinuation</code>) so common multi-word phrases can merge into single tokens. Helion keeps plain byte-level BPE as the proven default and registers <code>super_bpe</code> so you can benchmark the two cleanly.</p>
+<h3>3. Contiguous 256-Slot Special Block at the Tail</h3>
+<p>With a 64k vocabulary (<code>65,536</code> tokens total, fitting cleanly inside <code>uint16</code>), Helion places:</p>
+<ul>
+<li><strong>Regular BPE tokens:</strong> IDs <code>0 .. 65,279</code> (<code>65,280</code> slots)</li>
+<li><strong>Special and reserved tokens:</strong> IDs <code>65,280 .. 65,535</code> (<code>256</code> slots)</li>
+</ul>
+<pre><code>flowchart LR
+    R[&quot;Regular Byte-Level BPE Tokens: 0 .. 65,279&quot;] --&gt; E[&quot;Pretrain: &lt;|endoftext|&gt;, &lt;|pad|&gt;&quot;]
+    E --&gt; C[&quot;FIM + Chat + Think + Tool + Doc + Sandbox (23 named)&quot;]
+    C --&gt; V[&quot;Image/Audio + Reserved Slots: &lt;|reserved_0|&gt; .. &lt;|reserved_232|&gt;&quot;]</code></pre>
+<p><em>Notice:</em> Checking whether any token is special becomes a single fast range comparison (<code>token_id &gt;= vocab_size - 256</code>), simplifying logit processors, prompt-injection filters, and grammar masks.</p>
+<h3>4. Design Justifications</h3>
+<ul>
+<li><strong>Separate <code>&lt;|endoftext|&gt;</code> and <code>&lt;|pad|&gt;</code>:</strong> Sharing one ID risks accidentally masking <strong>End-Of-Sequence (EOS)</strong> out of the training loss so the model never learns to stop. Keeping them distinct guarantees <code>eos_id</code> stays in the loss while <code>pad_id</code> is masked (<code>0.0</code> / <code>-100</code>).</li>
+<li><strong>No <code>BOS</code> (Beginning-Of-Sequence) token:</strong> Documents are separated directly by <code>&lt;|endoftext|&gt;</code>, matching modern causal LLM packing with zero train/inference mismatch.</li>
+<li><strong><code>lstrip=False, rstrip=False, normalized=False</code>:</strong> Prevents the tokenizer from silently eating adjacent spaces or newlines around Python indentation in <strong>Fill-In-the-Middle (FIM)</strong> or right after <code>&lt;|im_start|&gt;assistant\n</code>.</li>
+<li><strong>1-digit splitting + preserved multi-space indentation:</strong> Digits (<code>0</code>–<code>9</code>) split one character at a time for consistent arithmetic (explaining the 1.36 bytes/token math reading above), while multi-space runs stay intact for Python indentation.</li>
+<li><strong>Prompt-injection protection (<code>allow_special=False</code>):</strong> Calling <code>encode(user_text, allow_special=False)</code> forces literal strings like <code>&quot;&lt;|im_start|&gt;&quot;</code> through normal BPE so untrusted user input cannot forge a chat turn.</li>
+<li><strong>Canonical chat template + SFT loss masking:</strong> Every message renders as <code>&lt;|im_start|&gt;{role}\n{content}&lt;|im_end|&gt;\n</code>, and non-thinking generation prompts append <code>&lt;|im_start|&gt;assistant\n&lt;think&gt;\n&lt;/think&gt;\n</code>. <code>SftLossMask</code> includes assistant content, <code>&lt;think&gt;</code>, <code>&lt;/think&gt;</code>, <code>&lt;tool_call&gt;</code>, <code>&lt;/tool_call&gt;</code>, and the closing <code>&lt;|im_end|&gt;</code> in the loss, while masking system/user turns, the prompt header, <code>&lt;tool_response&gt;...&lt;/tool_response&gt;</code> (including tags), and <code>&lt;|pad|&gt;</code> to <code>-100</code>.</li>
+<li><strong>Reserved future slots for Vision-Language Models (VLMs):</strong> 23 named slots cover pretraining, FIM, chat, reasoning, tool calls, untrusted docs, code sandbox, and image/audio placeholders; the remaining 233 slots (<code>&lt;|reserved_0|&gt; .. &lt;|reserved_232|&gt;</code>) prevent future resizing when moving to multimodal or omni models.</li>
+</ul>
+<h3>5. Three-Stage Selection Pipeline</h3>
+<ol>
+<li><strong>Stage 1 (CPU — <code>configs/tokenizer/stage1_study.yaml</code>):</strong> Train 16k, 32k, 64k, and 128k tokenizers on held-out domains; compare bytes/token, rare-token fraction, and embedding parameter overhead.</li>
+<li><strong>Stage 2 (GPU proxies — <code>configs/tokenizer/proxy_study.yaml</code>):</strong> Hold training bytes, compute reporting, blocks, mix/order, and fractional learning-rate schedule fixed; compare <strong>bits per byte (BPB)</strong> across domains while flagging embedding-share gaps (small proxy models penalize large vocabularies).</li>
+<li><strong>Stage 3 (Final — <code>configs/tokenizer/final.yaml</code>):</strong> Train once with the winner; if two sizes fall within seed noise, keep the smaller one unless future scaling or multilingual expansion justifies the larger table.</li>
+</ol>
+<h2>Limitations &amp; Open Work</h2>
+<ul>
+<li>The Stage 1 numbers above come from a <strong>4.5 MB synthetic local corpus</strong> that saturated at 5,884 regular tokens; running <code>helion-tokenizer study --config configs/tokenizer/stage1_study.yaml</code> on multi-GB real corpora (<code>fineweb_edu</code>, <code>stackv2_edu_python</code>, <code>finemath_3plus</code>) is still required before locking the production 64k vocabulary.</li>
+<li>Stage 2 GPU proxy training is shipped as a launch-ready config (<code>configs/tokenizer/proxy_study.yaml</code>) and has not been executed locally.</li>
+<li>Cross-engine serving parity tests (vLLM, SGLang, llama.cpp) are not yet automated in CI.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../tied_embedding_init_fix/">← Why Our Tied-Embedding Model Started at Loss 1,9</a><a href="../training_metrics_and_gcp/">Lean bf16 Training, Config-Driven Metrics, Gradi →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

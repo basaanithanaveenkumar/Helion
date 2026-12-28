@@ -21,6 +21,7 @@ from helion.losses.regularizers.moe_balance_loss import MoeBalanceLoss
 from helion.losses.regularizers.ponder_loss import PonderLoss
 from helion.losses.regularizers.z_loss import ZLoss
 from helion.training.engine.fp8_context import Fp8Context
+from helion.training.engine.histogram_watcher import HistogramWatcher
 from helion.training.engine.train_config import TrainConfig
 from helion.training.schedules.warmup_cosine import WarmupCosine
 
@@ -32,6 +33,7 @@ class StepRunner:
         self, config: TrainConfig, model: nn.Module, optimizer: Optimizer,
         scheduler: WarmupCosine, device: torch.device, domain_names: dict[int, str],
         num_params: int, total_steps: int | None = None,
+        histogram_watcher: HistogramWatcher | None = None,
     ) -> None:
         """Bind model, optimizer, schedule, losses, GradScaler, and health probes."""
         self.config, self.model, self.optimizer = config, model, optimizer
@@ -43,6 +45,7 @@ class StepRunner:
         self.moe_loss, self.z_loss = MoeBalanceLoss(config.moe_aux_coeff), ZLoss(config.z_loss_coeff)  # noqa: E501
         self.ponder_loss = PonderLoss(config.ponder_prior_p, config.ponder_loss_coeff)
         self.grad_probe = GradientFlowProbe(strict=config.strict_grad_flow)
+        self.histogram_watcher = histogram_watcher
         self._loop_rng, self.loop_probe = random.Random(config.seed), LoopHealthProbe()
 
     def _select_num_loops(self, step: int) -> int | None:
@@ -175,10 +178,14 @@ class StepRunner:
             self.scaler.unscale_(self.optimizer)
         probe = (step == 1) if inspect_grads is None else inspect_grads
         probe_res = self.grad_probe.inspect(self.model, active_loops=active_loops) if probe else {}
+        if self.histogram_watcher is not None and self.histogram_watcher.should_log(step):
+            self.histogram_watcher.capture_pre_clip(self.model)
         clip = self.config.grad_clip_norm if self.config.grad_clip_norm > 0 else float("inf")
         g_norm = float(torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip).item())
         w_sq = sum(float(p.detach().float().pow(2).sum().item()) for p in self.model.parameters())
         self.scaler.step(self.optimizer), self.scaler.update()
+        if self.histogram_watcher is not None and self.histogram_watcher.should_log(step):
+            self.histogram_watcher.capture_post_step(self.model)
         return probe_res, g_norm, min(g_norm, clip), max(math.sqrt(w_sq), 1e-12)
 
     def _lr_multiplier(self, step: int, num_loops: int | None) -> float:
@@ -205,6 +212,8 @@ class StepRunner:
     ) -> tuple[float, dict[str, Any], dict[str, Any], Tensor | None]:
         """Run one optimizer step and return ``(loss, batch_outputs, grad_probe, attn_weights)``."""
         t0, num_loops = time.perf_counter(), self._select_num_loops(step)
+        if self.histogram_watcher is not None:
+            self.histogram_watcher.set_active(self.histogram_watcher.should_log(step))
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
         lr = self.scheduler.step(self.optimizer, step - 1)

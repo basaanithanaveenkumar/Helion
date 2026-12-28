@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Soft Orthogonality Regularization in Helion · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/orthogonality_loss_regularizer.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Soft Orthogonality Regularization in Helion</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Soft Orthogonality Regularization in Helion" loading="eager">
+      <h2>Why</h2>
+<p>In a neural network layer, a weight matrix $W$ maps inputs to outputs using its rows (or columns) as learned directions. If many rows point in nearly the same direction, the layer wastes capacity computing redundant features and becomes more sensitive to small input noise.</p>
+<p><strong>Orthogonality regularization</strong> gently nudges those directions to stay perpendicular to each other and close to unit length. It is optional and rarer than standard weight decay or z-loss, so it stays off by default.</p>
+<h2>What</h2>
+<p>Helion adds a registered regularizer, <strong><code>OrthogonalityLoss</code></strong> (<code>@LOSSES.register(&quot;orthogonality_loss&quot;)</code>), in <a href="../../src/helion/losses/regularizers/orthogonality_loss.py"><code>src/helion/losses/regularizers/orthogonality_loss.py</code></a> with mirrored unit tests in <a href="../../tests/losses/regularizers/test_orthogonality_loss.py"><code>tests/losses/regularizers/test_orthogonality_loss.py</code></a>.</p>
+<ul>
+<li>Computes the soft penalty $\text{coeff} \times \text{mean}\!\left((G - I)^2\right)$ in <strong><code>float32</code></strong>.</li>
+<li>Picks the <strong>smaller Gram matrix</strong> automatically: $W W^\top$ when rows $\le$ cols, or $W^\top W$ when cols $&lt;$ rows, avoiding unnecessary quadratic memory.</li>
+<li>Defaults to <code>coeff = 0.0</code> (disabled) and short-circuits to a zero <code>float32</code> scalar when <code>coeff == 0.0</code> or <code>weight.numel() == 0</code>.</li>
+<li>Rejects non-2D tensors and negative or <code>NaN</code> coefficients with a clear <code>ValueError</code>.</li>
+</ul>
+<h2>A tiny worked example</h2>
+<p>Suppose $W$ is a $2 \times 2$ weight matrix with two identical rows:</p>
+<p>$$</p>
+<p>W = \begin{bmatrix} 1 &amp; 0 \\ 1 &amp; 0 \end{bmatrix}</p>
+<p>$$</p>
+<p>Its Gram matrix measures the dot product of every pair of rows:</p>
+<p>$$</p>
+<p>G = W W^\top = \begin{bmatrix} 1 &amp; 1 \\ 1 &amp; 1 \end{bmatrix}</p>
+<p>$$</p>
+<p>We want $G$ to look like the identity matrix $I = \begin{bmatrix} 1 &amp; 0 \\ 0 &amp; 1 \end{bmatrix}$ (length $1$ on the diagonal, dot product $0$ off the diagonal):</p>
+<p>$$</p>
+<p>G - I = \begin{bmatrix} 0 &amp; 1 \\ 1 &amp; 0 \end{bmatrix}, \qquad</p>
+<p>\text{mean}\!\left((G - I)^2\right) = \frac{0 + 1 + 1 + 0}{4} = 0.5</p>
+<p>$$</p>
+<p>If instead $W$ is orthogonal (say $W = \begin{bmatrix} 1 &amp; 0 \\ 0 &amp; 1 \end{bmatrix}$ or a rotation matrix), then $G = I$ and the penalty is <strong>exactly <code>0.0</code></strong>.</p>
+<h2>Why pick the smaller Gram matrix?</h2>
+<p>For a rectangular weight matrix of shape <code>(R, C)</code>:</p>
+<pre><code>flowchart LR
+    W[&quot;Weight matrix W (R x C)&quot;] --&gt; Cast[&quot;Cast to float32&quot;]
+    Cast --&gt; Cmp{&quot;R &lt;= C?&quot;}
+    Cmp --&gt;|Yes| RowG[&quot;G = W @ W.T  (R x R)&quot;]
+    Cmp --&gt;|No| ColG[&quot;G = W.T @ W  (C x C)&quot;]
+    RowG --&gt; Pen[&quot;penalty = mean((G - I)^2)&quot;]
+    ColG --&gt; Pen
+    Pen --&gt; Scale[&quot;loss = coeff * penalty&quot;]</code></pre>
+<p>A projection with shape <code>(256, 4096)</code> has a <code>(256, 256)</code> row Gram matrix (<code>262 KB</code> in <code>float32</code>) versus a <code>(4096, 4096)</code> column Gram matrix (<code>67 MB</code> in <code>float32</code>) — <strong>256× smaller</strong>.</p>
+<h2>Honest limits</h2>
+<ul>
+<li><code>OrthogonalityLoss</code> is <strong>disabled by default (<code>coeff = 0.0</code>)</strong> and is not added to <code>configs/losses/pretrain.yaml</code> because most modern Large Language Models (LLMs) and Mixture-of-Experts (MoE) models train well without it, and Muon already orthogonalizes 2D updates.</li>
+<li>Large-scale pretraining ablations comparing <code>coeff &gt; 0</code> against <code>coeff = 0</code> have not been run in Helion yet.</li>
+<li>It enforces soft orthogonality on individual 2D weight tensors; it does not enforce cross-expert orthogonality between separate expert matrices.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../loss_weighting_and_valid_token_averaging/">← Reference Loss Weighting and Valid-Token Averagi</a><a href="../permissive_data_licensing/">Permissive Data Licensing, Offline Packing, and  →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

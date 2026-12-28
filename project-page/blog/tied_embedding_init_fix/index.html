@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Why Our Tied-Embedding Model Started at Loss 1,939 (and the 1-Line Fix) · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/tied_embedding_init_fix.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Why Our Tied-Embedding Model Started at Loss 1,939 (and the 1-Line Fix)</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Why Our Tied-Embedding Model Started at Loss 1,939 (and the 1-Line Fix)" loading="eager">
+      <h2>Why</h2>
+<p>When a brand-new language model with a vocabulary of <strong>65,536</strong> tokens makes its very first prediction, it should be roughly guessing uniformly. The cross-entropy loss of a uniform guess is:</p>
+<p>$$\ln(65536) \approx 11.09$$</p>
+<p>Instead, our <code>5 + 10 + 4 = 19L</code> tied-embedding Helion run (<code>gracious_black</code>, <code>764.48M</code> unique params) logged this at <strong>step 100</strong>:</p>
+<pre><code>step=100 | learning_rate=0.001 | next_token_error_rate=0.990855 | perplexity=5.18471e+21 | train/loss_ce=1779.16</code></pre>
+<p>A starting loss of <strong><code>1,939</code></strong> (and <strong><code>1,779</code></strong> after 100 steps) wastes early training steps just shrinking absurdly overconfident random logits back down to a normal scale.</p>
+<h2>What</h2>
+<p>The root cause was a single missing line in <a href="../../src/helion/nn/layers/embedding/token_embedding.py"><code>TokenEmbedding</code></a>: PyTorch&#x27;s <code>nn.Embedding</code> defaults to <strong><code>N(0, 1)</code></strong> (standard deviation <code>1.0</code>), which is <strong>50× larger</strong> than the standard Large Language Model (LLM) embedding initialization (<code>std = 0.02</code>).</p>
+<p>Adding one line — <code>nn.init.normal_(self.embedding.weight, mean=0.0, std=0.02)</code> — fixed the initial loss on <strong><code>5 + 10 + 4 = 19L</code> tied (<code>764.48M</code> params, <code>seq_len = 4096</code>)</strong>:</p>
+<ul>
+<li><strong>Initial cross-entropy loss:</strong> <code>1,938.97</code> → <strong><code>11.5467</code></strong> (<strong><code>168×</code> lower</strong>, right near the theoretical <code>11.0904</code>)</li>
+<li><strong>Perplexity:</strong> <code>5.18 × 10²¹</code> (overflow) → <strong><code>103,432.9</code></strong></li>
+<li><strong>Initial gradient norm:</strong> <code>58.27</code> → <strong><code>6.68</code></strong> (<strong><code>8.7×</code> smaller</strong>)</li>
+</ul>
+<p>We also lowered Tier 1 console/TensorBoard logging in <a href="../../configs/metrics/pretrain.yaml"><code>configs/metrics/pretrain.yaml</code></a> from <code>every_n_steps: 100</code> to <code>every_n_steps: 10</code> so loss and perplexity updates show up 10× sooner during training.</p>
+<hr>
+<h2>A tiny worked example: why <code>std = 1.0</code> blows up logits</h2>
+<p>A <strong>tied</strong> language model uses the <strong>exact same weight matrix</strong> $W$ (shape <code>65,536 × 2,048</code>) in two places:</p>
+<ol>
+<li><strong>Input (<code>embed</code>):</strong> look up a vector $x = W[\text{token\_id}]$.</li>
+<li><strong>Output (<code>lm_head</code>):</strong> compute one score (<strong>logit</strong>) per vocabulary token via a dot product $z_j = h \cdot W[j]$, where $h$ is the final normalized hidden state (<code>RMSNorm</code>, so each entry of $h$ has scale $\approx 1$).</li>
+</ol>
+<p>If every entry of $W[j]$ is drawn from $\mathcal{N}(0, \sigma^2)$, then the dot product $z_j = \sum_{i=1}^{2048} h_i W_{j,i}$ has standard deviation:</p>
+<p>$$\text{std}(z_j) \approx \sqrt{d_{\text{model}}} \times \sigma = \sqrt{2048} \times \sigma \approx 45.25 \times \sigma$$</p>
+<p>Plug in the two values of $\sigma$:</p>
+<ul>
+<li><strong>PyTorch default (<code>σ = 1.0</code>):</strong> $\text{std}(z_j) \approx 45.3$ (and with residual skip correlation across the tied embedding, peak logits jump into the thousands!). Softmax becomes almost a one-hot spike on the wrong random token, so $-\log p_{\text{true}} \approx 1,939$.</li>
+<li><strong>Standard LLM init (<code>σ = 0.02</code>):</strong> $\text{std}(z_j) \approx 45.25 \times 0.02 \approx \mathbf{0.905}$. Every token starts with a modest score near <code>0</code>, so softmax is close to uniform and $-\log p_{\text{true}} \approx 11.55$.</li>
+</ul>
+<p>Our measured logit standard deviation after the fix was <strong><code>0.9038</code></strong> — matching the back-of-the-envelope prediction (<code>0.905</code>) to three decimal places.</p>
+<hr>
+<h2>What changed</h2>
+<pre><code>flowchart LR
+    A[&quot;nn.Embedding(65536, 2048)\ndefault init: N(0, 1.0)&quot;] --&gt;|&quot;tie_embeddings: true&quot;| B[&quot;lm_head logits\nstd ≈ 45.3, extreme spikes\nloss ≈ 1,939&quot;]
+    C[&quot;nn.Embedding(65536, 2048)\nfixed init: N(0, 0.02)&quot;] --&gt;|&quot;tie_embeddings: true&quot;| D[&quot;lm_head logits\nstd = 0.904, max = 5.44\nloss = 11.55&quot;]</code></pre>
+<p>In <a href="../../src/helion/nn/layers/embedding/token_embedding.py#L29-L31"><code>src/helion/nn/layers/embedding/token_embedding.py</code></a>:</p>
+<pre><code>self.embedding = nn.Embedding(vocab_size, model_dim)
+# Standard LLM embedding init (std=0.02) avoids massive initial logits when tied to lm_head.
+nn.init.normal_(self.embedding.weight, mean=0.0, std=0.02)</code></pre>
+<p><em>(Note: <code>CrossEntropyLoss</code> in <a href="../../src/helion/losses/objectives/cross_entropy.py"><code>src/helion/losses/objectives/cross_entropy.py</code></a> was already computing mean loss correctly — the loss value really was coming from unscaled initial logits.)</em></p>
+<hr>
+<h2>Measured before vs after (<code>5 + 10 + 4 = 19L</code> tied, <code>764.48M</code>, <code>seq_len = 4096</code>)</h2>
+<table><thead><tr><th>Metric</th><th>Before (<code>std = 1.0</code>)</th><th>After (<code>std = 0.02</code>)</th><th>Theoretical uniform (<code>ln(65536)</code>)</th></tr></thead><tbody>
+<tr><td><strong>Initial CE loss</strong></td><td><code>1,938.97</code> <em>(step 100 live: <code>1,779.16</code>)</em></td><td><strong><code>11.5467</code></strong></td><td><code>11.0904</code></td></tr>
+<tr><td><strong>Perplexity</strong></td><td><code>5.18 × 10²¹</code> <em>(step 100 live, clamped)</em></td><td><strong><code>103,432.9</code></strong></td><td><code>65,536</code></td></tr>
+<tr><td><strong>Initial <code>grad_norm</code></strong></td><td><code>58.27</code></td><td><strong><code>6.68</code></strong></td><td>—</td></tr>
+<tr><td><strong>Logit <code>std</code></strong></td><td>massive (unlogged)</td><td><strong><code>0.9038</code></strong></td><td><code>~0.905</code> <em>(predicted)</em></td></tr>
+<tr><td>**Logit `max(</td><td>z</td><td>)`**</td><td>massive (unlogged)</td><td><strong><code>5.4375</code></strong></td><td>—</td></tr>
+</tbody></table>
+<hr>
+<h2>Limits and open items</h2>
+<ul>
+<li>A full multi-thousand-step training curve with <code>std = 0.02</code> has <strong>not</strong> been run yet (only step-1 verification + <code>TokenEmbedding</code> unit tests).</li>
+<li>Other linear layers and attention/FFN projections still use PyTorch defaults unless explicitly initialized; checking per-layer init scale is worth doing if deeper loops show early activation growth.</li>
+<li>On the RTX 3060 (<code>12 GiB</code>), <code>gracious_black</code> also reached <strong><code>89°C</code></strong> under sustained <code>100%</code> load (<code>155.65 W</code>, <code>1777 MHz</code>). Improve cooling/airflow or lower power limit if running multi-day jobs.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../super_bpe_64k_benchmark/">← Benchmarking Helion&#x27;s 60 GB SuperBPE-64k Tokeniz</a><a href="../tokenizer_and_special_tokens/">Byte-Level BPE, SuperBPE, and Helion&#x27;s 256-Slot  →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

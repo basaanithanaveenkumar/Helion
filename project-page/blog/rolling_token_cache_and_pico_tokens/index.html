@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bounded Rolling Token Cache &amp; Pi-Co (512M) Token Budget · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rolling_token_cache_and_pico_tokens.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · DATA</p>
+    <h1>Bounded Rolling Token Cache &amp; Pi-Co (512M) Token Budget</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Bounded Rolling Token Cache &amp; Pi-Co (512M) Token Budget" loading="eager">
+      <h2>Why</h2>
+<p>Pretraining on multi-billion-token corpora creates a practical storage problem on fixed disks (like a 100 GB Google Colab drive): raw web JSON/Parquet downloads quickly fill the SSD, while streaming and tokenizing live inside the training loop stalls the GPU whenever the network hiccups.</p>
+<p>At the same time, ablations (like our 2×2 <strong>Pi-Co 512M</strong> matrix) need exact token math and reproducible shard order so every model variant sees the same data.</p>
+<h2>What</h2>
+<p>We built a <strong>configurable bounded rolling token-shard cache</strong> (<code>budget_gb</code>, default <code>50.0</code>) split across 3 focused classes — <strong><code>RollingManifest</code></strong>, <strong><code>RollingProducer</code></strong>, and <strong><code>RollingTokenDataset</code></strong> (<code>@DATASETS.register(&quot;rolling_token&quot;)</code>) — and raised all 4 Pi-Co ablation configs from <code>10,000</code> to <strong><code>20,000</code> steps</strong> (<strong><code>1.31B</code> tokens</strong> at <code>65,536 tok/step</code>).</p>
+<p><strong>Verified result:</strong></p>
+<ul>
+<li><strong>18/18</strong> mirrored rolling-cache unit tests passed (<code>ruff</code> clean, <strong>813/813</strong> full suite passed).</li>
+<li>Bounded rolling runs match an unbounded run <strong>batch-for-batch</strong> across shard boundaries while enforcing <code>budget_gb</code> and evicting shards <strong>only after checkpoints</strong>.</li>
+</ul>
+<hr>
+<h2>How the Rolling Cache Works</h2>
+<pre><code>flowchart LR
+    S[&quot;HF Source Callbacks\n(download -&gt; yield docs -&gt; delete tmp)&quot;] --&gt; P[&quot;RollingProducer (CPU)\nencode -&gt; uint16 shard_NNNNNN.bin&quot;]
+    P --&gt;|&quot;write .tmp -&gt; os.replace\nappend SHA-256&quot;| M[(&quot;manifest.jsonl\n&lt;= budget_gb&quot;)]
+    M --&gt;|&quot;pause when full&quot;| P
+    M --&gt;|&quot;memmap read\n(never evicts on read)&quot;| D[&quot;RollingTokenDataset\nbatch(step) -&gt; GPU&quot;]
+    D --&gt;|&quot;only AFTER checkpoint saved:\non_checkpoint(next_step)&quot;| E[&quot;mark_evicted -&gt; unlink .bin&quot;]
+    E --&gt;|&quot;frees space&quot;| P</code></pre>
+<h3>Step by Step</h3>
+<ol>
+<li><strong>Producer (<code>RollingProducer</code>) — downloads &amp; packs ahead on CPU</strong></li>
+</ol>
+<ul>
+<li>Calls each source callback with <code>cache_dir / &quot;_tmp&quot;</code>. The callback downloads one file, yields document strings, and deletes its temp file.</li>
+<li>Encodes text into <code>uint16</code> (or <code>int32</code>) token IDs with explicit bounds checking so IDs never silently wrap.</li>
+<li>Writes each shard atomically (<code>shard_NNNNNN.bin.tmp</code> → <code>os.replace</code>), validates <code>shard_tokens * bytes_per_token &lt;= budget_bytes</code> to prevent deadlock, and removes any stale <code>producer.done</code> on resume.</li>
+<li><strong>Budget backpressure:</strong> Before writing a shard, checks <code>manifest.total_ready_bytes() + shard_bytes &lt;= budget_gb</code>. If full, it sleeps <code>poll_seconds</code> until the trainer evicts old shards.</li>
+<li>Appends shard metadata + <strong>SHA-256</strong> + <code>[first_token, last_token)</code> range to <code>manifest.jsonl</code>, then writes <code>producer.done</code> when all sources finish.</li>
+</ul>
+<ol>
+<li><strong>Manifest (<code>RollingManifest</code>) — crash-safe ledger</strong></li>
+</ol>
+<ul>
+<li>Append-only <code>manifest.jsonl</code> guarded by <code>fcntl.flock</code> + <code>fsync</code> so the producer and trainer can safely read and write concurrently.</li>
+<li>Enforces required keys on <code>&quot;ready&quot;</code> entries and raises line-numbered <code>ValueError</code> on corrupt JSONL lines.</li>
+</ul>
+<ol>
+<li><strong>Reader (<code>RollingTokenDataset</code>) — feeds the GPU</strong></li>
+</ol>
+<ul>
+<li><code>batch(step)</code> returns a <code>(batch_size, seq_len)</code> <code>int64</code> tensor (<code>inputs = x[:, :-1]</code>, <code>targets = x[:, 1:]</code>), reading seamlessly across shard boundaries via cached <code>np.memmap</code>.</li>
+<li>Waits if the next shard isn&#x27;t ready yet and accumulates <code>ds.stall_s</code> so you can spot producer lag immediately.</li>
+<li>Raises <code>RuntimeError</code> if a requested token falls inside an already-evicted shard, and <code>EOFError</code> if <code>producer.done</code> exists with insufficient tokens remaining.</li>
+<li><strong>Never evicts on read.</strong></li>
+<li><code>on_checkpoint(next_step)</code> runs <strong>only after</strong> a checkpoint is saved: marks shards with <code>last_token &lt;= next_step <em> batch_size </em> seq_len</code> as <code>&quot;evicted&quot;</code> in <code>manifest.jsonl</code> <strong>first</strong>, then deletes the <code>.bin</code> file (eliminating the TOCTOU race and freeing budget for the producer).</li>
+</ul>
+<h3>Minimal Example</h3>
+<pre><code>from helion.data.datasets.rolling_token_dataset import RollingTokenDataset
+from helion.data.packing.rolling_producer import RollingProducer
+
+# Optional deadlock guard: budget must fit 1 checkpoint interval + lookahead shards
+RollingTokenDataset.validate_budget_for_checkpoint(
+    budget_bytes=50 * 1024**3,
+    tokens_per_checkpoint=10_000 * 65_536,
+    shard_bytes=200 * 1024**2,
+    min_lookahead_shards=2,
+)
+
+# Process 1 (CPU producer)
+producer = RollingProducer(&quot;data/cache/rolling&quot;, budget_gb=50.0, shard_tokens=100_000_000)
+producer.produce(sources, encode_fn=tokenizer.encode, eos_id=65280)
+
+# Process 2 (GPU trainer)
+ds = RollingTokenDataset(&quot;data/cache/rolling&quot;, seq_len=8192, batch_size=2)
+x = ds.batch(step)           # (2, 8192) int64
+ds.on_checkpoint(step + 1)   # call ONLY after saving checkpoint</code></pre>
+<p><em>(Source files: <a href="../../src/helion/data/packing/rolling_manifest.py"><code>rolling_manifest.py</code></a>, <a href="../../src/helion/data/packing/rolling_producer.py"><code>rolling_producer.py</code></a>, <a href="../../src/helion/data/datasets/rolling_token_dataset.py"><code>rolling_token_dataset.py</code></a>.)</em></p>
+<hr>
+<h2>Pi-Co (512M) Token Budget (<code>max_steps: 20000</code>)</h2>
+<p>All four matched Pi-Co ablation configs (<code>pi_co.yaml</code>, <code>pi_co_moe.yaml</code>, <code>pi_co_looped.yaml</code>, <code>pi_co_moe_looped.yaml</code>) share the exact same token schedule:</p>
+<table><thead><tr><th>Setting</th><th>Value</th></tr></thead><tbody>
+<tr><td><code>batch_size</code></td><td><code>2</code></td></tr>
+<tr><td><code>grad_accum_steps</code></td><td><code>4</code></td></tr>
+<tr><td><code>seq_len</code></td><td><code>8,192</code></td></tr>
+<tr><td><strong>Tokens per step</strong> (<code>2 × 4 × 8,192</code>)</td><td><strong><code>65,536</code> tokens/step</strong></td></tr>
+<tr><td><code>max_steps</code></td><td><strong><code>20,000</code></strong></td></tr>
+<tr><td><strong>Total tokens consumed</strong> (<code>20,000 × 65,536</code>)</td><td><strong><code>1,310,720,000</code> (~1.31B tokens)</strong></td></tr>
+</tbody></table>
+<ul>
+<li><strong>Previous budget (<code>10,000</code> steps):</strong> <code>655,360,000</code> (~655M tokens).</li>
+<li><strong>Chinchilla reference (<code>helion_512m</code> / <code>510.74M</code> params):</strong> <strong><code>~10.2B</code> unique tokens</strong> (<code>~155,640</code> steps at <code>65,536</code> tok/step).</li>
+</ul>
+<h2>Honest Limits &amp; Open Work</h2>
+<ul>
+<li><strong>Current static cache is still small:</strong> <code>data/cache/tokens/pretrain_train/manifest.json</code> currently holds only <strong><code>4,396,538</code> unique tokens (<code>~4.40M</code>)</strong>. Running <code>20,000</code> steps against that static cache repeats the same data <strong>~298 times</strong> — pack a larger cache or wire the rolling cache to live streaming sources before running full ablations.</li>
+<li><strong>Not yet wired into <code>Trainer</code>:</strong> <code>RollingTokenDataset</code> is unit-tested standalone (with background producer threads), not yet connected as the default loader inside <code>Trainer</code>.</li>
+<li><strong>When rolling pays off:</strong> With <code>329 GB</code> free locally, static caches up to <code>25B</code> tokens (<code>50 GB</code> in <code>uint16</code>) already fit without eviction. Rolling shines on <strong>100 GB Colab disks</strong> and <strong>&gt;25B-token runs</strong>.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../section9_muon_and_colab/">Section 9 Config-Driven Nodes, Muon Optimizer, G →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

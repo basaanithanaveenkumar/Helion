@@ -16,6 +16,7 @@ from helion.core.registry import DATASETS
 from helion.data.datasets.dataset_spec import DatasetSpec
 from helion.data.licensing.license_filter import LicenseFilter
 from helion.data.licensing.license_policy import LicensePolicy
+from helion.data.quality.english_filter import EnglishFilter
 
 _MAX_JSONL_LINE_BYTES = 16 * 1024 * 1024
 _JSONL_SUFFIXES = (".json", ".jsonl", ".json.gz", ".jsonl.gz")
@@ -73,6 +74,7 @@ class HfTextDataset:
         self._record_filter = (
             LicenseFilter(self.policy, license_field, override) if license_field else None
         )
+        self._english_filter = EnglishFilter() if self.spec.filters.get("english_only") else None
 
     @classmethod
     def from_yaml(
@@ -111,6 +113,8 @@ class HfTextDataset:
             allowed = {str(t).lower() for t in flt["allowed_tiers"]}
             if str(val or "").lower() not in allowed:
                 return False
+        if self._english_filter is not None and not self._english_filter(record, text):
+            return False
         return not ("min_chars" in flt and len(text) < int(flt["min_chars"]))
 
     def _format_record(self, record: dict[str, Any]) -> dict[str, Any] | None:

@@ -30,6 +30,7 @@ from helion.data.packing.full_dataset_streamer import FullDatasetStreamer
 from helion.data.packing.mini_dataset_streamer import MiniDatasetStreamer
 from helion.data.packing.rolling_producer import RollingProducer
 from helion.data.packing.smoke_dataset_streamer import SmokeDatasetStreamer
+from helion.data.packing.weighted_dataset_streamer import WeightedDatasetStreamer
 from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.logging_utils.exception_handler import ExceptionHandler
 from helion.logging_utils.metric_suite import MetricSuite
@@ -96,7 +97,9 @@ def _run_rolling_producer(
     mix_raw = yaml.load(Path(data_mix_config).read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
     mode = mix_raw.get("mode") if isinstance(mix_raw, dict) else None
     streamer_cls = (
-        SmokeDatasetStreamer
+        WeightedDatasetStreamer
+        if mode == "weighted"
+        else SmokeDatasetStreamer
         if mode == "smoke"
         else MiniDatasetStreamer
         if mode == "mini"

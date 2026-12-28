@@ -5,6 +5,7 @@ from helion.data.packing.mini_dataset_streamer import MiniDatasetStreamer
 from helion.data.packing.rolling_manifest import RollingManifest
 from helion.data.packing.rolling_producer import RollingProducer
 from helion.data.packing.smoke_dataset_streamer import SmokeDatasetStreamer
+from helion.data.packing.weighted_dataset_streamer import WeightedDatasetStreamer
 
 __all__ = [
     "FullDatasetStreamer",
@@ -12,4 +13,5 @@ __all__ = [
     "RollingManifest",
     "RollingProducer",
     "SmokeDatasetStreamer",
+    "WeightedDatasetStreamer",
 ]

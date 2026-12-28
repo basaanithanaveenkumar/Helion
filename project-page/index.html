@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Helion: a modular, registry-driven Elastic Latent Recurrence (ELR) LLM pretraining stack with permissive licensing, SuperBPE-64k, and bounded rolling streaming.">
+  <meta name="theme-color" content="#fbf9f5">
+  <meta property="og:title" content="Helion: Elastic Latent Recurrence LLM Pretraining Stack">
+  <meta property="og:description" content="One checkpoint that scales depth from k=1 to k=4 at inference, trained end to end with commercial permissive data.">
+  <meta property="og:image" content="./assets/blog/helion_elr_architecture.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>Helion: Elastic Latent Recurrence LLM Stack</title>
+  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./js/main.js"></script>
+</head>
+<body>
+  <main>
+    <section class="hero" id="top" aria-labelledby="project-title">
+      <canvas id="hero-canvas" aria-hidden="true"></canvas>
+      <header class="site-header">
+        <a class="brand" href="#top"><img src="./assets/favicon.svg" alt="" width="30" height="30"><span>Helion</span></a>
+        <nav aria-label="Page navigation">
+          <a href="#architecture">Architecture</a>
+          <a href="#data-mix">Data Mix</a>
+          <a href="#results">Results</a>
+          <a href="#recipe">Recipe</a>
+          <a href="./blog/">Blog</a>
+          <a href="#citation">Cite</a>
+        </nav>
+      </header>
+
+      <div class="hero-copy">
+        <h1 id="project-title">
+          <span class="wordmark">HELION</span>
+          <span class="paper-title"><strong>One Checkpoint</strong> that scales depth <span class="nowrap">from <strong>k = 1</strong> to <strong>k = 4</strong></span></span>
+        </h1>
+        <p class="author">B A NaveenKumar <span>· Commercial-permissive ELR LLM pretraining stack</span></p>
+        <nav class="resources" aria-label="Project resources">
+          <a class="primary" href="https://github.com/basaanithanaveenkumar/Helion">GitHub<small>Source code</small></a>
+          <a href="https://docs.google.com/document/d/1J36v5OlIcsdCWuZdQMEieKGSAC13t55viilkngFRiYA/edit?usp=sharing">Playbook<small>Training guide</small></a>
+          <a href="./blog/">Blog<small>23 engineering posts</small></a>
+          <a href="#data-mix">5B / 70B Mix<small>EN → Math → Code</small></a>
+        </nav>
+      </div>
+
+      <div class="hero-footer">
+        <p class="flow-labels"><span>License Gate · English Filter · SuperBPE-64k</span><a href="#architecture">Explore Helion ↓</a><span>ELR k=1..4 · Muon 8-bit · Race / GCP / Colab</span></p>
+        <button type="button" id="pause" aria-pressed="false">Pause</button>
+      </div>
+    </section>
+
+    <section class="band" id="architecture" aria-labelledby="arch-title">
+      <div class="inner">
+        <p class="kicker">Elastic Latent Recurrence · Section 9 Nodes</p>
+        <h2 id="arch-title">What is <em>Helion?</em></h2>
+        <p class="lead">A production, registry-driven LLM pretraining stack built around <strong>Elastic Latent Recurrence (ELR)</strong>: a non-looped prelude, a shared recurrent core looped <code>k = 1..4</code> times with adaptive-delta updates and loop conditioning, and a non-looped coda—all trained on strictly permissive commercial corpora.</p>
+        <div class="controls">
+          <div class="tabs" role="group" aria-label="Helion diagram view">
+            <button type="button" aria-pressed="true" data-arch-src="./assets/blog/helion_elr_architecture.jpg" data-arch-alt="Helion Elastic Latent Recurrence architecture diagram" data-arch-caption="Helion ELR Architecture: Prelude -> shared Core looped k=1..4 times with adaptive-delta updates, h_in re-injection, and loop conditioning (tau=i/k, kappa=k/K) -> Coda.">ELR Architecture</button>
+            <button type="button" aria-pressed="false" data-arch-src="./assets/blog/helion_pretrain_pipeline.jpg" data-arch-alt="Helion end-to-end pretraining pipeline diagram" data-arch-caption="End-to-End Pipeline: License &amp; English Filter -> SuperBPE-64k (60 GB balanced) -> Bounded 50 GB Rolling Cache -> bf16 + Muon 8-bit ELR Pretrain -> Eval &amp; Cloud.">Pretraining Pipeline</button>
+            <button type="button" aria-pressed="false" data-arch-src="./assets/blog/helion_data_mix_5b_70b.jpg" data-arch-alt="Helion 5B and 70B weighted pretraining mix infographic" data-arch-caption="5B &amp; 70B Weighted Pretraining Mix: sequential English (45%) -> Math (15%) -> Code (40%), with English-only filtering and cross-dataset code deduplication.">5B / 70B Data Mix</button>
+            <button type="button" aria-pressed="false" data-arch-src="./assets/blog/progressive_layer_training_diagram.jpg" data-arch-alt="Progressive layer-by-layer training diagram" data-arch-caption="Progressive Layer-by-Layer Training (opt-in): bottom-up atomic whole-block freezing with sparse upper-block sampling (15.0% faster and -472 MB VRAM in our 300-step RTX 3060 ablation).">Progressive Training</button>
+          </div>
+        </div>
+        <figure class="card">
+          <a id="arch-demo-link" href="./assets/blog/helion_elr_architecture.jpg" title="Open at full size">
+            <img id="arch-demo-img" src="./assets/blog/helion_elr_architecture.jpg" alt="Helion Elastic Latent Recurrence architecture diagram" loading="lazy">
+          </a>
+          <figcaption id="arch-demo-caption">Helion ELR Architecture: Prelude -> shared Core looped k=1..4 times with adaptive-delta updates, h_in re-injection, and loop conditioning (tau=i/k, kappa=k/K) -> Coda.</figcaption>
+        </figure>
+        <ol class="stages">
+          <li><b>01</b><h3>Filter &amp; Tokenize</h3><p>Commercial license gate (<code>CC-BY</code>, <code>Apache-2.0</code>, <code>ODC-BY</code>), strict English filtering, and frozen <code>SuperBPE-64k</code> (60 GB balanced EN/Code/Math).</p></li>
+          <li><b>02</b><h3>Stream &amp; Pack</h3><p><code>WeightedDatasetStreamer</code> + bounded <code>50 GB</code> rolling cache with exact tokenizer-counted token budgets and O(1) cross-dataset code deduplication.</p></li>
+          <li><b>03</b><h3>Train Elastic Depth</h3><p>Hybrid <code>SWA + GQA</code> backbones (`700M`, `800M`, `8B`) with <code>bf16 + Muon 8-bit</code>, full BPTT, loop checkpointing, and per-loop perplexity logging.</p></li>
+          <li><b>04</b><h3>Evaluate &amp; Deploy</h3><p>Per-loop validation (<code>val/k1..k4/perplexity</code>), TensorBoard + <code>train.log</code>, and one-command cloud launchers for <strong>Race</strong>, <strong>GCP</strong>, and <strong>Colab</strong>.</p></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="band alt" id="data-mix" aria-labelledby="mix-title">
+      <div class="inner">
+        <p class="kicker">Commercial-Permissive Corpus · Sequential Budgets</p>
+        <h2 id="mix-title">5B &amp; 70B <em>Weighted Mix</em></h2>
+        <p class="lead">Ordered <strong>English (45%) → Math (15%) → Code (40%)</strong>. Both <code>pretrain_5b.yaml</code> and <code>pretrain_70b.yaml</code> (default for <code>helion_8b_elr_looped.yaml</code>) share the exact same weights, English-only filtering, and cross-dataset code deduplication.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>#</th><th>Group</th><th>Dataset</th><th>HF Repo</th><th>Share</th><th>5B Tokens</th><th>70B Tokens</th></tr>
+            </thead>
+            <tbody>
+              <tr><td class="num">1</td><td><span class="badge amber">English</span></td><td><code>fineweb_edu</code></td><td><code>HuggingFaceFW/fineweb-edu</code></td><td class="num">20%</td><td class="num">1.00B</td><td class="num">14.00B</td></tr>
+              <tr><td class="num">2</td><td><span class="badge amber">English</span></td><td><code>cosmopedia</code></td><td><code>HuggingFaceTB/cosmopedia</code></td><td class="num">10%</td><td class="num">0.50B</td><td class="num">7.00B</td></tr>
+              <tr><td class="num">3</td><td><span class="badge amber">English</span></td><td><code>mixturevitae</code></td><td><code>ontocord/MixtureVitae-v1</code></td><td class="num">8%</td><td class="num">0.40B</td><td class="num">5.60B</td></tr>
+              <tr><td class="num">4</td><td><span class="badge amber">English</span></td><td><code>common_corpus</code></td><td><code>PleIAs/common_corpus</code></td><td class="num">7%</td><td class="num">0.35B</td><td class="num">4.90B</td></tr>
+              <tr><td class="num">5</td><td><span class="badge">Math</span></td><td><code>ultradata_math</code></td><td><code>openbmb/UltraData-Math</code></td><td class="num">15%</td><td class="num">0.75B</td><td class="num">10.50B</td></tr>
+              <tr><td class="num">6</td><td>Code</td><td><code>swallow_code_v2</code></td><td><code>tokyotech-llm/swallow-code-v2</code></td><td class="num">18%</td><td class="num">0.90B</td><td class="num">12.60B</td></tr>
+              <tr><td class="num">7</td><td>Code</td><td><code>ultradata_code_l2_py</code></td><td><code>openbmb/UltraData-Code</code></td><td class="num">10%</td><td class="num">0.50B</td><td class="num">7.00B</td></tr>
+              <tr><td class="num">8</td><td>Code</td><td><code>nemotron_code_concepts</code></td><td><code>nvidia/Nemotron-Pretraining-Specialized-v1.1</code></td><td class="num">7%</td><td class="num">0.35B</td><td class="num">4.90B</td></tr>
+              <tr><td class="num">9</td><td>Code</td><td><code>stackv2_edu_python</code></td><td><code>common-pile/stackv2_edu_filtered</code></td><td class="num">5%</td><td class="num">0.25B</td><td class="num">3.50B</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" id="results" aria-labelledby="results-title">
+      <div class="inner">
+        <p class="kicker">Measured Numbers · RTX 3060 12 GB</p>
+        <h2 id="results-title">Verified <em>Benchmarks</em></h2>
+        <div class="metric-row">
+          <div class="metric-pill"><small>Tied Init Fix</small><strong>11.55</strong><span>Initial CE loss down from <code>1,938.97</code> via <code>std=0.02</code></span></div>
+          <div class="metric-pill"><small>SuperBPE-64k</small><strong>5.43 B/tok</strong><span>English compression (<code>+15.6%</code> vs 15 GB baseline)</span></div>
+          <div class="metric-pill"><small>Progressive Macro</small><strong>−15.0%</strong><span>Wall time &amp; <code>−472 MB</code> VRAM over 300 steps</span></div>
+          <div class="metric-pill"><small>700M ELR Peak</small><strong>10.3 GB</strong><span><code>k=4</code>, <code>seq_len=4096</code> with loop checkpointing</span></div>
+        </div>
+        <p class="lead">Every number links directly to a reproducible experiment post in the <a href="./blog/" style="color:var(--accent);text-decoration:underline">Helion Engineering Blog</a>, including honest failures, OOM analyses, and open tradeoffs.</p>
+      </div>
+    </section>
+
+    <section class="band alt" id="recipe" aria-labelledby="recipe-title">
+      <div class="inner">
+        <p class="kicker">Quickstart</p>
+        <h2 id="recipe-title">Run it in <em>three commands</em></h2>
+        <pre class="cite"><code># 1. Run pretraining with rolling cache and per-loop perplexity logging
+helion-train --config configs/training/pretrain/helion_8b_elr_looped.yaml
+
+# 2. Launch on Race Engineering GPU pods
+helion-race launch --config configs/cloud/race.yaml --dry-run
+
+# 3. Rebuild this project page and sync all docs/blog/ posts
+python scripts/build_project_page.py</code></pre>
+      </div>
+    </section>
+
+    <section class="band" id="citation" aria-labelledby="cite-title">
+      <div class="inner">
+        <p class="kicker">Citation</p>
+        <h2 id="cite-title">Cite <em>Helion</em></h2>
+        <pre class="cite"><code>@software{naveenkumar2026helion,
+  author = {B A NaveenKumar},
+  title  = {Helion: Modular Elastic Latent Recurrence LLM Pretraining Stack},
+  year   = {2026},
+  url    = {https://github.com/basaanithanaveenkumar/Helion}
+}</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Helion · Built with permissive open-source licenses · <a href="./blog/">Engineering Blog</a> · <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a> · <a href="https://docs.google.com/document/d/1J36v5OlIcsdCWuZdQMEieKGSAC13t55viilkngFRiYA/edit?usp=sharing">Playbook</a></p>
+  </footer>
+</body>
+</html>

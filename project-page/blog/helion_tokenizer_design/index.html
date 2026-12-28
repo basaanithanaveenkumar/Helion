@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Designing &amp; Freezing Helion&#x27;s 64k Byte-Level Tekken Tokenizer · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/helion_tokenizer_design.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · DATA</p>
+    <h1>Designing &amp; Freezing Helion&#x27;s 64k Byte-Level Tekken Tokenizer</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Designing &amp; Freezing Helion&#x27;s 64k Byte-Level Tekken Tokenizer" loading="eager">
+      <h2>Why</h2>
+<p>A Large Language Model (LLM) never reads raw text directly—it reads integer token IDs produced by a <strong>tokenizer</strong>. Once pretraining starts, that vocabulary is locked: changing it later means re-tokenizing every dataset and usually retraining the model from scratch.</p>
+<p>Our earlier simple regex tokenizer split Python code poorly (<code>3.04</code> bytes/token) and spent vocabulary slots inefficiently. Before committing compute to our 1B–8B model family, we wanted a single, lossless, commercial-safe <code>65,536</code>-token vocabulary tuned for <strong>English prose, Python code, and mathematics</strong>.</p>
+<h2>What</h2>
+<p>We switched Helion&#x27;s pre-tokenizer to the <strong>Mistral Tekken pattern</strong> (<code>Byte-Level BPE</code>, Byte-Pair Encoding, zero <code>&lt;|unk|&gt;</code> token, no NFKC normalization), trained it on <strong>15 GB</strong> of cleaned stratified data (<strong>5 GB</strong> <code>fineweb_edu</code> English + <strong>5 GB</strong> <code>stackv2_edu_python</code> Python + <strong>5 GB</strong> <code>finemath_3plus</code> Math, <code>min_frequency=50</code>), verified lossless round-trips and tail quality, and froze the result in <code>outputs/tokenizer_final/</code>.</p>
+<p><strong>Headline measured result (on 150 MB held-out data, 50 MB per domain):</strong></p>
+<ul>
+<li><strong>English:</strong> <code>4.5095</code> → <strong><code>4.7056</code> bytes/token</strong> (<strong>+4.35%</strong>)</li>
+<li><strong>Python Code:</strong> <code>3.0357</code> → <strong><code>3.9789</code> bytes/token</strong> (<strong>+31.07%</strong>)</li>
+<li><strong>Math:</strong> <code>3.2861</code> → <strong><code>3.5693</code> bytes/token</strong> (<strong>+8.62%</strong>)</li>
+<li><strong>Overall:</strong> <strong><code>4.0335</code> bytes/token</strong>, <strong><code>65,043 / 65,280</code> (99.64%)</strong> regular slots used, <strong><code>0</code> unfilled slots</strong>, <strong><code>7/7</code></strong> lossless round-trip &amp; prompt-injection checks passed.</li>
+</ul>
+<h2>How</h2>
+<ol>
+<li><strong>Stream &amp; clean once to disk:</strong> Pull 5 GB each from <code>fineweb_edu</code>, <code>stackv2_edu_python</code> (Python shards <code>0074..0082</code> via streaming JSONL fallback), and <code>finemath_3plus</code>. Cap every document at <strong>8 KB</strong>, drop lines with <strong>&gt;200 consecutive non-whitespace characters</strong>, and split out <strong>50 MB/domain</strong> held-out data (<code>100</code>th-doc stride).</li>
+<li><strong>Train in Rust without Python buffering:</strong> Call Hugging Face <code>tokenizers</code>&#x27; <code>backend.train(files=...)</code> with <code>TEKKEN_PATTERN</code>, <code>ByteLevel(add_prefix_space=False, use_regex=False)</code>, <code>normalizer=None</code>, <code>vocab_size=65280</code>, <code>min_frequency=50</code>.</li>
+<li><strong>Append the contiguous special block:</strong> Attach the 256 special/reserved slots at <code>65,280..65,535</code> with <code>lstrip=rstrip=normalized=False</code> and <code>special=True</code>.</li>
+<li><strong>Verify &amp; freeze:</strong> Measure held-out bytes/token, single-threaded encode throughput, unused regular slots (<code>99.64%</code> used), tail tokens (<code>65,080..65,279</code>), and 7 lossless round-trip + prompt-injection checks. Pin <code>TEKKEN_PATTERN</code>, <code>data_hash</code>, <code>min_frequency</code>, and <code>seed</code> in <code>outputs/tokenizer_final/manifest.json</code>.</li>
+<li><strong>Reuse automatically:</strong> <code>PretrainPreparer</code> loads <code>outputs/tokenizer_final/tokenizer.json</code> directly so pretraining never retrains or drifts.</li>
+</ol>
+<hr>
+<h2>Building the Idea From Scratch</h2>
+<p>Imagine compressing a Python function into numbered dictionary entries:</p>
+<pre><code>Input:  &quot;camelCase HTTPServer 2026&quot;
+Step 1: Regex pre-tokenizer splits text into safe chunks:
+        [&#x27;camel&#x27;, &#x27;Case&#x27;, &#x27; HTTPServer&#x27;, &#x27; &#x27;, &#x27;2&#x27;, &#x27;0&#x27;, &#x27;2&#x27;, &#x27;6&#x27;]
+Step 2: Byte-Level mapping converts every UTF-8 byte into an alphabet of 256 base symbols.
+Step 3: BPE greedily merges the most frequent adjacent pairs up to 65,280 regular tokens.
+Step 4: Special/reserved tokens sit in one contiguous block at the tail (65,280..65,535).</code></pre>
+<pre><code>flowchart LR
+    A[&quot;Raw Text (UTF-8)&quot;] --&gt; B[&quot;No Normalizer (no NFKC)&quot;]
+    B --&gt; C[&quot;Tekken Split Regex&quot;]
+    C --&gt; D[&quot;ByteLevel (add_prefix_space=False, use_regex=False)&quot;]
+    D --&gt; E[&quot;BPE Merges (0..65,279)&quot;]
+    E --&gt; F[&quot;Special/Reserved Block (65,280..65,535)&quot;]</code></pre>
+<h2>Core Design Principles (Checklist)</h2>
+<ul>
+<li><strong>Lossless:</strong> <code>decode(encode(x))</code> returns exact <code>x</code> across Unicode, math, Indic/CJK, emoji, code indentation, and control bytes.</li>
+<li><strong>Representative:</strong> Balanced <code>5 GB / 5 GB / 5 GB</code> English, Python, and Math sample matching our pretraining domains.</li>
+<li><strong>Efficient, not bloated:</strong> <code>65,536</code> gives high compression across 1B–8B without wasting 33–54% of smaller models on embeddings.</li>
+<li><strong>No silent normalization:</strong> Explicitly <code>normalizer: null</code> (never NFKC).</li>
+<li><strong>Safe special tokens:</strong> 256 contiguous tail slots (<code>id &gt;= 65280</code>), user text never encodes into them, <code>lstrip=rstrip=normalized=False</code>.</li>
+<li><strong>Clean input hygiene:</strong> 8 KB doc cap, &gt;200-char non-whitespace junk line filter, <code>min_frequency=50</code>.</li>
+<li><strong>Reproducible &amp; frozen early:</strong> <code>TEKKEN_PATTERN</code>, <code>data_hash</code>, <code>min_frequency</code>, and <code>seed</code> pinned in <code>manifest.json</code>.</li>
+<li><strong>Hardware-aligned:</strong> <code>65,536</code> is an exact multiple of 64, 128, and 512 for tensor-core efficiency.</li>
+</ul>
+<h2>Key Design Decisions &amp; Why</h2>
+<table><thead><tr><th>Decision</th><th>Choice</th><th>Why</th></tr></thead><tbody>
+<tr><td><strong>Algorithm</strong></td><td>Byte-Level BPE (<code>BpeTrainer</code>)</td><td>Lossless over any UTF-8 byte sequence; zero `&lt;</td><td>unk</td><td>&gt;` token.</td></tr>
+<tr><td><strong>Vocab size</strong></td><td><code>65,536</code> (<code>65,280</code> regular + <code>256</code> special)</td><td>Exact multiple of 128/512 for tensor-core efficiency; fits <code>uint16</code> caches; balances 2B–8B embedding overhead (16.8% untied at 2B, 6.7% at 8B; 8.4% tied at 2B).</td></tr>
+<tr><td><strong>Pre-tokenizer</strong></td><td>Stock Mistral Tekken (<code>TEKKEN_PATTERN</code>)</td><td>Single-digit <code>\p{N}</code> frees ~1,500–2,000 merge slots vs <code>\p{N}{1,3}</code> and improves arithmetic consistency; splits <code>camelCase</code>; keeps combining marks <code>\p{M}</code> attached; drops English contractions so Python <code>&#x27;s&#x27;</code>/<code>&#x27;d&#x27;</code> literals aren&#x27;t skewed.</td></tr>
+<tr><td><strong>Whitespace</strong></td><td>`\s*[\r\n]+</td><td>\s+(?!\S)</td><td>\s+`</td><td>Keeps leading spaces before the final space intact so indented Python keywords share the same leading-space token as inline code.</td></tr>
+<tr><td><strong>Normalization</strong></td><td><code>None</code> (explicitly no NFKC)</td><td>Preserves exact bytes, math symbols, and formatting so <code>decode(encode(x)) == x</code>.</td></tr>
+<tr><td><strong>Special tokens</strong></td><td>256 contiguous tail slots (<code>65,280..65,535</code>)</td><td>Fast range check <code>id &gt;= 65280</code> blocks prompt injection; <code>lstrip=rstrip=normalized=False</code> prevents eating Python indentation.</td></tr>
+<tr><td><strong>Corpus &amp; hygiene</strong></td><td>5 GB/domain (15 GB total), 8 KB cap, &gt;200-char line filter, <code>min_frequency=50</code></td><td>Keeps high-value domain words in the tail while preventing base64/minified blobs from hijacking merge slots.</td></tr>
+<tr><td><strong>Reproducibility</strong></td><td>Pin <code>TEKKEN_PATTERN</code>, <code>data_hash</code>, <code>min_frequency</code>, <code>seed</code> in <code>manifest.json</code></td><td>Ensures training, evaluation, and serving always use the identical tokenizer definition.</td></tr>
+</tbody></table>
+<h2>Measured Benchmark Progression (All at <code>V = 65,536</code>)</h2>
+<table><thead><tr><th>Run</th><th>Corpus</th><th>English (B/tok)</th><th>Code (B/tok)</th><th>Math (B/tok)</th><th>Overall (B/tok)</th><th>Regular Used</th></tr></thead><tbody>
+<tr><td>Old Regex</td><td>100 MB (Stage 1)</td><td><code>4.5095</code></td><td><code>3.0357</code></td><td><code>3.2861</code></td><td><code>3.5093</code></td><td>—</td></tr>
+<tr><td>Pure Tekken</td><td>100 MB (50/30/20, <code>min_freq=5</code>)</td><td><code>4.6904</code></td><td><code>3.9577</code></td><td><code>3.5428</code></td><td>—</td><td>—</td></tr>
+<tr><td><strong>Pure Tekken (Frozen)</strong></td><td><strong>15 GB (5 GB × 3, <code>min_freq=50</code>)</strong></td><td><strong><code>4.7056</code></strong></td><td><strong><code>3.9789</code></strong></td><td><strong><code>3.5693</code></strong></td><td><strong><code>4.0335</code></strong></td><td><strong><code>65,043 / 65,280</code> (99.64%)</strong></td></tr>
+</tbody></table>
+<p>Encode throughput on the single-threaded Python line loop measured <strong><code>3.9 MB/s</code> (English)</strong>, <strong><code>2.7 MB/s</code> (Code)</strong>, <strong><code>3.0 MB/s</code> (Math)</strong>, and <strong><code>3.1 MB/s</code> overall</strong>.</p>
+<h3>Stage 1 Vocabulary Size Check (Why We Locked 64k)</h3>
+<p>Measured earlier on English + Python + Math before switching to Tekken:</p>
+<table><thead><tr><th>Vocab Size</th><th>Overall B/tok</th><th>Gain vs Prev</th><th>Rare Fraction</th><th>Untied Embed Overhead (1B)</th></tr></thead><tbody>
+<tr><td><code>16,384</code></td><td><code>3.2138</code></td><td>—</td><td><code>0.49%</code></td><td><code>6.71%</code></td></tr>
+<tr><td><code>32,768</code></td><td><code>3.3911</code></td><td><code>+5.52%</code></td><td><code>0.72%</code></td><td><code>13.42%</code></td></tr>
+<tr><td><strong><code>65,536</code></strong></td><td><strong><code>3.5093</code></strong></td><td><strong><code>+3.49%</code></strong></td><td><strong><code>1.77%</code></strong></td><td><strong><code>26.84%</code></strong></td></tr>
+<tr><td><code>131,072</code></td><td><code>3.5803</code></td><td><code>+2.02%</code></td><td><code>5.49%</code></td><td><code>53.69%</code></td></tr>
+</tbody></table>
+<h3>Tail Inspection (Tokens <code>65,080..65,279</code>)</h3>
+<p>At <code>15 GB</code> with <code>min_frequency=50</code>, the final regular tokens are clean domain entries rather than hashes or base64 junk:</p>
+<ul>
+<li>Math/LaTeX: <code>\displaystyle</code>, <code>Ġ\}$</code>, <code>Monte</code>, <code>Coverage</code>, <code>Composition</code></li>
+<li>Code/Systems: <code>Ġbfs</code>, <code>Ġenums</code>, <code>.configs</code>, <code>.servers</code>, <code>controllers</code>, <code>_ADD</code>, <code>_SPEC</code>, <code>_trig</code></li>
+<li>Prose/Science: <code>Ġflavonoids</code>, <code>ĠMonterey</code>, <code>Ġpodcasts</code>, <code>Ġattainable</code>, <code>Ġcivilized</code>, <code>Ġpurposeful</code></li>
+</ul>
+<h2>Separate Commands (Tokenizer Never Trains Inside Pretraining)</h2>
+<p><code>PretrainPreparer</code> <strong>only loads</strong> the frozen tokenizer (<code>outputs/tokenizer_final/tokenizer.json</code>) and raises <code>FileNotFoundError</code> if it is missing. Run these steps separately:</p>
+<pre><code># 1. Train a single 64k Byte-Level Tekken tokenizer
+uv run helion-tokenizer train --config configs/tokenizer/train.yaml
+
+# 2. Optional Stage 1 comparison study (16k / 32k / 64k / 128k)
+uv run helion-tokenizer study --config configs/tokenizer/stage1_study.yaml
+
+# 3. Pack offline memmap token shards using the frozen tokenizer
+uv run helion-tokenizer pack --config configs/tokenizer/pack.yaml
+
+# 4. Run pretraining (reuses outputs/tokenizer_final/tokenizer.json automatically)
+uv run helion-train --config configs/training/pretrain/config.yaml</code></pre>
+<h2>Baseline Comparison vs. Qwen2.5 (2.3× Larger Vocab)</h2>
+<p>Measured on the identical first <code>2 MB</code>/domain of held-out <code>fineweb_edu</code>, <code>stackv2_edu_python</code>, and <code>finemath_3plus</code>:</p>
+<table><thead><tr><th>Domain</th><th>Helion Pure Tekken (<code>65,536</code>)</th><th>Qwen2.5 (<code>151,665</code>)</th><th>Diff</th></tr></thead><tbody>
+<tr><td><strong>English</strong></td><td><strong><code>4.7028</code> B/tok</strong></td><td><code>4.7197</code> B/tok</td><td><code>-0.36%</code></td></tr>
+<tr><td><strong>Python Code</strong></td><td><strong><code>3.9101</code> B/tok</strong></td><td><code>4.0270</code> B/tok</td><td><code>-2.90%</code></td></tr>
+<tr><td><strong>Math</strong></td><td><strong><code>3.5081</code> B/tok</strong></td><td><code>3.5292</code> B/tok</td><td><code>-0.60%</code></td></tr>
+</tbody></table>
+<p>At <strong>43% of Qwen2.5&#x27;s vocabulary size</strong>, Helion Pure Tekken 64k is virtually tied on English and Math.</p>
+<h2>Non-English Leakage Audit (<code>0..65,279</code>)</h2>
+<p>Scanning decoded regular tokens in <code>outputs/tokenizer_final/tokenizer.json</code> caught <strong><code>1,433</code> non-English tokens (2.20% of the regular vocab)</strong>:</p>
+<table><thead><tr><th>Script</th><th>Count</th><th>Action</th></tr></thead><tbody>
+<tr><td>CJK (Han/Kana/Hangul)</td><td><code>1,057</code></td><td>Filter non-English docs/comments before retraining</td></tr>
+<tr><td>Cyrillic</td><td><code>276</code></td><td>Filter non-English docs/comments before retraining</td></tr>
+<tr><td>Arabic</td><td><code>45</code></td><td>Filter non-English docs/comments before retraining</td></tr>
+<tr><td>Devanagari</td><td><code>55</code></td><td>Filter non-English docs/comments before retraining</td></tr>
+<tr><td><strong>Greek / Math</strong></td><td><strong><code>90</code></strong></td><td><strong>KEEP</strong> (needed for math/science; never ASCII-only!)</td></tr>
+</tbody></table>
+<h2>60 GB Benchmark Results (Completed — Held-Out Evaluation)</h2>
+<p>Both 60 GB tokenizers (<code>20 GB</code> English + <code>20 GB</code> Python Code + <code>20 GB</code> Math) finished training cleanly (<code>TOKENIZERS_PARALLELISM=true</code>), reaching <code>65,280 / 65,280</code> regular tokens (<code>65,536 / 65,536</code> total, <code>unfilled=0</code>, <code>reached_target=True</code>):</p>
+<table><thead><tr><th>Tokenizer</th><th>Corpus</th><th>Train Time</th><th>Regular / Total</th><th><code>last5</code> Tokens</th></tr></thead><tbody>
+<tr><td><strong><code>tekken_64k_60gb</code></strong> (<code>min_freq=100</code>)</td><td><code>60 GB</code></td><td><code>8,777.1s</code> (~2h 26m)</td><td><code>65,280 / 65,536</code></td><td><code>[&#x27;.Document&#x27;, &#x27;finger&#x27;, &#x27;osomal&#x27;, &#x27;-correlation&#x27;, &#x27;Ġconservationists&#x27;]</code></td></tr>
+<tr><td><strong><code>super_bpe_64k_60gb</code></strong> (<code>60,280</code> S1 + <code>5,000</code> S2)</td><td><code>60 GB</code></td><td><code>10,547.1s</code> (~2h 56m)</td><td><code>65,280 / 65,536</code></td><td><code>[&#x27;ĠofĠenergy&#x27;, &#x27;ĠtoĠopen&#x27;, &#x27;ĠtoĠchoose&#x27;, &#x27;ĠtoĠmaintain&#x27;, &#x27;Ġ=Ġmap&#x27;]</code></td></tr>
+</tbody></table>
+<h3>Held-Out Compression Comparison (<code>50 MB</code> per domain, <code>data/cache/tokenizer_corpus/held_out/</code>)</h3>
+<table><thead><tr><th>Tokenizer</th><th>Corpus</th><th>Vocab</th><th>Held-Out Used</th><th><strong>English B/tok</strong></th><th><strong>Code B/tok</strong></th><th><strong>Math B/tok</strong></th></tr></thead><tbody>
+<tr><td><strong><code>super_bpe_64k_60gb</code></strong></td><td><code>60 GB</code></td><td><code>65,536</code></td><td><code>64,209</code> (<code>97.98%</code>)</td><td><strong><code>5.4332</code></strong></td><td><strong><code>4.2696</code></strong></td><td><strong><code>3.9534</code></strong></td></tr>
+<tr><td><code>tekken_64k_15gb_final</code> (frozen)</td><td><code>15 GB</code></td><td><code>65,536</code></td><td><code>65,044</code> (<code>99.25%</code>)</td><td><code>4.7008</code></td><td><code>3.9182</code></td><td><code>3.5081</code></td></tr>
+<tr><td><code>tekken_64k_60gb</code></td><td><code>60 GB</code></td><td><code>65,536</code></td><td><code>65,027</code> (<code>99.22%</code>)</td><td><code>4.7010</code></td><td><code>2.6429</code></td><td><code>3.4890</code></td></tr>
+</tbody></table>
+<p><strong>Token counts on the same 50 MB held-out files:</strong></p>
+<ul>
+<li><strong><code>super_bpe_64k_60gb</code>:</strong> <code>9,203,275</code> EN (<code>22.45s</code>) | <code>11,711,926</code> Code (<code>25.58s</code>) | <code>12,648,369</code> Math (<code>24.62s</code>)</li>
+<li><strong><code>tekken_64k_15gb_final</code>:</strong> <code>10,637,032</code> EN (<code>26.03s</code>) | <code>12,762,394</code> Code (<code>26.86s</code>) | <code>14,253,677</code> Math (<code>27.92s</code>)</li>
+<li><strong><code>tekken_64k_60gb</code>:</strong> <code>10,636,584</code> EN (<code>25.85s</code>) | <code>18,920,778</code> Code (<code>30.00s</code>) | <code>14,331,838</code> Math (<code>30.53s</code>)</li>
+</ul>
+<h3>What Worked &amp; What Needs Investigation</h3>
+<ul>
+<li><strong><code>super_bpe_64k_60gb</code> wins across all 3 domains</strong> vs. the frozen 15 GB Pure Tekken baseline: <strong><code>+15.6%</code></strong> English B/tok, <strong><code>+9.0%</code></strong> Code B/tok, and <strong><code>+12.7%</code></strong> Math B/tok (saving <code>4.09M</code> total tokens on <code>150 MB</code> of held-out text!).</li>
+<li><strong>Open regression to investigate:</strong> <code>tekken_64k_60gb</code> matched 15 GB Tekken on English (<code>4.7010</code> vs <code>4.7008</code>) and Math (<code>3.4890</code> vs <code>3.5081</code>) <strong>but regressed sharply on Code (<code>2.6429</code> vs <code>3.9182</code>)</strong>. Do <strong>not</strong> promote <code>tekken_64k_60gb</code> to <code>outputs/tokenizer_final/</code> before inspecting its pre-tokenizer/code merges.</li>
+<li><strong>Still open:</strong> GPU proxy bits-per-byte (BPB) evaluation on <code>super_bpe_64k_60gb</code> vs <code>tekken_64k_15gb_final</code> (~51M <code>HelionLM</code> on RTX 3060) has not been run yet — <strong>compression alone does not prove lower downstream BPB</strong>, so run the GPU proxy test before replacing the frozen tokenizer.</li>
+<li>Saved artifacts: <code>outputs/tokenizer_compare_60gb/tokenizer_eval_report.json</code> (plus <code>tekken_64k/</code> and <code>super_bpe_64k/</code>).</li>
+</ul>
+<h2>Honest Limits &amp; Open Work</h2>
+<ul>
+<li><strong>SuperBPE A/B not yet finished:</strong> Our pure-Python Stage 2 <code>MergeContinuation</code> trainer ran for 25+ minutes on 60 MB before a server restart stopped it. Pure Tekken is frozen as the low-risk production default; a fast Rust/C++ Stage 2 A/B test (<code>60,280 Tekken + 5,000 SuperBPE</code>) remains open.</li>
+<li><strong>Why 15 GB (5 GB/domain) instead of 5B tokens/domain (~75–80 GB):</strong> At <code>V = 65,536</code>, BPE merge tables saturate well before 75 GB (especially compared to 128k–256k vocabularies). Streaming 75–80 GB adds hours and RAM risk with negligible compression gain at 64k.</li>
+<li><strong>Deduplication &amp; downstream check:</strong> Exact 8 KB prefix slicing and &gt;200-char non-whitespace filtering were applied, and <code>DuplicateDetector</code> runs during token packing, but MinHash dedup was not run on the raw 15 GB tokenizer slice. Final downstream bits-per-byte comparison on a proxy GPU model is still pending.</li>
+<li><strong>Git tracking:</strong> The trained <code>tokenizer.json</code> is <code>4.5 MB</code> and can be versioned in Git or published to Hugging Face Hub; the 14 GB raw text cache under <code>data/cache/tokenizer_corpus/</code> stays gitignored.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../helion_architecture_and_moe/">← Helion Architecture: Pre-RMSNorm, QK-Norm, RoPE,</a><a href="../looped_helion_lm/">Looped Transformers in Helion: Prelude, Recurren →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

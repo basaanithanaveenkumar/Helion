@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FP8 Standard Training with Transformer Engine Delayed Scaling · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/fp8_training_standard.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>FP8 Standard Training with Transformer Engine Delayed Scaling</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="FP8 Standard Training with Transformer Engine Delayed Scaling" loading="eager">
+      <h2>Why</h2>
+<p>Moving matrix multiplications from <code>bfloat16</code> (16-bit Brain Floating Point) down to <strong>FP8</strong> (8-bit Floating Point) cuts tensor bandwidth in half and lets NVIDIA <strong>Hopper</strong> (<code>H100</code>, <code>SM90</code>), <strong>Ada</strong> (<code>L40S</code>, <code>SM89</code>), and <strong>Blackwell</strong> (<code>B200</code>, <code>SM100</code>) Tensor Cores execute matmuls at up to twice the peak FLOP/s (floating-point operations per second).</p>
+<p>The catch is tiny dynamic range: FP8 values saturate or underflow easily if you just cast tensors naively. <strong>NVIDIA Transformer Engine (TE)</strong> solves this with <strong>delayed scaling</strong> — tracking a sliding history of recent maximum absolute values (<code>amax</code>) and using that history to pick a safe scaling factor for the <em>next</em> step.</p>
+<h2>What</h2>
+<p>Helion adds <strong><code>Fp8Context</code></strong> in <a href="../../src/helion/training/engine/fp8_context.py"><code>src/helion/training/engine/fp8_context.py</code></a> and a pretraining config at <a href="../../configs/training/pretrain/helion_800m_fp8.yaml"><code>configs/training/pretrain/helion_800m_fp8.yaml</code></a>.</p>
+<ul>
+<li>Supports three validated TE recipes: <strong><code>delayed_scaling</code></strong> (<code>DelayedScaling</code>), <strong><code>block_scaling</code></strong> (<code>Float8BlockScaling</code>), and <strong><code>current_scaling</code></strong> (<code>Float8CurrentScaling</code>).</li>
+<li><strong>Fail-fast hardware guard</strong>: <code>Fp8Context</code> checks CUDA availability, GPU compute capability <strong><code>&gt;= (8, 9)</code> (<code>SM89+</code>)</strong>, and whether <code>transformer-engine</code> is installed. On an <strong>RTX 3060 (<code>SM86</code>)</strong>, it raises an explicit <strong><code>RuntimeError</code></strong> — <strong>no silent fallback</strong> to <code>bf16</code>.</li>
+<li><strong>Documents required layer exclusions</strong>: embeddings (<code>embed</code>), output projection (<code>lm_head</code>), normalization layers (<code>rms_norm</code> / <code>final_norm</code>), and Mixture-of-Experts (<code>MoE</code>) routers must stay out of FP8.</li>
+<li><strong>Status</strong>: <code>Fp8Context</code> has not been run on <code>SM89+</code> hardware in this repo yet, and per-module TE exclusions are currently <strong>documented as a note</strong>, not yet wired inside <code>Fp8Context</code>.</li>
+</ul>
+<h2>A tiny worked example: why scaling matters in FP8</h2>
+<p>FP8 comes in two common formats:</p>
+<ul>
+<li><strong><code>E4M3</code></strong> (4 exponent bits, 3 mantissa bits): more precision, smaller range (max value <code>448</code>).</li>
+<li><strong><code>E5M2</code></strong> (5 exponent bits, 2 mantissa bits): wider range (max value <code>57344</code>), coarser precision.</li>
+</ul>
+<p>Suppose a linear layer produces activations with max absolute value <code>amax = 0.01</code>.</p>
+<p>If you cast directly to <code>E4M3</code>, small values collapse toward zero. With <strong>scaling</strong>:</p>
+<ol>
+<li>Pick a scale factor so the largest value sits safely inside <code>E4M3</code>&#x27;s sweet spot (say around <code>224</code>):</li>
+</ol>
+<p>$$\text{scale} = \frac{224}{0.01} = 22400$$</p>
+<ol>
+<li>Multiply <code>x * scale</code> before casting to FP8, run the fast FP8 matmul, then multiply the output by <code>1 / scale</code> in higher precision.</li>
+<li>In <strong>delayed scaling</strong>, TE reuses the <code>amax</code> history from <em>previous</em> iterations to choose <code>scale</code>, avoiding an extra full-tensor synchronization pass right before every matmul.</li>
+</ol>
+<h2>How Helion does it</h2>
+<pre><code>flowchart TD
+    Enter[&quot;with Fp8Context(enabled=True, recipe=&#x27;delayed_scaling&#x27;):&quot;] --&gt; En{&quot;enabled?&quot;}
+    En --&gt;|No| Noop[&quot;nullcontext() (no-op)&quot;]
+    En --&gt;|Yes| Cuda{&quot;torch.cuda.is_available()?&quot;}
+    Cuda --&gt;|No| Err1[&quot;Raise RuntimeError&quot;]
+    Cuda --&gt;|Yes| Cap{&quot;Compute capability &gt;= (8, 9)?&lt;br/&gt;(Ada / Hopper / Blackwell)&quot;}
+    Cap --&gt;|No e.g. RTX 3060 SM86| Err2[&quot;Raise RuntimeError&lt;br/&gt;(no silent fallback)&quot;]
+    Cap --&gt;|Yes| Pkg{&quot;transformer_engine installed?&quot;}
+    Pkg --&gt;|No| Err3[&quot;Raise RuntimeError&quot;]
+    Pkg --&gt;|Yes| Rec[&quot;Build TE recipe:&lt;br/&gt;DelayedScaling / Float8BlockScaling /&lt;br/&gt;Float8CurrentScaling&quot;]
+    Rec --&gt; Auto[&quot;te.fp8_autocast(enabled=True, fp8_recipe=...)&quot;]</code></pre>
+<h3>Hardware check in <code>Fp8Context</code></h3>
+<p>When <code>use_fp8: true</code> is set on an Ampere GPU like an RTX 3060 (<code>SM86</code>), Helion refuses to pretend it ran FP8:</p>
+<pre><code>RuntimeError: FP8 training (use_fp8=True) requires Hopper/Ada/Blackwell (SM89+),
+but detected CUDA compute capability 8.6 (SM86).
+Install transformer-engine on an SM89+ GPU or set use_fp8: false.</code></pre>
+<p>That guarantees any FP8 run you launch actually uses hardware FP8 Tensor Cores instead of silently training in <code>bf16</code> under a misleading config name.</p>
+<h2>Key config (<code>helion_800m_fp8.yaml</code>)</h2>
+<pre><code># Note: Requires Hopper/Blackwell (SM89+) + transformer-engine; RTX 3060 (SM86) raises RuntimeError.
+# Exclude embed, lm_head, norms, and MoE routers from FP8 casting in TE recipes.
+training:
+  precision: bf16
+  pure_bf16: false
+  use_fp8: true
+  fp8_recipe: delayed_scaling
+  optimizer:
+    type: adamw
+    lr: 0.0003
+    weight_decay: 0.1
+  max_steps: 4500
+  seq_len: 4096
+  use_gradient_checkpointing: true</code></pre>
+<h2>Which layers should be excluded from FP8?</h2>
+<p>Not every tensor tolerates 8-bit arithmetic. As noted in <code>helion_800m_fp8.yaml</code>, standard FP8 training keeps these layers in <code>bf16</code>/<code>fp32</code>:</p>
+<table><thead><tr><th>Layer</th><th>Why exclude from FP8?</th></tr></thead><tbody>
+<tr><td><strong><code>embed</code></strong> (token embeddings)</td><td>Discrete lookup table, not a compute-bound matmul; quantization hurts rare tokens.</td></tr>
+<tr><td><strong><code>lm_head</code></strong> (output logits)</td><td>Small relative errors in logits shift softmax probabilities and cross-entropy loss.</td></tr>
+<tr><td><strong>Norms</strong> (<code>rms_norm</code>, <code>final_norm</code>, <code>qk_norm</code>)</td><td>Sensitive variance/reciprocal-sqrt math; cheap in memory/FLOPs anyway.</td></tr>
+<tr><td><strong>MoE routers</strong></td><td>Tiny linear gates decide <em>which</em> experts fire; rounding errors can flip routing decisions.</td></tr>
+</tbody></table>
+<h2>Honest limits</h2>
+<ul>
+<li><strong>Per-module exclusions are not yet wired in <code>Fp8Context</code>:</strong> Right now <code>Fp8Context</code> wraps the forward pass with <code>te.fp8_autocast(enabled=True, fp8_recipe=...)</code> and documents the <code>embed</code>, <code>lm_head</code>, norm, and MoE router exclusions as a note in <code>helion_800m_fp8.yaml</code>. Explicit per-module <code>te.Linear</code> replacement and exclusion masks are still future work.</li>
+<li><strong>Not yet executed on <code>SM89+</code> hardware:</strong> This development machine uses an RTX 3060 (<code>SM86</code>), so only the config validation and fail-fast <code>RuntimeError</code> paths have been exercised locally. No FP8 throughput or loss numbers are claimed here.</li>
+<li><strong>Requires optional <code>transformer-engine</code>:</strong> It is not a hard dependency for base Helion installs.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fitting_8k_pretrain_on_12gb/">← Fitting 8K-Context `helion_1b` Pretraining on a </a><a href="../helion_architecture_and_moe/">Helion Architecture: Pre-RMSNorm, QK-Norm, RoPE, →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
