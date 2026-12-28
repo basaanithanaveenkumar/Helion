@@ -164,7 +164,8 @@ def _md_to_html(md: str) -> tuple[str, str, str]:
                 close_list()
                 out.append("<ol>")
                 in_list = "ol"
-            out.append(f"<li>{_inline_md(re.sub(r'^\d+\. ', '', stripped))}</li>")
+            item_text = re.sub(r"^\d+\. ", "", stripped)
+            out.append(f"<li>{_inline_md(item_text)}</li>")
         else:
             close_list()
             if not excerpt and not stripped.startswith("!["):
