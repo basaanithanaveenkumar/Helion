@@ -2,21 +2,26 @@
 
 ## 1. Automated Setup (`scripts/setup.sh`)
 
-Run the single setup script from the repository root to install `uv` and Docker (if missing) and build the Helion CUDA image:
+Run the single setup script from the repository root (use `source` to keep `uv` and `.venv` active in your current shell):
 
 ```bash
-./scripts/setup.sh
+source scripts/setup.sh
 ```
 
 What it does:
-1. Installs **`uv`** via `https://astral.sh/uv/install.sh` if not already on `PATH`.
-2. Installs **Docker** via `https://get.docker.com` on Linux if not already installed (and adds the current user to the `docker` group when non-root).
-3. Builds the Docker image (default tag: `helion-cuda:cu124`).
+1. Installs **`uv`** via `https://astral.sh/uv/install.sh` if missing, adds `$HOME/.local/bin` to `~/.bashrc` (idempotently), and sources it immediately.
+2. Runs **`uv sync`** in the repo root and activates `.venv`.
+3. Detects GPU architecture via `nvidia-smi`:
+   - **Ampere (SM8x):** installs **FlashAttention-2** (`flash-attn>=2.7`) via `uv pip install --no-build-isolation`.
+   - **Hopper / Blackwell (SM9x / SM10x / SM12x):** installs **FlashAttention-4** (`flash-attn-4>=4.0.0b1`) via `uv pip install --no-build-isolation`.
+   - Other / no GPU: skips FA install (`flash_attention: auto` uses PyTorch SDPA).
+4. Installs **Docker** via `https://get.docker.com` on Linux if not already installed (and adds the current user to the `docker` group when non-root).
+5. Builds the Docker image (default tag: `helion-cuda:cu124`).
 
 Override the image tag with `HELION_DOCKER_IMAGE`:
 
 ```bash
-HELION_DOCKER_IMAGE=helion-cuda:custom ./scripts/setup.sh
+HELION_DOCKER_IMAGE=helion-cuda:custom source scripts/setup.sh
 ```
 
 ## 2. Manual Hugging Face Upload (`helion-hf-push`)
