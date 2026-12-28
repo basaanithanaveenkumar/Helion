@@ -60,6 +60,11 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         if self.report_every_tokens < 1:
             raise ValueError(f"report_every_tokens must be >= 1, got {self.report_every_tokens}.")
         self.seed = int(raw.get("seed", 42))
+        self.cooldown_fraction = float(raw.get("cooldown_fraction", 0.0))
+        if not 0.0 <= self.cooldown_fraction < 1.0:
+            raise ValueError(
+                f"cooldown_fraction must be in [0.0, 1.0), got {self.cooldown_fraction}."
+            )
         self.weights = self._load_weights(raw["stages"]["stable"], self.mix_path)
         cooldown_raw = raw.get("stages", {}).get("cooldown")
         if isinstance(cooldown_raw, list) and cooldown_raw:
@@ -68,6 +73,7 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         else:
             self.cooldown_names = []
             self.cooldown_weights = []
+        self._shared_datasets: set[str] = set(self.dataset_names) & set(self.cooldown_names)
         self.token_budgets: list[int | None] = (
             self._compute_budgets(self.total_tokens, self.weights)
             if self.total_tokens is not None
@@ -113,11 +119,35 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         raw = yaml.safe_load(ds_yaml.read_text(encoding="utf-8"))
         return isinstance(raw, dict) and str(raw.get("domain", "")).lower() == "code"
 
-    def _iter_dataset_split(self, dataset_name: str, want_val: bool) -> Iterable[str]:
-        """Yield split docs with optional exact code deduplication across code datasets."""
+    def _is_in_phase(self, dataset_name: str, doc_index: int, phase: str) -> bool:
+        """Deterministically partition shared datasets into disjoint 90% Phase 1 / 10% Phase 2."""
+        if self.cooldown_fraction <= 0.0 or dataset_name not in self._shared_datasets:
+            return True
+        bucket = int.from_bytes(
+            hashlib.blake2b(f"{dataset_name}:phase:{doc_index}".encode(), digest_size=8).digest(),
+            "big",
+        ) / float(1 << 64)
+        in_cooldown = bucket >= (1.0 - self.cooldown_fraction)
+        return in_cooldown if phase == "cooldown" else not in_cooldown
+
+    def _iter_dataset_split(
+        self, dataset_name: str, want_val: bool, phase: str = "stable"
+    ) -> Iterable[str]:
+        """Yield split docs for ``phase`` with disjoint hash partitioning and code dedup."""
         ds_yaml = self.datasets_dir / f"{dataset_name}.yaml"
         dedup = self.dedup_code and not want_val and self._is_code_dataset(ds_yaml)
-        for text in super()._iter_dataset_split(dataset_name, want_val):
+        factory = (
+            self._source_factory if self._source_factory is not None else self._default_factory
+        )
+        for doc_index, record in enumerate(factory(dataset_name, ds_yaml)):
+            in_val = self.is_validation_doc(dataset_name, doc_index, self.held_out_fraction)
+            if in_val != want_val:
+                continue
+            if not want_val and not self._is_in_phase(dataset_name, doc_index, phase):
+                continue
+            text = record.get("text")
+            if not (isinstance(text, str) and text.strip()):
+                continue
             if dedup:
                 digest = hashlib.blake2b(text.encode("utf-8"), digest_size=8).digest()
                 if digest in self._seen_code_hashes:
@@ -158,7 +188,7 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         sources: list[Callable[[Path], Iterable[str]]] = []
         for name, weight in zip(self.cooldown_names, self.cooldown_weights, strict=True):
             def _source(_temp_dir: Path, ds_name: str = name) -> Iterable[str]:
-                yield from self._iter_dataset_split(ds_name, want_val=False)
+                yield from self._iter_dataset_split(ds_name, want_val=False, phase="cooldown")
 
             _source.source_name = name  # type: ignore[attr-defined]
             if self.interleave:
@@ -168,5 +198,6 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
                 _source.on_exhaust = self.on_exhaust  # type: ignore[attr-defined]
                 _source.max_repeats = self.max_repeats  # type: ignore[attr-defined]
                 _source.report_every_tokens = self.report_every_tokens  # type: ignore[attr-defined]  # noqa: E501
+                _source.state_filename = "interleave_state_cooldown.json"  # type: ignore[attr-defined]  # noqa: E501
             sources.append(_source)
         return sources

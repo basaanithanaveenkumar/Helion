@@ -1,41 +1,45 @@
-# WSD Phase 2 (Mid-Training & Cooldown / Annealing, ~15-20% tokens) — interleaved & batch=1 safe.
-# Strictly permissive commercial streaming datasets; shift toward high-purity prose, code, and math.
+# WSD Phase 2 (High-Purity Cooldown / Annealing) — 9 DISJOINT datasets, 100% consumed.
+# Zero overlap with Phase 1 (wsd_phase1_stable.yaml). All strictly permissive commercial licenses.
 name: wsd_phase2_cooldown
 mode: weighted
 interleave: true
 interleave_unit_tokens: 8192
-total_tokens: null  # Use 100% of every dataset in Phase 2.
+total_tokens: null
 on_exhaust: finish
 dedup_code: true
 seed: 1337
 stages:
   stable:
-    # High-Purity Prose (38%)
-    - dataset: fineweb_edu
-      weight: 0.24
-    - dataset: cosmopedia
-      weight: 0.14
-    # Algorithmic / Educational Code (32%)
-    - dataset: nemotron_code_concepts
-      weight: 0.12
-    - dataset: stackv2_edu_python
+    # High-Purity Educational Prose (38%)
+    - dataset: finepdfs_edu
+      weight: 0.20
+    - dataset: nemotron_specialized_generative
       weight: 0.10
-    - dataset: swallow_code_v2
-      weight: 0.10
+    - dataset: nemotron_specialized_fact_seeking
+      weight: 0.08
     # Verified & Step-by-Step Math (30%)
     - dataset: finemath_4plus
-      weight: 0.18
-    - dataset: ultradata_math
-      weight: 0.12
+      weight: 0.14
+    - dataset: proof_pile_2_algebraic_stack
+      weight: 0.08
+    - dataset: numinamath_cot
+      weight: 0.08
+    # Dedicated Annealing & Algorithmic Code (32%)
+    - dataset: opc_annealing_corpus
+      weight: 0.14
+    - dataset: nemotron_code_concepts
+      weight: 0.10
+    - dataset: nemotron_unconditional_algo
+      weight: 0.08
 validation:
   split: validation
   held_out_fraction: 0.005
   cache_dir: data/cache/tokens/pretrain_val
   domains: [english, code, math]
   sources:
-    - {dataset: fineweb_edu, domain: english}
-    - {dataset: cosmopedia, domain: english}
+    - {dataset: finepdfs_edu, domain: english}
+    - {dataset: nemotron_specialized_fact_seeking, domain: english}
+    - {dataset: opc_annealing_corpus, domain: code}
     - {dataset: nemotron_code_concepts, domain: code}
-    - {dataset: stackv2_edu_python, domain: code}
     - {dataset: finemath_4plus, domain: math}
-    - {dataset: ultradata_math, domain: math}
+    - {dataset: numinamath_cot, domain: math}

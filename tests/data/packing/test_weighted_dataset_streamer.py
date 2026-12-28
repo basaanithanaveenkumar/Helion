@@ -215,3 +215,57 @@ def test_wsd_phase_configs_use_100_percent_datasets() -> None:
     assert p2.total_tokens is None and p2.on_exhaust == "finish"
     assert p1.interleave is True and p1.interleave_unit_tokens == 8192
     assert p2.interleave is True and p2.interleave_unit_tokens == 8192
+
+
+def test_wsd_pretrain_disjoint_90_10_phase_split_covers_100_percent(tmp_path: Path) -> None:
+    ds_dir = tmp_path / "datasets"
+    ds_dir.mkdir()
+    for name, domain in (("shared", "english"), ("p1_only", "english"), ("p2_only", "code")):
+        (ds_dir / f"{name}.yaml").write_text(
+            yaml.safe_dump({"name": name, "hf_repo": "x/y", "license": "mit", "domain": domain}),
+            encoding="utf-8",
+        )
+    mix = tmp_path / "wsd.yaml"
+    mix.write_text(
+        yaml.safe_dump(
+            {
+                "name": "wsd",
+                "mode": "weighted",
+                "interleave": True,
+                "total_tokens": None,
+                "cooldown_fraction": 0.10,
+                "validation": {"held_out_fraction": 0.0},
+                "stages": {
+                    "stable": [
+                        {"dataset": "shared", "weight": 0.5},
+                        {"dataset": "p1_only", "weight": 0.5},
+                    ],
+                    "cooldown": [
+                        {"dataset": "shared", "weight": 0.5},
+                        {"dataset": "p2_only", "weight": 0.5},
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    docs = {
+        "shared": [{"text": f"S{i}"} for i in range(1000)],
+        "p1_only": [{"text": f"A{i}"} for i in range(100)],
+        "p2_only": [{"text": f"B{i}"} for i in range(100)],
+    }
+    streamer = WeightedDatasetStreamer(
+        mix, datasets_dir=ds_dir, source_factory=lambda name, _p: docs[name]
+    )
+    p1_sources = streamer.build_sources("train")
+    p2_sources = streamer.build_cooldown_sources()
+    assert p2_sources[0].state_filename == "interleave_state_cooldown.json"  # type: ignore[attr-defined]
+    s1 = set(p1_sources[0](tmp_path))
+    s2 = set(p2_sources[0](tmp_path))
+    # Strictly disjoint, union = 100%, roughly 90% / 10%.
+    assert s1.isdisjoint(s2)
+    assert len(s1 | s2) == 1000
+    assert 70 <= len(s2) <= 130
+    # Unshared datasets stay 100% in their own phase.
+    assert len(list(p1_sources[1](tmp_path))) == 100
+    assert len(list(p2_sources[1](tmp_path))) == 100
