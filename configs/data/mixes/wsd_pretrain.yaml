@@ -9,24 +9,24 @@ on_exhaust: finish
 dedup_code: true
 seed: 42
 stages:
-  # Phase 1: Stable Foundation (60% Prose | 15% Math | 25% Code) — 8 datasets
+  # Phase 1: Stable Foundation (45% English | 15% Math | 40% Code) — 8 datasets, 100% consumed
   stable:
     - dataset: fineweb_edu
-      weight: 0.32
+      weight: 0.24
     - dataset: mixturevitae
-      weight: 0.14
+      weight: 0.105
     - dataset: cosmopedia
-      weight: 0.08
-    - dataset: common_corpus
       weight: 0.06
+    - dataset: common_corpus
+      weight: 0.045
     - dataset: ultradata_math
       weight: 0.15
     - dataset: swallow_code_v2
-      weight: 0.10
+      weight: 0.16
     - dataset: ultradata_code_l2_py
-      weight: 0.08
+      weight: 0.13
     - dataset: stackv2_edu_python
-      weight: 0.07
+      weight: 0.11
   # Phase 2: High-Purity Cooldown / Annealing (38% Prose | 30% Math | 32% Code) — 9 DISJOINT datasets
   cooldown:
     - dataset: finepdfs_edu

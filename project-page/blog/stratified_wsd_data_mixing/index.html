@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stratified WSD Data Mixing in Helion: Pure Sequences, Token-Deficit Scheduling &amp; Zero-Overlap Annealing · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/stratified_wsd_data_mixing.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · DATA</p>
+    <h1>Stratified WSD Data Mixing in Helion: Pure Sequences, Token-Deficit Scheduling &amp; Zero-Overlap Annealing</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Stratified WSD Data Mixing in Helion: Pure Sequences, Token-Deficit Scheduling &amp; Zero-Overlap Annealing" loading="eager">
+      <h2>Why</h2>
+<p>Training a language model on a mix of English prose, code, and math fails silently in four common ways:</p>
+<ol>
+<li><strong>Sequential streaming creates domain drift:</strong> reading 100% of English before starting Math or Code pushes gradients sharply toward one domain at a time, causing forgetting and oscillation.</li>
+<li><strong>Mid-sequence document mixing leaks context:</strong> packing unrelated domains end-to-end inside a single <code>8K</code> sequence lets a Python file attend to an unrelated web article unless every attention kernel masks across <code>&lt;|eos|&gt;</code> and resets position IDs.</li>
+<li><strong>Random document round-robin skews token ratios:</strong> picking one <em>document</em> per turn weights the mix by document length instead of token count — long code files silently crowd out short math proofs.</li>
+<li><strong>Sharing datasets across Stable and Cooldown causes accidental replay:</strong> starting Phase 2 at row <code>0</code> of the same Hugging Face stream wastes annealing compute repeating Phase 1&#x27;s opening documents.</li>
+</ol>
+<h2>What</h2>
+<p>Helion replaces ad-hoc mixing with a <strong>stratified, two-phase Warmup-Stable-Decay (WSD) data pipeline</strong> (<code>configs/data/mixes/wsd_pretrain.yaml</code>, default across all pretraining configs):</p>
+<p><img src="../../assets/blog/helion_token_deficit_interleaving_flow.jpg" alt="Helion Token-Deficit Interleaving &amp; Resume Flow" loading="lazy"></p>
+<ul>
+<li><strong>Phase 1 — Stable Foundation (<code>45%</code> English · <code>40%</code> Code · <code>15%</code> Math, <code>8</code> datasets, <code>100%</code> consumed):</strong></li>
+<li>English (<code>45%</code>): <code>fineweb_edu</code> (<code>24.0%</code>, <code>odc-by</code>), <code>mixturevitae</code> (<code>10.5%</code>, <code>cc-by-4.0</code>), <code>cosmopedia</code> (<code>6.0%</code>, <code>apache-2.0</code>), <code>common_corpus</code> (<code>4.5%</code>, <code>cc-by-4.0</code> EN)</li>
+<li>Math (<code>15%</code>): <code>ultradata_math</code> (<code>15.0%</code>, <code>apache-2.0</code>)</li>
+<li>Code (<code>40%</code>): <code>swallow_code_v2</code> (<code>16.0%</code>, <code>apache-2.0</code>), <code>ultradata_code_l2_py</code> (<code>13.0%</code>, <code>apache-2.0</code>), <code>stackv2_edu_python</code> (<code>11.0%</code>, <code>apache-2.0</code>)</li>
+<li><strong>Phase 2 — High-Purity Cooldown / Annealing (<code>38%</code> English · <code>32%</code> Code · <code>30%</code> Math, <code>9</code> DISJOINT datasets, <code>100%</code> consumed):</strong></li>
+<li>English (<code>38%</code>): <code>finepdfs_edu</code> (<code>20.0%</code>, <code>odc-by</code>), <code>nemotron_specialized_generative</code> (<code>10.0%</code>, <code>cc-by-4.0</code>), <code>nemotron_specialized_fact_seeking</code> (<code>8.0%</code>, <code>cc-by-4.0</code>)</li>
+<li>Math (<code>30%</code>): <code>finemath_4plus</code> (<code>14.0%</code>, <code>odc-by</code>), <code>proof_pile_2_algebraic_stack</code> (<code>8.0%</code>, <code>apache-2.0</code>), <code>numinamath_cot</code> (<code>8.0%</code>, <code>apache-2.0</code>)</li>
+<li>Code (<code>32%</code>): <code>opc_annealing_corpus</code> (<code>14.0%</code>, <code>apache-2.0</code>), <code>nemotron_code_concepts</code> (<code>10.0%</code>, <code>cc-by-4.0</code>), <code>nemotron_unconditional_algo</code> (<code>8.0%</code>, <code>cc-by-4.0</code>)</li>
+<li><strong>Zero overlap:</strong> <code>Phase 1 ∩ Phase 2 = ∅</code>.</li>
+</ul>
+<hr>
+<h2>How (Step by Step)</h2>
+<ol>
+<li><strong>Pure single-domain <code>8K</code> sequences (<code>interleave_unit_tokens: 8192</code>):</strong></li>
+</ol>
+<p>Every sequence packed by <code>RollingProducer._produce_sequence_interleaved()</code> comes strictly from <strong>one</strong> dataset. Stratification happens across sequences inside each optimizer step (<code>grad_accum_steps</code>), never mid-sequence.</p>
+<ol>
+<li><strong>Exact cumulative token-deficit scheduling:</strong></li>
+</ol>
+<p>Instead of <code>rng.choices(weights)</code>, the scheduler always picks the active source furthest behind its target cumulative token share:</p>
+<pre><code>   idx = max(active, key=lambda i: (emitted * norm_w[i]) - emitted_by_source[names[i]])</code></pre>
+<p>Realized ratios stay within <code>±1</code> sequence (<code>8K</code> tokens) of target weights and are logged every <strong><code>100M</code> tokens</strong>.</p>
+<ol>
+<li><strong>Zero truncation:</strong></li>
+</ol>
+<p>Documents are never cut at arbitrary character caps like <code>6,000</code> chars; they pack intact at token level up to <code>8,192</code> tokens.</p>
+<ol>
+<li><strong>Crash-safe exact resume with committed snapshots:</strong></li>
+</ol>
+<p>Phase 1 persists <code>interleave_state.json</code> and Phase 2 persists <code>interleave_state_cooldown.json</code> (<code>emitted_total</code>, <code>emitted_by_source</code>, <code>repeats_by_source</code>, <code>docs_consumed_by_source</code>). Snapshots commit <strong>only after a shard flush succeeds</strong>, rolling back on <code>stop_event</code> so unflushed chunks are never skipped.</p>
+<ol>
+<li><strong>Commercial-permissive gating + English filtering + code dedup:</strong></li>
+</ol>
+<p>Every dataset passes <code>LicensePolicy</code> (<code>odc-by</code>, <code>cc-by-4.0</code>, <code>apache-2.0</code>), English sources enforce <code>EnglishFilter</code>, and code datasets run O(1) 64-bit <code>blake2b</code> exact deduplication.</p>
+<hr>
+<h2>Design Principles Behind These Decisions</h2>
+<ol>
+<li><strong>Balance by tokens, not documents:</strong> training loss and FLOPs scale with tokens, so quotas must be measured in tokens using the real <code>super_bpe_64k</code> tokenizer.</li>
+<li><strong>Keep sequences clean, mix at batch level:</strong> single-domain <code>8K</code> sequences protect long-range reasoning without requiring every attention kernel to carry cross-domain masking overhead.</li>
+<li><strong>Separate diversity from purity (disjoint phases):</strong> broad Phase 1 teaches syntax, language, and knowledge; disjoint Phase 2 annealing sharpens math, algorithms, and factual density with zero accidental replay.</li>
+<li><strong>Fail loudly, never silently:</strong> capped mixes raise <code>RuntimeError</code> (<code>on_exhaust: error</code>) if a source runs dry early unless <code>on_exhaust: repeat</code> + <code>max_repeats</code> is explicitly configured; <code>100%</code> mixes use <code>total_tokens: null</code> + <code>on_exhaust: finish</code>.</li>
+<li><strong>Commit state only after durability:</strong> resume counters advance strictly after atomic shard writes succeed — never on in-flight buffers.</li>
+<li><strong>Decouple full epoch from smoke runs:</strong> defaults use <code>max_steps: null, num_epochs: 1</code> for full-dataset runs; smaller runs pass <code>--max-steps N</code>.</li>
+</ol>
+<hr>
+<h2>Honest Limits</h2>
+<ul>
+<li>Once a smaller dataset hits EOF under <code>total_tokens: null, on_exhaust: finish</code>, it leaves the active pool and the remaining larger datasets finish streaming cleanly — so late tail ratios reflect whichever datasets still have remaining tokens.</li>
+<li>Same-domain documents packed in one <code>8K</code> window still benefit from wiring <code>DocumentMask</code> + <code>position_ids_from_eos</code> directly into FlashAttention/SWA kernels (<code>cu_seqlens</code> path).</li>
+<li>Weight splits (<code>45/40/15</code> → <code>38/32/30</code>) are principled starting priors; validate cooldown mix sensitivity with a <code>pre_decay.pt</code> micro-anneal (<code>wsd_micro_anneal.yaml</code>).</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../section9_muon_and_colab/">← Section 9 Config-Driven Nodes, Muon Optimizer, G</a><a href="../super_bpe_64k_benchmark/">Benchmarking Helion&#x27;s 60 GB SuperBPE-64k Tokeniz →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

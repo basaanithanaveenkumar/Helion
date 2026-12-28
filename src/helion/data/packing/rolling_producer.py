@@ -231,6 +231,13 @@ class RollingProducer:
         w_sum = sum(weights)
         norm_w = [w / w_sum for w in weights]
         prev = self._load_interleave_state(state_file)
+        if prev:
+            logger.info(
+                "Resuming {} from emitted_total={} tokens ({} source offsets).",
+                state_file,
+                prev.get("emitted_total", 0),
+                len(prev.get("docs_consumed_by_source") or {}),
+            )
         prev_emitted = prev.get("emitted_by_source") or {}
         prev_repeats = prev.get("repeats_by_source") or {}
         prev_docs = prev.get("docs_consumed_by_source") or {}
@@ -238,6 +245,11 @@ class RollingProducer:
         repeats_by_source: dict[str, int] = {n: int(prev_repeats.get(n, 0)) for n in names}
         docs_consumed: dict[str, int] = {n: int(prev_docs.get(n, 0)) for n in names}
         emitted = int(prev.get("emitted_total", 0))
+        # Snapshot last committed (flushed) counters so stopping mid-buffer never loses tokens/docs.
+        saved_emitted = emitted
+        saved_by_source = dict(emitted_by_source)
+        saved_repeats = dict(repeats_by_source)
+        saved_docs = dict(docs_consumed)
         next_report = ((emitted // report_every) + 1) * report_every
 
         def _make_iter(i: int, skip_docs: int) -> Any:
@@ -273,12 +285,17 @@ class RollingProducer:
                         chunk = buffer[: self.shard_tokens]
                         del buffer[: self.shard_tokens]
                         if not self._flush_shard(state[0], chunk, state[1], stop_event):
-                            self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
+                            # Roll back to last flushed shard state (never count unflushed chunk).
+                            self._save_interleave_state(saved_emitted, saved_by_source, saved_repeats, saved_docs, state_file)  # noqa: E501
                             return False
                         state[0] += 1
                         state[1] += len(chunk)
                         state[2] += 1
-                        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
+                        saved_emitted = emitted
+                        saved_by_source = dict(emitted_by_source)
+                        saved_repeats = dict(repeats_by_source)
+                        saved_docs = dict(docs_consumed)
+                        self._save_interleave_state(saved_emitted, saved_by_source, saved_repeats, saved_docs, state_file)  # noqa: E501
                 except StopIteration:
                     if on_exhaust == "repeat" and repeats_by_source[name] < max_repeats:
                         repeats_by_source[name] += 1
@@ -300,9 +317,12 @@ class RollingProducer:
             if emitted >= next_report:
                 self._log_ratios(emitted, emitted_by_source)
                 next_report += report_every
+        if stop_event is not None and stop_event.is_set():
+            self._save_interleave_state(saved_emitted, saved_by_source, saved_repeats, saved_docs, state_file)  # noqa: E501
+            return False
         self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
         self._log_ratios(emitted, emitted_by_source)
-        return stop_event is None or not stop_event.is_set()
+        return True
 
     def produce(
         self,
