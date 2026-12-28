@@ -142,8 +142,18 @@ class HfTextDataset:
             "source": self.spec.name, "num_bytes": len(text.encode("utf-8")),
         }
 
-    def _iter_jsonl_fallback(self, bytes_yielded: int) -> Iterator[dict[str, Any]]:
-        """Stream JSON/JSONL(.gz) shards via ``json.loads`` to bypass Arrow CAPACITY errors."""
+    @staticmethod
+    def _is_arrow_json_error(exc: Exception) -> bool:
+        """Return True for PyArrow JSON errors recoverable via streaming ``json.loads``."""
+        msg = str(exc)
+        is_capacity = type(exc).__name__ == "ArrowInvalid" and "CAPACITY" in msg
+        is_schema_cast = isinstance(exc, TypeError) and "Couldn't cast array" in msg
+        return is_capacity or is_schema_cast
+
+    def _iter_jsonl_fallback(
+        self, bytes_yielded: int, skip_rows: int = 0
+    ) -> Iterator[dict[str, Any]]:
+        """Stream JSON/JSONL(.gz) shards via ``json.loads`` to bypass Arrow JSON errors."""
         from huggingface_hub import HfFileSystem
 
         fs = HfFileSystem()
@@ -157,6 +167,7 @@ class HfTextDataset:
         if not paths:
             raise ValueError(f"No JSON/JSONL shards found under '{prefix}' for fallback.")
         skipped = 0
+        row_idx = 0
         for path in paths:
             with fs.open(path, "rb") as raw_fh:
                 stream_fh = gzip.GzipFile(fileobj=raw_fh) if path.endswith(".gz") else raw_fh
@@ -169,8 +180,14 @@ class HfTextDataset:
                     except json.JSONDecodeError:
                         skipped += 1
                         continue
-                    item = self._format_record(record) if isinstance(record, dict) else None
-                    if item is None:
+                    if not isinstance(record, dict):
+                        continue
+                    if row_idx < skip_rows:
+                        row_idx += 1
+                        continue
+                    row_idx += 1
+                    self.rows_consumed = row_idx
+                    if (item := self._format_record(record)) is None:
                         continue
                     if self.max_bytes is not None and bytes_yielded >= self.max_bytes:
                         return
@@ -190,7 +207,7 @@ class HfTextDataset:
             kwargs["data_dir"] = self.spec.data_dir
         bytes_yielded = 0
         if self.spec.filters.get("shard_globs"):
-            yield from self._iter_jsonl_fallback(bytes_yielded)
+            yield from self._iter_jsonl_fallback(bytes_yielded, skip_rows=self.skip_rows)
             return
         source = self.spec.builder or self.spec.hf_repo
         if self.spec.data_files is not None:
@@ -210,10 +227,12 @@ class HfTextDataset:
                 bytes_yielded += item["num_bytes"]
                 yield item
         except Exception as exc:
-            if type(exc).__name__ != "ArrowInvalid" or "CAPACITY" not in str(exc):
+            if not self._is_arrow_json_error(exc):
                 raise
             logger.warning(
-                f"[{self.spec.name}] PyArrow JSON CAPACITY hit ({exc}); "
-                "falling back to streaming Python json.loads over JSONL shards."
+                f"[{self.spec.name}] PyArrow JSON error hit ({type(exc).__name__}: {exc}); "
+                f"falling back to streaming Python json.loads at row_idx={row_idx}."
             )
-            yield from self._iter_jsonl_fallback(bytes_yielded)
+            yield from self._iter_jsonl_fallback(
+                bytes_yielded, skip_rows=max(self.skip_rows, row_idx)
+            )

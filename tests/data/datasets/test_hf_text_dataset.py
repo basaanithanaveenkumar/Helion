@@ -146,3 +146,66 @@ def test_jsonl_fallback_handles_arrow_capacity_error(monkeypatch: pytest.MonkeyP
     assert len(rows) == 1
     assert rows[0]["text"] == "def ok(): return 1"
     assert rows[0]["domain"] == "code"
+
+
+def test_jsonl_fallback_handles_arrow_schema_cast_error_and_skips_seen_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mid-stream Arrow null->struct TypeError falls back to json.loads without replaying rows."""
+    import gzip
+    import io
+    import json
+    import sys
+    import types
+
+    def _failing_load_dataset(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        yield {"text": "row zero already yielded", "meta": None}
+        raise TypeError("Couldn't cast array of type struct<type: string, message: string> to null")
+
+    payload = (
+        json.dumps({"text": "row zero already yielded", "meta": None})
+        + "\n"
+        + json.dumps({"text": "row one after cast error", "meta": {"type": "e", "message": "m"}})
+        + "\n"
+    ).encode("utf-8")
+    gz_bytes = gzip.compress(payload)
+
+    class _FakeFs:
+        def glob(self, pattern: str) -> list[str]:
+            return ["datasets/org/fake/shard-0000.jsonl.gz"]
+
+        def open(self, path: str, mode: str = "rb") -> io.BytesIO:
+            return io.BytesIO(gz_bytes)
+
+    fake_ds_mod = types.ModuleType("datasets")
+    fake_ds_mod.load_dataset = _failing_load_dataset  # type: ignore[attr-defined]
+    fake_hub_mod = types.ModuleType("huggingface_hub")
+    fake_hub_mod.HfFileSystem = _FakeFs  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "datasets", fake_ds_mod)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub_mod)
+
+    policy = LicensePolicy.from_yaml(POLICY_YAML)
+    ds = HfTextDataset(
+        name="fake_json", hf_repo="org/fake", license="cc-by-4.0", domain="english", policy=policy,
+    )
+    rows = list(ds)
+    assert [r["text"] for r in rows] == ["row zero already yielded", "row one after cast error"]
+    assert ds.rows_consumed == 2
+
+
+def test_unrelated_type_error_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-Arrow TypeError exceptions must still propagate loudly."""
+    import sys
+    import types
+
+    def _buggy_load_dataset(*args: object, **kwargs: object) -> object:
+        raise TypeError("unexpected keyword argument 'bogus'")
+
+    fake_ds_mod = types.ModuleType("datasets")
+    fake_ds_mod.load_dataset = _buggy_load_dataset  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "datasets", fake_ds_mod)
+
+    policy = LicensePolicy.from_yaml(POLICY_YAML)
+    ds = HfTextDataset(name="fake_err", hf_repo="org/fake", license="mit", policy=policy)
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        list(ds)
