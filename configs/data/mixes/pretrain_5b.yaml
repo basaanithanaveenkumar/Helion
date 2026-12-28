@@ -2,7 +2,7 @@
 name: pretrain_5b
 mode: weighted
 interleave: true
-max_doc_chars: 6000
+interleave_unit_tokens: 8192
 total_tokens: 5000000000
 dedup_code: true
 seed: 42

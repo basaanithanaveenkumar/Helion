@@ -42,3 +42,14 @@ def test_periodic_upload_waits_for_interval_and_handles_errors(tmp_path: Path) -
     assert calls[0][1] == "org/helion"
     assert calls[0][2] == tmp_path.name
     assert calls[0][3] is True
+
+
+def test_trigger_push_runs_non_blocking_upload(tmp_path: Path) -> None:
+    calls: list[str] = []
+    cfg = HfSyncConfig(enabled=True, repo_id="org/helion", push_on_best=True)
+    syncer = HfRunSyncer(tmp_path, cfg, lambda _f, r, _p, _priv: calls.append(r))
+    assert syncer.trigger_push()
+    deadline = time.time() + 2.0
+    while not calls and time.time() < deadline:
+        time.sleep(0.01)
+    assert calls == ["org/helion"]

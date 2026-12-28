@@ -65,7 +65,7 @@ training:
   train_cache_dir: data/cache/tokens/pretrain_train_4k
   val_cache_dir: data/cache/tokens/pretrain_val_4k
   tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
-  data_mix_config: configs/data/mixes/pretrain.yaml
+  data_mix_config: configs/data/mixes/wsd_pretrain.yaml
   use_rolling_cache: true
   rolling_budget_gb: 50.0
   rolling_shard_tokens: 4000000

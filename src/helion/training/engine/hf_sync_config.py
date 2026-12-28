@@ -8,8 +8,12 @@ class HfSyncConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = False
-    repo_id: str | None = None
+    enabled: bool = True
+    repo_id: str | None = "basaanithanaveenkumar/helion"
     interval_hours: float = Field(default=2.0, gt=0.0)
+    push_on_best: bool = True
     private: bool = True
     path_in_repo: str | None = None
+    allow_patterns: list[str] = Field(
+        default_factory=lambda: ["latest.pt", "best_*.pt", "tb/**"]
+    )

@@ -1,5 +1,7 @@
 """Lean mixed-precision pretraining Trainer for HelionLM."""
 
+import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +82,7 @@ class Trainer:
         self.device = torch.device(
             device if device is not None else ("cuda" if torch.cuda.is_available() else "cpu")
         )
-        self.output_dir = Path(config.output_dir)
+        self.output_dir = self._resolve_output_dir(config)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         RngState.seed_all(config.seed)
         self.model = ModelPreparer.prepare(model, config, self.device)
@@ -116,6 +118,17 @@ class Trainer:
             self.device, self.domain_names, n_params, total_steps=self.total_steps,
             histogram_watcher=self.histogram_watcher,
         )
+
+    @staticmethod
+    def _resolve_output_dir(config: TrainConfig) -> Path:
+        """Append ``_YYYYMMDD_HHMMSS`` for fresh runs when ``timestamp_output_dir`` is True."""
+        base = Path(config.output_dir)
+        if not config.timestamp_output_dir or config.resume_from is not None:
+            return base
+        if re.search(r"_\d{8}_\d{6}$", base.name):
+            return base
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return base.parent / f"{base.name}_{stamp}"
 
     def _infer_domain_names(self, loader: PretrainLoader) -> dict[int, str]:
         manifest = getattr(loader.dataset, "manifest", None)
@@ -206,7 +219,9 @@ class Trainer:
         if val_m:
             console.log_scalars(step, val_m)
             tb.log_scalars(step, val_m)
-            self.ckpt_manager.update_best(val_m, step, self._build_state(step))
+            saved_best = self.ckpt_manager.update_best(val_m, step, self._build_state(step))
+            if saved_best and self.config.hf_sync.push_on_best:
+                self.hf_syncer.trigger_push()
         return val_m or None
 
     def _maybe_trigger_cooldown(self, step: int) -> None:

@@ -1,10 +1,9 @@
-"""Weighted streamer with exact token budgets, code dedup, and batch=1-safe interleaving."""
+"""Weighted streamer with token-deficit batch-level scheduling and exhaustion guards."""
 
 from __future__ import annotations
 
 import hashlib
-import random
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +13,11 @@ from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.data.licensing.license_policy import LicensePolicy
 from helion.data.packing.full_dataset_streamer import FullDatasetStreamer, SourceFactory
 
+_VALID_EXHAUST = frozenset({"error", "repeat", "finish"})
+
 
 class WeightedDatasetStreamer(FullDatasetStreamer):
-    """Streams ``stages.stable`` sequentially or interleaved with exact token budgets."""
+    """Streams ``stages.stable`` sequentially or interleaved per sequence by token deficit."""
 
     def __init__(
         self,
@@ -25,7 +26,7 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         policy: LicensePolicy | None = None,
         source_factory: SourceFactory | None = None,
     ) -> None:
-        """Load mix metadata, validate weights sum to 1.0, and compute token budgets."""
+        """Load mix metadata, validate weights sum to 1.0, and compute optional token budgets."""
         super().__init__(
             mix_path=mix_path,
             datasets_dir=datasets_dir,
@@ -34,18 +35,44 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         )
         raw = yaml.safe_load(self.mix_path.read_text(encoding="utf-8"))
         total_tokens = raw.get("total_tokens")
-        if not isinstance(total_tokens, int) or total_tokens <= 0:
+        if total_tokens is not None and (not isinstance(total_tokens, int) or total_tokens <= 0):
             raise ConfigSchemaError(
-                f"Weighted mix config requires positive integer 'total_tokens': {self.mix_path}"
+                f"Weighted mix 'total_tokens' must be a positive int or null: {self.mix_path}"
             )
-        self.total_tokens = total_tokens
+        self.total_tokens: int | None = total_tokens
         self.dedup_code = bool(raw.get("dedup_code", False))
         self.interleave = bool(raw.get("interleave", False))
+        self.interleave_unit_tokens = int(raw.get("interleave_unit_tokens", 8192))
+        if self.interleave_unit_tokens < 1:
+            raise ValueError(
+                f"interleave_unit_tokens must be >= 1, got {self.interleave_unit_tokens}."
+            )
+        default_exhaust = "finish" if self.total_tokens is None else "error"
+        self.on_exhaust = str(raw.get("on_exhaust", default_exhaust)).lower()
+        if self.on_exhaust not in _VALID_EXHAUST:
+            raise ConfigSchemaError(
+                f"on_exhaust must be one of {sorted(_VALID_EXHAUST)}, got {self.on_exhaust!r}."
+            )
+        self.max_repeats = int(raw.get("max_repeats", 0))
+        if self.max_repeats < 0:
+            raise ValueError(f"max_repeats must be >= 0, got {self.max_repeats}.")
+        self.report_every_tokens = int(raw.get("report_every_tokens", 100_000_000))
+        if self.report_every_tokens < 1:
+            raise ValueError(f"report_every_tokens must be >= 1, got {self.report_every_tokens}.")
         self.seed = int(raw.get("seed", 42))
-        max_doc_chars = raw.get("max_doc_chars")
-        self.max_doc_chars = int(max_doc_chars) if max_doc_chars is not None else None
         self.weights = self._load_weights(raw["stages"]["stable"], self.mix_path)
-        self.token_budgets = self._compute_budgets(self.total_tokens, self.weights)
+        cooldown_raw = raw.get("stages", {}).get("cooldown")
+        if isinstance(cooldown_raw, list) and cooldown_raw:
+            self.cooldown_names: list[str] = [str(e["dataset"]) for e in cooldown_raw]
+            self.cooldown_weights: list[float] = self._load_weights(cooldown_raw, self.mix_path)
+        else:
+            self.cooldown_names = []
+            self.cooldown_weights = []
+        self.token_budgets: list[int | None] = (
+            self._compute_budgets(self.total_tokens, self.weights)
+            if self.total_tokens is not None
+            else [None] * len(self.weights)
+        )
         self._seen_code_hashes: set[bytes] = set()
 
     @staticmethod
@@ -71,10 +98,12 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         return weights
 
     @staticmethod
-    def _compute_budgets(total_tokens: int, weights: list[float]) -> list[int]:
+    def _compute_budgets(total_tokens: int, weights: list[float]) -> list[int | None]:
         """Allocate integer token budgets summing exactly to ``total_tokens``."""
-        budgets = [int(round(total_tokens * w)) for w in weights]
-        budgets[-1] += total_tokens - sum(budgets)
+        budgets: list[int | None] = [int(round(total_tokens * w)) for w in weights]
+        last = budgets[-1]
+        assert last is not None
+        budgets[-1] = last + (total_tokens - sum(b for b in budgets if b is not None))
         return budgets
 
     def _is_code_dataset(self, ds_yaml: Path) -> bool:
@@ -85,7 +114,7 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         return isinstance(raw, dict) and str(raw.get("domain", "")).lower() == "code"
 
     def _iter_dataset_split(self, dataset_name: str, want_val: bool) -> Iterable[str]:
-        """Yield split docs with optional code deduplication and ``max_doc_chars`` slicing."""
+        """Yield split docs with optional exact code deduplication across code datasets."""
         ds_yaml = self.datasets_dir / f"{dataset_name}.yaml"
         dedup = self.dedup_code and not want_val and self._is_code_dataset(ds_yaml)
         for text in super()._iter_dataset_split(dataset_name, want_val):
@@ -94,49 +123,50 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
                 if digest in self._seen_code_hashes:
                     continue
                 self._seen_code_hashes.add(digest)
-            if self.max_doc_chars is not None and not want_val and len(text) > self.max_doc_chars:
-                for start in range(0, len(text), self.max_doc_chars):
-                    chunk = text[start : start + self.max_doc_chars]
-                    if chunk.strip():
-                        yield chunk
-            else:
-                yield text
-
-    def _iter_interleaved(self, want_val: bool) -> Iterator[str]:
-        """Weighted round-robin across all active streams so batch=1 windows stay mixed."""
-        rng = random.Random(self.seed)
-        pool: list[tuple[str, Iterator[str], float]] = [
-            (name, iter(self._iter_dataset_split(name, want_val)), weight)
-            for name, weight in zip(self.dataset_names, self.weights, strict=True)
-        ]
-        while pool:
-            weights = [entry[2] for entry in pool]
-            idx = rng.choices(range(len(pool)), weights=weights, k=1)[0]
-            name, iterator, weight = pool[idx]
-            try:
-                yield next(iterator)
-            except StopIteration:
-                pool.pop(idx)
+            yield text
 
     def build_sources(self, split: str = "train") -> list[Callable[[Path], Iterable[str]]]:
-        """Return interleaved single callback (when ``interleave: true``) or sequential list."""
+        """Return per-dataset callbacks carrying deficit-scheduling and guard metadata."""
         if split not in ("train", "validation", "val"):
             raise ValueError(
                 f"split must be 'train', 'validation', or 'val', got {split!r}."
             )
         want_val = split in ("validation", "val")
-        if self.interleave and not want_val:
-            def _interleaved_source(_temp_dir: Path) -> Iterable[str]:
-                yield from self._iter_interleaved(want_val=False)
-
-            _interleaved_source.max_tokens = self.total_tokens  # type: ignore[attr-defined]
-            return [_interleaved_source]
         sources: list[Callable[[Path], Iterable[str]]] = []
-        for name, budget in zip(self.dataset_names, self.token_budgets, strict=True):
+        for name, weight, budget in zip(
+            self.dataset_names, self.weights, self.token_budgets, strict=True
+        ):
             def _source(_temp_dir: Path, ds_name: str = name) -> Iterable[str]:
                 yield from self._iter_dataset_split(ds_name, want_val)
 
             if not want_val:
-                _source.max_tokens = budget  # type: ignore[attr-defined]
+                _source.source_name = name  # type: ignore[attr-defined]
+                if budget is not None:
+                    _source.max_tokens = budget  # type: ignore[attr-defined]
+                if self.interleave:
+                    _source.interleave_weight = weight  # type: ignore[attr-defined]
+                    _source.interleave_unit_tokens = self.interleave_unit_tokens  # type: ignore[attr-defined]  # noqa: E501
+                    _source.total_tokens = self.total_tokens  # type: ignore[attr-defined]
+                    _source.on_exhaust = self.on_exhaust  # type: ignore[attr-defined]
+                    _source.max_repeats = self.max_repeats  # type: ignore[attr-defined]
+                    _source.report_every_tokens = self.report_every_tokens  # type: ignore[attr-defined]  # noqa: E501
+            sources.append(_source)
+        return sources
+
+    def build_cooldown_sources(self) -> list[Callable[[Path], Iterable[str]]]:
+        """Return Phase 2 cooldown callbacks (empty list when no ``stages.cooldown``)."""
+        sources: list[Callable[[Path], Iterable[str]]] = []
+        for name, weight in zip(self.cooldown_names, self.cooldown_weights, strict=True):
+            def _source(_temp_dir: Path, ds_name: str = name) -> Iterable[str]:
+                yield from self._iter_dataset_split(ds_name, want_val=False)
+
+            _source.source_name = name  # type: ignore[attr-defined]
+            if self.interleave:
+                _source.interleave_weight = weight  # type: ignore[attr-defined]
+                _source.interleave_unit_tokens = self.interleave_unit_tokens  # type: ignore[attr-defined]  # noqa: E501
+                _source.total_tokens = self.total_tokens  # type: ignore[attr-defined]
+                _source.on_exhaust = self.on_exhaust  # type: ignore[attr-defined]
+                _source.max_repeats = self.max_repeats  # type: ignore[attr-defined]
+                _source.report_every_tokens = self.report_every_tokens  # type: ignore[attr-defined]  # noqa: E501
             sources.append(_source)
         return sources

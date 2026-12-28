@@ -16,8 +16,10 @@ def test_train_config_defaults_match_spec() -> None:
     assert cfg.pure_bf16 is False
     assert cfg.save_every_steps == 8000
     assert cfg.save_only_best is False
-    assert cfg.hf_sync.enabled is False
+    assert cfg.hf_sync.enabled is True
+    assert cfg.hf_sync.repo_id == "basaanithanaveenkumar/helion"
     assert cfg.hf_sync.interval_hours == 2.0
+    assert cfg.hf_sync.allow_patterns == ["latest.pt", "best_*.pt", "tb/**"]
     assert cfg.z_loss_coeff == 0.0
     assert cfg.strict_grad_flow is True
     assert cfg.num_epochs is None

@@ -53,12 +53,13 @@ class TrainConfig(StrictModel):
     )
     seed: int = 42
     output_dir: str = "outputs/runs/pretrain"
+    timestamp_output_dir: bool = False
     model_config_path: str | None = Field(default=None, alias="model_config")
     train_cache_dir: str = "data/cache/tokens/train"
     val_cache_dir: str | None = None
     tokenizer_path: str = "artifacts/tokenizer/super_bpe_64k/tokenizer.json"
     dataset_mode: Literal["full_pretrain", "mini_pretrain", "smoke_pretrain"] | None = None
-    data_mix_config: str = "configs/data/mixes/pretrain.yaml"
+    data_mix_config: str = "configs/data/mixes/wsd_pretrain.yaml"
     auto_prepare_data: bool = True
     use_rolling_cache: bool = False
     rolling_budget_gb: float = Field(default=50.0, gt=0.0)

@@ -1,0 +1,46 @@
+# WSD 5B Phase 1 — Stable Foundation (4B tokens): English 72.5% | Code 20% | Math 7.5% (300M).
+# Cap repeats at max_repeats=2 (preflight guard stops if config and data supply disagree).
+name: wsd_phase1_stable_5b
+mode: weighted
+interleave: true
+interleave_unit_tokens: 8192
+total_tokens: 4000000000
+on_exhaust: repeat
+max_repeats: 2
+dedup_code: true
+seed: 42
+stages:
+  stable:
+    # English / Prose (72.5% = 2.90B tokens)
+    - dataset: fineweb_edu
+      weight: 0.365
+    - dataset: mixturevitae
+      weight: 0.160
+    - dataset: cosmopedia
+      weight: 0.110
+    - dataset: common_corpus
+      weight: 0.090
+    # Code (20% = 0.80B tokens)
+    - dataset: swallow_code_v2
+      weight: 0.080
+    - dataset: ultradata_code_l2_py
+      weight: 0.065
+    - dataset: stackv2_edu_python
+      weight: 0.055
+    # Math (7.5% = 0.30B tokens)
+    - dataset: ultradata_math
+      weight: 0.050
+    - dataset: finemath_4plus
+      weight: 0.025
+validation:
+  split: validation
+  held_out_fraction: 0.005
+  cache_dir: data/cache/tokens/pretrain_val
+  domains: [english, code, math]
+  sources:
+    - {dataset: fineweb_edu, domain: english}
+    - {dataset: mixturevitae, domain: english}
+    - {dataset: stackv2_edu_python, domain: code}
+    - {dataset: swallow_code_v2, domain: code}
+    - {dataset: ultradata_math, domain: math}
+    - {dataset: finemath_4plus, domain: math}

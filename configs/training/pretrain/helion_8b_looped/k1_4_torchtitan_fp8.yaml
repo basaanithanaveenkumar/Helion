@@ -73,9 +73,10 @@ training:
   save_only_best: false
   save_pre_decay_checkpoint: true
   hf_sync:
-    enabled: false
-    repo_id: null
+    enabled: true
+    repo_id: basaanithanaveenkumar/helion
     interval_hours: 2.0
+    push_on_best: true
     private: true
   best_metrics:
     val/next_token_error_rate: min
@@ -85,11 +86,12 @@ training:
     val/domain_loss/math: min
   seed: 42
   output_dir: outputs/runs/helion_8b_looped_k1_4_torchtitan_fp8
+  timestamp_output_dir: true
   model_config: configs/models/helion_8b_elr_looped.yaml
   train_cache_dir: data/cache/tokens/pretrain_train
   val_cache_dir: data/cache/tokens/pretrain_val
   tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
-  data_mix_config: configs/data/mixes/wsd_phase1_stable.yaml
+  data_mix_config: configs/data/mixes/wsd_pretrain.yaml
   use_rolling_cache: true
   rolling_budget_gb: 50.0
   rolling_shard_tokens: 4000000
