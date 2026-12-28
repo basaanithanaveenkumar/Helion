@@ -131,6 +131,7 @@ tr:last-child td { border-bottom: 0; }
 
 /* Citation & Footer */
 pre.cite { margin: 0; padding: 18px 20px; border-radius: 16px; background: #35171a; color: #fce8e6; font: 450 13px/1.6 var(--mono); overflow-x: auto; }
+pre.cite code { background: none; padding: 0; color: #fce8e6; font-size: 1em; }
 footer.site-footer { padding: 36px 0 48px; border-top: 1px solid var(--line); text-align: center; font-size: 13px; color: var(--muted); }
 footer.site-footer a { color: var(--deep); font-weight: 600; }
 
