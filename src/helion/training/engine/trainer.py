@@ -203,11 +203,15 @@ class Trainer:
         if self.val_loader is None or not due:
             return None
         self.val_loader.set_epoch(0)
+        is_pure_k1 = (
+            self.config.mixed_depth_mode == "warmup_then_sample"
+            and self.config.mixed_depth_warmup_fraction >= 1.0
+        )
         if self.config.use_mixed_depth_loops and hasattr(self.model, "max_loops"):
             val_m = self.validator.evaluate_all_loops(
                 self.model,
                 self.val_loader,
-                max_loops=int(self.model.max_loops),
+                max_loops=1 if is_pure_k1 else int(self.model.max_loops),
                 device=self.device,
                 precision=self.config.precision,
                 domain_names=self.domain_names,
