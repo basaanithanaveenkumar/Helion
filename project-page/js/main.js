@@ -1,4 +1,4 @@
-// Interactive diagram tabs + subtle looping hero orbital canvas for Helion.
+// Interactive diagram tabs + HALE-WAM-style flowing crimson particle stream for Helion.
 const tabs = document.querySelectorAll('[data-arch-src]');
 const img = document.getElementById('arch-demo-img');
 const link = document.getElementById('arch-demo-link');
@@ -16,58 +16,99 @@ tabs.forEach((btn) => {
   });
 });
 
-// Subtle orbital loop animation representing elastic depth (k = 1..4).
+// HALE-WAM-inspired flowing particle stream: dots, trails on every 3rd, halos on every 12th.
 const canvas = document.getElementById('hero-canvas');
 const pauseBtn = document.getElementById('pause');
 const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-if (canvas && !reduce) {
+if (canvas) {
   const ctx = canvas.getContext('2d');
-  let paused = false;
-  let t = 0;
+  const colors = ['#b81d2c', '#701329', '#e2674f', '#4d5873'];
+  const count = 84;
+  const particles = Array.from({ length: count }, (_, i) => ({
+    lane: (i / count - 0.5) * 1.15,
+    speed: 0.045 + (i % 7) * 0.008,
+    phase: (i * 0.6180339) % 1,
+    amp: 0.04 + (i % 5) * 0.015,
+    freq: 1.5 + (i % 4) * 0.45,
+  }));
+
+  let width = 0;
+  let height = 0;
+  let paused = reduce;
+  let time = 0;
 
   const resize = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = canvas.clientWidth * dpr;
-    canvas.height = canvas.clientHeight * dpr;
+    width = canvas.clientWidth;
+    height = canvas.clientHeight;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   resize();
   window.addEventListener('resize', resize);
 
+  const pos = (p, prog) => {
+    const x = prog;
+    const converge = Math.sin(prog * Math.PI);
+    const y = 0.5 + p.lane * (0.62 - 0.34 * converge) + Math.sin(prog * Math.PI * p.freq + p.phase * 6.28) * p.amp;
+    return { x: x * width, y: y * height };
+  };
+
+  const drawDot = (pt, r, color, alpha) => {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  const drawTrail = (p, prog, color) => {
+    ctx.globalAlpha = 0.36;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    for (let k = 0; k <= 8; k += 1) {
+      const pt = pos(p, Math.max(0, prog - 0.018 * k));
+      if (k === 0) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
+    }
+    ctx.stroke();
+  };
+
+  const render = () => {
+    ctx.clearRect(0, 0, width, height);
+    const narrow = width < 700;
+    particles.forEach((p, i) => {
+      if (narrow && i % 2 === 1) return;
+      const color = colors[i % colors.length];
+      const prog = (p.phase + time * p.speed) % 1;
+      const head = pos(p, prog);
+      const size = (1.1 + 1.5 * prog) * (narrow ? 0.7 : 1);
+      if (i % 3 === 0) drawTrail(p, prog, color);
+      if (i % 12 === 0) drawDot(head, size * 3, color, 0.16);
+      drawDot(head, size, color, 0.55 + 0.4 * prog);
+    });
+    ctx.globalAlpha = 1;
+  };
+
   if (pauseBtn) {
+    const syncBtn = () => {
+      pauseBtn.textContent = paused ? 'Play' : 'Pause';
+      pauseBtn.setAttribute('aria-pressed', String(paused));
+    };
+    syncBtn();
     pauseBtn.addEventListener('click', () => {
       paused = !paused;
-      pauseBtn.setAttribute('aria-pressed', String(paused));
-      pauseBtn.textContent = paused ? 'Play' : 'Pause';
+      syncBtn();
     });
   }
 
-  const draw = () => {
-    if (!paused) {
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
-      ctx.clearRect(0, 0, w, h);
-      const cx = w * 0.5;
-      const cy = h * 0.44;
-      for (let i = 0; i < 4; i++) {
-        const r = Math.min(w, h) * (0.20 + i * 0.085);
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, r * 1.45, r * 0.72, 0.08 * Math.sin(t * 0.4 + i), 0, Math.PI * 2);
-        ctx.strokeStyle = i % 2 === 0 ? 'rgba(217, 119, 6, 0.14)' : 'rgba(15, 118, 110, 0.11)';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-
-        const angle = t * (0.28 - i * 0.04) + i * 1.6;
-        const px = cx + Math.cos(angle) * r * 1.45;
-        const py = cy + Math.sin(angle) * r * 0.72;
-        ctx.beginPath();
-        ctx.arc(px, py, 3.2, 0, Math.PI * 2);
-        ctx.fillStyle = i % 2 === 0 ? 'rgba(217, 119, 6, 0.48)' : 'rgba(15, 118, 110, 0.42)';
-        ctx.fill();
-      }
-      t += 0.016;
-    }
-    requestAnimationFrame(draw);
+  const loop = () => {
+    if (!paused) time += 0.016;
+    render();
+    requestAnimationFrame(loop);
   };
-  requestAnimationFrame(draw);
+  render();
+  if (!reduce) requestAnimationFrame(loop);
 }
