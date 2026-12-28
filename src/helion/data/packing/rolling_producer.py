@@ -238,6 +238,14 @@ class RollingProducer:
                 prev.get("emitted_total", 0),
                 len(prev.get("docs_consumed_by_source") or {}),
             )
+        else:
+            logger.info(
+                "Initial sequence {} ({} sources, unit_tokens={}): {}",
+                state_file,
+                len(names),
+                unit,
+                ", ".join(f"{n}={w:.3f}" for n, w in zip(names, norm_w, strict=True)),
+            )
         prev_emitted = prev.get("emitted_by_source") or {}
         prev_repeats = prev.get("repeats_by_source") or {}
         prev_docs = prev.get("docs_consumed_by_source") or {}

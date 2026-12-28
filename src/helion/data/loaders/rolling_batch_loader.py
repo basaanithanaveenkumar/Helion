@@ -47,13 +47,22 @@ class RollingBatchLoader:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def state_dict(self) -> dict[str, int]:
-        """Return resumable cursor state ``{"epoch", "step"}``."""
-        return {"epoch": self._epoch, "step": self._step}
+    def state_dict(self) -> dict[str, Any]:
+        """Return resumable cursor state plus embedded producer state when available."""
+        state: dict[str, Any] = {"epoch": self._epoch, "step": self._step}
+        producer_state = self.dataset.export_producer_state()
+        if producer_state:
+            state["producer_state"] = producer_state
+        return state
 
-    def load_state_dict(self, state: dict[str, int]) -> None:
-        """Restore resumable cursor state."""
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """Restore cursor state, rebasing local step to 0 if resuming into a wiped cache."""
         self._epoch = int(state["epoch"])
+        producer_state = state.get("producer_state")
+        if not self.dataset.has_manifest() and isinstance(producer_state, dict):
+            self.dataset.restore_producer_state(producer_state)
+            self._step = 0
+            return
         self._step = int(state["step"])
 
     def set_epoch(self, epoch: int) -> None:

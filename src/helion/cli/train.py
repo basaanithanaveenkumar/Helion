@@ -115,7 +115,13 @@ def _run_rolling_producer(
         seed=seed,
     )
     eos_id = getattr(tok, "eos_id", None)
-    producer.produce(sources, tok.encode, eos_id=eos_id, stop_event=stop_event)
+    phase1_done = Path(cache_dir) / "phase1.done"
+    if phase1_done.is_file():
+        logger.info("Skipping Phase 1 (found '{}'); resuming directly at Phase 2.", phase1_done)
+    else:
+        producer.produce(sources, tok.encode, eos_id=eos_id, stop_event=stop_event)
+        if not stop_event.is_set():
+            phase1_done.write_text("done\n", encoding="utf-8")
     # Chain Phase 2 (cooldown) automatically right after Phase 1 when declared in the mix YAML.
     cooldown_fn = getattr(streamer, "build_cooldown_sources", None)
     if callable(cooldown_fn) and not stop_event.is_set():
@@ -124,10 +130,34 @@ def _run_rolling_producer(
             producer.produce(cd_sources, tok.encode, eos_id=eos_id, stop_event=stop_event)
 
 
+def _seed_rolling_cache_from_checkpoint(cfg: TrainConfig) -> None:
+    """Restore embedded ``producer_state`` before spawning producer on a wiped/new cache dir."""
+    if not cfg.resume_from:
+        return
+    cache_dir = Path(cfg.train_cache_dir)
+    if (cache_dir / "manifest.json").is_file():
+        return
+    ckpt_path = Path(cfg.resume_from)
+    if not ckpt_path.is_file():
+        return
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    loader_state = ckpt.get("loader") if isinstance(ckpt, dict) else None
+    producer_state = loader_state.get("producer_state") if isinstance(loader_state, dict) else None
+    if not isinstance(producer_state, dict) or not producer_state:
+        return
+    RollingTokenDataset(cache_dir=cache_dir, seq_len=cfg.seq_len + 1).restore_producer_state(
+        producer_state
+    )
+    logger.info(
+        "Restored embedded rolling producer state from '{}' into '{}'.", ckpt_path, cache_dir
+    )
+
+
 def _build_rolling_train_loader(
     cfg: TrainConfig,
 ) -> tuple[RollingBatchLoader, MpEvent, BaseProcess]:
     """Start an independent ``RollingProducer`` process and paired ``RollingBatchLoader``."""
+    _seed_rolling_cache_from_checkpoint(cfg)
     ctx = mp.get_context("spawn")
     stop_event = ctx.Event()
     mix_config = (
