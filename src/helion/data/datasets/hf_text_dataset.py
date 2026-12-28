@@ -17,6 +17,7 @@ from helion.data.datasets.dataset_spec import DatasetSpec
 from helion.data.licensing.license_filter import LicenseFilter
 from helion.data.licensing.license_policy import LicensePolicy
 from helion.data.quality.english_filter import EnglishFilter
+from helion.data.quality.repeated_ngram_filter import RepeatedNgramFilter
 
 _MAX_JSONL_LINE_BYTES = 16 * 1024 * 1024
 _JSONL_SUFFIXES = (".json", ".jsonl", ".json.gz", ".jsonl.gz")
@@ -75,6 +76,8 @@ class HfTextDataset:
             LicenseFilter(self.policy, license_field, override) if license_field else None
         )
         self._english_filter = EnglishFilter() if self.spec.filters.get("english_only") else None
+        max_rep = self.spec.filters.get("max_ngram_repeats")
+        self._ngram_filter = RepeatedNgramFilter(max_repeats=int(max_rep)) if max_rep else None
 
     @classmethod
     def from_yaml(
@@ -114,6 +117,8 @@ class HfTextDataset:
             if str(val or "").lower() not in allowed:
                 return False
         if self._english_filter is not None and not self._english_filter(record, text):
+            return False
+        if self._ngram_filter is not None and not self._ngram_filter(text):
             return False
         return not ("min_chars" in flt and len(text) < int(flt["min_chars"]))
 

@@ -56,3 +56,5 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
     Adds opt-in bottom-up atomic whole-block scheduling (`ProgressiveLayerScheduler` / `ProgressiveLayerConfig`), `auto`/`macro`/`layer` granularity, sparse upper-block sampling, tied-embedding safety, and checkpoint resume (not yet benchmarked in a full run).
 23. **[Running Helion Training on Race Engineering GPU Pods (`helion-race`)](race_engineering_cloud_launcher.md)**
     Covers `RaceConfig`, `RaceCliRunner`, `RaceLauncher` (`@LAUNCHERS.register("race")`), dynamic SSH port parsing, sync-before-pause safety, and the full step-by-step `helion-race` guide.
+24. **[WSD Curriculum, `batch=1` Interleaving, Stability Safeguards & ABF vs YaRN](wsd_curriculum_and_stability.md)**
+    Adds `WsdSchedule` (`minus_sqrt`/`linear`/`cosine`) + `pre_decay.pt`, `batch=1`-safe interleaved streaming mixes (`wsd_phase1_stable`, `wsd_phase2_cooldown`), `RepeatedNgramFilter`, `DocumentMask`, `wsd_micro_anneal.yaml`, and explicit `RopeScaling` (ABF vs YaRN).

@@ -1,0 +1,91 @@
+# WSD Micro-Anneal Auditing Config — branch from pre_decay.pt before full cooldown!
+# Compare decay_type: minus_sqrt vs linear over 1B-5B tokens on continuous val/bits_per_byte & domain_loss.
+pipeline:
+  generate: {enabled: false}
+  preprocess: {after: [generate]}
+  pretrain: {after: [preprocess]}
+  evaluate: {after: [pretrain]}
+  visualize: {after: [evaluate]}
+logging: default
+output_root: outputs/runs/wsd_micro_anneal
+seed: 42
+stages:
+  pretrain:
+    model: helion_8b_elr_looped
+    data: pretrain
+    processing: pretrain
+    losses: [pretrain]
+    metrics: [pretrain]
+    training: pretrain
+    init_from: null
+evaluation:
+  checkpoint: pretrain
+  data: pretrain
+  processing: pretrain
+  metrics: [pretrain]
+visualization: [pretrain]
+training:
+  precision: bf16
+  pure_bf16: false
+  flash_attention: auto
+  optimizer:
+    type: muon
+    lr: 0.02
+    momentum: 0.95
+    nesterov: true
+    ns_steps: 5
+    weight_decay: 0.01
+    adamw_lr: 0.0003
+  schedule:
+    type: wsd
+    warmup_steps: 0
+    decay_type: minus_sqrt  # Compare against "linear" on the exact same pre_decay.pt!
+    decay_fraction: 1.0
+    min_lr_ratio: 0.01
+  max_steps: 2000
+  num_epochs: null
+  batch_size: 1
+  grad_accum_steps: 16
+  grad_clip_norm: 1.0
+  router_bias_rate: 0.001
+  moe_aux_coeff: 0.0
+  z_loss_coeff: 0.0001
+  use_gradient_checkpointing: true
+  checkpoint_every_n_layers: 1
+  use_mixed_depth_loops: true
+  mixed_depth_mode: uniform
+  mixed_depth_warmup_fraction: 0.0
+  mixed_depth_k1_prob: null
+  truncated_bptt_steps: null
+  use_compile: false
+  strict_grad_flow: true
+  eval_every_steps: 500
+  save_every_steps: 2000
+  save_only_best: false
+  save_pre_decay_checkpoint: false
+  hf_sync:
+    enabled: false
+    repo_id: null
+    interval_hours: 2.0
+    private: true
+  best_metrics:
+    val/bits_per_byte: min
+    val/loss: min
+    val/domain_loss/english: min
+    val/domain_loss/code: min
+    val/domain_loss/math: min
+  seed: 42
+  output_dir: outputs/runs/wsd_micro_anneal
+  model_config: configs/models/helion_8b_elr_looped.yaml
+  train_cache_dir: data/cache/tokens/pretrain_train
+  val_cache_dir: data/cache/tokens/pretrain_val
+  tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
+  data_mix_config: configs/data/mixes/wsd_phase2_cooldown.yaml
+  use_rolling_cache: true
+  rolling_budget_gb: 50.0
+  rolling_shard_tokens: 4000000
+  auto_prepare_data: true
+  seq_len: 4096
+  metrics_config: configs/metrics/pretrain.yaml
+  resume_from: outputs/runs/helion_8b_looped_k1_4_uniform/pre_decay.pt
+  task_evals: []

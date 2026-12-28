@@ -81,6 +81,7 @@ class TrainConfig(StrictModel):
     phase_rewarmup_steps: int = Field(default=0, ge=0)
     phase_rewarmup_start_scale: float = Field(default=0.1, gt=0.0, le=1.0)
     cooldown_steps: int = Field(default=0, ge=0)
+    save_pre_decay_checkpoint: bool = True
     truncated_bptt_steps: int | None = Field(default=None, ge=1)
     progressive_layer_training: ProgressiveLayerConfig = Field(
         default_factory=ProgressiveLayerConfig

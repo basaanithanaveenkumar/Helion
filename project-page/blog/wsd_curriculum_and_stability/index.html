@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WSD Curriculum, `batch=1` Interleaving, Stability Safeguards &amp; ABF vs YaRN · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/wsd_curriculum_and_stability.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>WSD Curriculum, `batch=1` Interleaving, Stability Safeguards &amp; ABF vs YaRN</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="WSD Curriculum, `batch=1` Interleaving, Stability Safeguards &amp; ABF vs YaRN" loading="eager">
+      <h2>Why</h2>
+<p>Classic single-pass cosine pretraining locks you into a fixed token budget before you start. If you want to extend training, swap in a cleaner math dataset, or compare decay curves, you have to re-run from scratch. Worse, streaming datasets sequentially (all English, then all Math, then all Code) means every <code>batch_size=1</code> step sees only one domain, causing noisy gradients and forgetting.</p>
+<h2>What</h2>
+<p>Helion now ships a complete <strong>5-phase Warmup-Stable-Decay (WSD) pretraining stack</strong> using strictly commercial-permissive streaming datasets:</p>
+<ol>
+<li><strong><code>WsdSchedule</code></strong> (<code>@SCHEDULES.register(&quot;wsd&quot;)</code>) with pluggable <code>minus_sqrt</code>, <code>linear</code>, and <code>cosine</code> decay curves plus automatic <strong><code>pre_decay.pt</code></strong> checkpointing before cooldown.</li>
+<li><strong>Interleaved, <code>batch=1</code>-safe streaming</strong> (<code>interleave: true</code> + <code>max_doc_chars: 6000</code> in <code>WeightedDatasetStreamer</code>) with <code>wsd_phase1_stable.yaml</code> (<code>60%</code> Prose / <code>25%</code> Code / <code>15%</code> Math) and <code>wsd_phase2_cooldown.yaml</code> (<code>38%</code> Prose / <code>32%</code> Code / <code>30%</code> Math).</li>
+<li><strong>Stability safeguards:</strong> OLMo-2-style <code>RepeatedNgramFilter</code> (drops documents with <code>&gt;= 32</code> repeats of any <code>1–13</code>-token span) and <code>DocumentMask</code> (intra-document causal masking across <code>&lt;|eos|&gt;</code> boundaries).</li>
+<li><strong>Micro-anneal auditing config</strong> (<code>configs/training/pretrain/wsd_micro_anneal.yaml</code>) to branch from <code>pre_decay.pt</code> and compare <code>minus_sqrt</code> vs <code>linear</code> on continuous <code>val/bits_per_byte</code> and per-domain loss before committing the full cooldown budget.</li>
+<li><strong>Explicit <code>RopeScaling</code></strong> separating <strong>ABF</strong> (base frequency scaling, <code>mscale = 1.0</code>) from <strong>YaRN</strong> (NTK-by-parts frequency blend + <code>mscale &gt; 1.0</code>).</li>
+</ol>
+<hr>
+<h2>How It Works (Step by Step)</h2>
+<h3>1. Why <code>WsdSchedule</code> Saves a <code>pre_decay.pt</code> Checkpoint</h3>
+<p>With <code>total_steps: null</code>, the learning rate warms up once and stays flat on a stable plateau. Right before cooldown begins (<code>remaining_unconsumed_tokens &lt;= cooldown_steps * tokens_per_opt_step</code>), <code>Trainer</code> atomically writes <strong><code>pre_decay.pt</code></strong>. You can then branch fast <code>1B–5B</code>-token <strong>micro-anneals</strong> from that exact checkpoint to test new datasets or compare <code>decay_type: minus_sqrt</code> against <code>decay_type: linear</code>.</p>
+<h3>2. Why <code>interleave: true</code> Works Even at <code>batch_size = 1</code></h3>
+<p>Instead of finishing all English documents before starting Math or Code, <code>WeightedDatasetStreamer._iter_interleaved()</code> pulls documents in a seeded weighted round-robin from all active Hugging Face streams at once. Because <code>max_doc_chars: 6000</code> prevents any single huge file from filling an entire <code>8K</code> window, <strong>even a single <code>batch=1</code> sequence contains English, Code, and Math in the target proportions</strong>.</p>
+<h3>3. Stability Safeguards</h3>
+<ul>
+<li><strong><code>RepeatedNgramFilter</code></strong>: catches degenerate HTML tables, logs, or base64 dumps (<code>&gt;= 32</code> repeated spans) before tokenization.</li>
+<li><strong><code>DocumentMask</code></strong>: assigns incrementing <code>doc_id</code>s right after each <code>&lt;|eos|&gt;</code> token and restricts causal attention so Document B never attends to Document A.</li>
+</ul>
+<h3>4. Honest Caveats (Not Overclaiming)</h3>
+<ul>
+<li><strong><code>minus_sqrt</code> vs <code>linear</code>:</strong> <code>1 - sqrt</code> is a solid default, not a guaranteed winner over a well-tuned linear decay at the same horizon. Run a micro-anneal A/B test on <code>pre_decay.pt</code> before locking your final cooldown.</li>
+<li><strong>Epoch counts &amp; ratios:</strong> our <code>60/25/15</code> → <code>38/32/30</code> splits are <strong>priors to be audited</strong>, not optimal constants. Repeating a narrow, high-diversity math slice 2–3× behaves very differently from repeating a broad synthetic corpus.</li>
+<li><strong><code>fineweb_edu</code> capacity:</strong> <code>sample-10BT</code> caps around ~10B tokens. Switch the subset to <code>sample-100BT</code> for <code>70B+</code> runs.</li>
+<li><strong>ABF vs YaRN:</strong> they are <strong>not</strong> interchangeable drop-ins; YaRN modifies both frequency bands and attention temperature (<code>mscale</code>), so always validate short-context <code>val/bits_per_byte</code> regression when extending to <code>16K–64K</code>.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../training_metrics_and_gcp/">← Lean bf16 Training, Config-Driven Metrics, Gradi</a><span></span></nav>
+    </article>
+  </main>
+</body>
+</html>

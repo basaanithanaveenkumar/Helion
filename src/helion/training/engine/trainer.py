@@ -229,6 +229,11 @@ class Trainer:
         threshold = cd * tokens_per_opt_step
         if remaining > threshold:
             return
+        if self.config.save_pre_decay_checkpoint and hasattr(self.train_loader, "state_dict"):
+            pre_path = self.ckpt_manager.save_named(
+                "pre_decay.pt", max(0, step - 1), self._build_state(max(0, step - 1))
+            )
+            logger.info(f"Saved pre-decay checkpoint for micro-anneal branching: {pre_path}")
         start_fn(step - 1, cd)
         self._cooldown_started = True
         logger.info(

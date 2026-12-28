@@ -1,9 +1,10 @@
-"""Weighted sequential streamer with exact per-dataset token budgets and code dedup."""
+"""Weighted streamer with exact token budgets, code dedup, and batch=1-safe interleaving."""
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterable
+import random
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from helion.data.packing.full_dataset_streamer import FullDatasetStreamer, Sourc
 
 
 class WeightedDatasetStreamer(FullDatasetStreamer):
-    """Streams ``stages.stable`` in order with exact token budgets and optional code dedup."""
+    """Streams ``stages.stable`` sequentially or interleaved with exact token budgets."""
 
     def __init__(
         self,
@@ -39,6 +40,10 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
             )
         self.total_tokens = total_tokens
         self.dedup_code = bool(raw.get("dedup_code", False))
+        self.interleave = bool(raw.get("interleave", False))
+        self.seed = int(raw.get("seed", 42))
+        max_doc_chars = raw.get("max_doc_chars")
+        self.max_doc_chars = int(max_doc_chars) if max_doc_chars is not None else None
         self.weights = self._load_weights(raw["stages"]["stable"], self.mix_path)
         self.token_budgets = self._compute_budgets(self.total_tokens, self.weights)
         self._seen_code_hashes: set[bytes] = set()
@@ -69,8 +74,7 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
     def _compute_budgets(total_tokens: int, weights: list[float]) -> list[int]:
         """Allocate integer token budgets summing exactly to ``total_tokens``."""
         budgets = [int(round(total_tokens * w)) for w in weights]
-        diff = total_tokens - sum(budgets)
-        budgets[-1] += diff
+        budgets[-1] += total_tokens - sum(budgets)
         return budgets
 
     def _is_code_dataset(self, ds_yaml: Path) -> bool:
@@ -81,7 +85,7 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         return isinstance(raw, dict) and str(raw.get("domain", "")).lower() == "code"
 
     def _iter_dataset_split(self, dataset_name: str, want_val: bool) -> Iterable[str]:
-        """Yield split documents while deduplicating exact matches across code datasets."""
+        """Yield split docs with optional code deduplication and ``max_doc_chars`` slicing."""
         ds_yaml = self.datasets_dir / f"{dataset_name}.yaml"
         dedup = self.dedup_code and not want_val and self._is_code_dataset(ds_yaml)
         for text in super()._iter_dataset_split(dataset_name, want_val):
@@ -90,15 +94,43 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
                 if digest in self._seen_code_hashes:
                     continue
                 self._seen_code_hashes.add(digest)
-            yield text
+            if self.max_doc_chars is not None and not want_val and len(text) > self.max_doc_chars:
+                for start in range(0, len(text), self.max_doc_chars):
+                    chunk = text[start : start + self.max_doc_chars]
+                    if chunk.strip():
+                        yield chunk
+            else:
+                yield text
+
+    def _iter_interleaved(self, want_val: bool) -> Iterator[str]:
+        """Weighted round-robin across all active streams so batch=1 windows stay mixed."""
+        rng = random.Random(self.seed)
+        pool: list[tuple[str, Iterator[str], float]] = [
+            (name, iter(self._iter_dataset_split(name, want_val)), weight)
+            for name, weight in zip(self.dataset_names, self.weights, strict=True)
+        ]
+        while pool:
+            weights = [entry[2] for entry in pool]
+            idx = rng.choices(range(len(pool)), weights=weights, k=1)[0]
+            name, iterator, weight = pool[idx]
+            try:
+                yield next(iterator)
+            except StopIteration:
+                pool.pop(idx)
 
     def build_sources(self, split: str = "train") -> list[Callable[[Path], Iterable[str]]]:
-        """Return sequential callbacks carrying ``.max_tokens`` budgets for train split."""
+        """Return interleaved single callback (when ``interleave: true``) or sequential list."""
         if split not in ("train", "validation", "val"):
             raise ValueError(
                 f"split must be 'train', 'validation', or 'val', got {split!r}."
             )
         want_val = split in ("validation", "val")
+        if self.interleave and not want_val:
+            def _interleaved_source(_temp_dir: Path) -> Iterable[str]:
+                yield from self._iter_interleaved(want_val=False)
+
+            _interleaved_source.max_tokens = self.total_tokens  # type: ignore[attr-defined]
+            return [_interleaved_source]
         sources: list[Callable[[Path], Iterable[str]]] = []
         for name, budget in zip(self.dataset_names, self.token_budgets, strict=True):
             def _source(_temp_dir: Path, ds_name: str = name) -> Iterable[str]:
