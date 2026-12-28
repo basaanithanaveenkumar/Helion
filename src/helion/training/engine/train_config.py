@@ -70,7 +70,7 @@ class TrainConfig(StrictModel):
     use_gradient_checkpointing: bool = False
     checkpoint_every_n_layers: int = Field(default=1, ge=1)
     use_mixed_depth_loops: bool = False  # Enable ELR mixed-depth pretraining schedule.
-    mixed_depth_mode: Literal["warmup_then_sample", "alternating", "uniform"] = "warmup_then_sample"  # noqa: E501
+    mixed_depth_mode: Literal["warmup_then_sample", "alternating", "uniform"] = "uniform"  # noqa: E501
     mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
     mixed_depth_warmup_steps: int | None = Field(default=None, ge=0)
     mixed_depth_stage_steps: int = Field(default=0, ge=0)
