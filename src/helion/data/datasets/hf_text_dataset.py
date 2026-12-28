@@ -54,6 +54,7 @@ class HfTextDataset:
         filters: dict[str, Any] | None = None,
         policy: LicensePolicy | None = None,
         max_bytes: int | None = None,
+        skip_rows: int = 0,
     ) -> None:
         """Validate license against ``policy`` (raising ``LicenseViolationError`` if disallowed)."""
         self.policy = policy if policy is not None else LicensePolicy.from_yaml()
@@ -70,6 +71,10 @@ class HfTextDataset:
             )
         self.policy.assert_allowed([license], source_name=name)
         self.max_bytes = max_bytes
+        if skip_rows < 0:
+            raise ValueError(f"skip_rows must be >= 0, got {skip_rows}.")
+        self.skip_rows = skip_rows
+        self.rows_consumed = skip_rows
         allowed_rec = self.spec.filters.get("allowed_record_licenses")
         override = set(allowed_rec) if allowed_rec else None
         self._record_filter = (
@@ -190,8 +195,14 @@ class HfTextDataset:
         source = self.spec.builder or self.spec.hf_repo
         if self.spec.data_files is not None:
             kwargs["data_files"] = self.spec.data_files
+        row_idx = 0
         try:
             for record in load_dataset(source, **kwargs):
+                if row_idx < self.skip_rows:
+                    row_idx += 1
+                    continue
+                row_idx += 1
+                self.rows_consumed = row_idx
                 if (item := self._format_record(record)) is None:
                     continue
                 if self.max_bytes is not None and bytes_yielded >= self.max_bytes:

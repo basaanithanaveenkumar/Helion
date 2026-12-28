@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import itertools
+import json
 import os
 import shutil
 import time
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from threading import Event
+from typing import Any
 
 import numpy as np
 from loguru import logger
@@ -161,6 +164,145 @@ class RollingProducer:
                 break
         return stop_event is None or not stop_event.is_set()
 
+    def _load_interleave_state(self) -> dict[str, Any]:
+        """Load persisted interleave counters and doc offsets if present."""
+        path = self.cache_dir / "interleave_state.json"
+        if not path.is_file():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Ignoring unreadable interleave_state.json: {}", exc)
+            return {}
+
+    def _save_interleave_state(
+        self,
+        emitted_total: int,
+        emitted_by_source: dict[str, int],
+        repeats_by_source: dict[str, int],
+        docs_consumed_by_source: dict[str, int],
+    ) -> None:
+        """Atomically persist cumulative token counters and doc offsets for exact resume."""
+        path = self.cache_dir / "interleave_state.json"
+        tmp = path.with_suffix(".json.tmp")
+        payload = {
+            "emitted_total": emitted_total,
+            "emitted_by_source": emitted_by_source,
+            "repeats_by_source": repeats_by_source,
+            "docs_consumed_by_source": docs_consumed_by_source,
+            "seed": self.seed,
+        }
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def _log_ratios(
+        self, emitted_total: int, emitted_by_source: dict[str, int]
+    ) -> None:
+        if emitted_total <= 0:
+            return
+        summary = ", ".join(
+            f"{k}={100.0 * v / emitted_total:.2f}%"
+            for k, v in emitted_by_source.items()
+        )
+        logger.info("Interleave realized ratios @ {} tokens: {}", emitted_total, summary)
+
+    def _produce_sequence_interleaved(
+        self,
+        sources: Sequence[Callable[[Path], Iterable[str]]],
+        temp_dir: Path,
+        encode_fn: Callable[[str], Sequence[int]],
+        eos_id: int | None,
+        buffer: list[int],
+        state: list[int],
+        stop_event: Event | None,
+    ) -> bool:
+        """Schedule pure ``unit_tokens`` sequences by cumulative token deficit."""
+        unit = int(getattr(sources[0], "interleave_unit_tokens", self.shard_tokens))
+        total_cap_raw = getattr(sources[0], "total_tokens", None)
+        total_cap = int(total_cap_raw) if total_cap_raw is not None else None
+        on_exhaust = str(getattr(sources[0], "on_exhaust", "error"))
+        max_repeats = int(getattr(sources[0], "max_repeats", 0))
+        report_every = int(getattr(sources[0], "report_every_tokens", 100_000_000))
+        next_report = report_every
+        names = [str(getattr(src, "source_name", f"src_{i}")) for i, src in enumerate(sources)]
+        weights = [float(getattr(src, "interleave_weight", 1.0)) for src in sources]
+        w_sum = sum(weights)
+        norm_w = [w / w_sum for w in weights]
+        prev = self._load_interleave_state()
+        prev_emitted = prev.get("emitted_by_source") or {}
+        prev_repeats = prev.get("repeats_by_source") or {}
+        prev_docs = prev.get("docs_consumed_by_source") or {}
+        emitted_by_source: dict[str, int] = {n: int(prev_emitted.get(n, 0)) for n in names}
+        repeats_by_source: dict[str, int] = {n: int(prev_repeats.get(n, 0)) for n in names}
+        docs_consumed: dict[str, int] = {n: int(prev_docs.get(n, 0)) for n in names}
+        emitted = int(prev.get("emitted_total", 0))
+        next_report = ((emitted // report_every) + 1) * report_every
+
+        def _make_iter(i: int, skip_docs: int) -> Any:
+            src_docs = itertools.islice(sources[i](temp_dir), skip_docs, None)
+
+            def _counted() -> Iterable[str]:
+                for doc in src_docs:
+                    docs_consumed[names[i]] += 1
+                    yield doc
+
+            return iter(self._encode_documents(_counted(), encode_fn, eos_id, stop_event))
+
+        iters = [_make_iter(i, docs_consumed[names[i]]) for i in range(len(sources))]
+        active = list(range(len(sources)))
+        while active and (total_cap is None or emitted < total_cap):
+            if stop_event is not None and stop_event.is_set():
+                return False
+            # Pick the active source furthest behind its target cumulative token share.
+            idx = max(
+                active,
+                key=lambda i: (emitted * norm_w[i]) - emitted_by_source[names[i]],
+            )
+            name = names[idx]
+            seq_budget = unit if total_cap is None else min(unit, total_cap - emitted)
+            taken = 0
+            while taken < seq_budget:
+                try:
+                    buffer.append(next(iters[idx]))
+                    taken += 1
+                    emitted += 1
+                    emitted_by_source[name] += 1
+                    if len(buffer) >= self.shard_tokens:
+                        chunk = buffer[: self.shard_tokens]
+                        del buffer[: self.shard_tokens]
+                        if not self._flush_shard(state[0], chunk, state[1], stop_event):
+                            self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed)  # noqa: E501
+                            return False
+                        state[0] += 1
+                        state[1] += len(chunk)
+                        state[2] += 1
+                        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed)  # noqa: E501
+                except StopIteration:
+                    if on_exhaust == "repeat" and repeats_by_source[name] < max_repeats:
+                        repeats_by_source[name] += 1
+                        docs_consumed[name] = 0
+                        logger.warning(
+                            "Source '{}' exhausted; starting repeat {}/{}.",
+                            name, repeats_by_source[name], max_repeats,
+                        )
+                        iters[idx] = _make_iter(idx, 0)
+                        continue
+                    if on_exhaust == "error" and (total_cap is None or emitted < total_cap):
+                        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed)  # noqa: E501
+                        raise RuntimeError(
+                            f"Source '{name}' exhausted at {emitted_by_source[name]} tokens "
+                            f"(total emitted={emitted}/{total_cap}); refusing to drop stream."
+                        ) from None
+                    active.remove(idx)
+                    break
+            if emitted >= next_report:
+                self._log_ratios(emitted, emitted_by_source)
+                next_report += report_every
+        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed)
+        self._log_ratios(emitted, emitted_by_source)
+        return stop_event is None or not stop_event.is_set()
+
     def produce(
         self,
         sources: Sequence[Callable[[Path], Iterable[str]]],
@@ -179,15 +321,20 @@ class RollingProducer:
         buffer: list[int] = []
         stopped = False
         try:
-            for source_fn in sources:
-                if stop_event is not None and stop_event.is_set():
-                    stopped = True
-                    break
-                if not self._stream_source(
-                    source_fn, temp_dir, encode_fn, eos_id, buffer, state, stop_event
-                ):
-                    stopped = True
-                    break
+            if sources and getattr(sources[0], "interleave_weight", None) is not None:
+                stopped = not self._produce_sequence_interleaved(
+                    sources, temp_dir, encode_fn, eos_id, buffer, state, stop_event
+                )
+            else:
+                for source_fn in sources:
+                    if stop_event is not None and stop_event.is_set():
+                        stopped = True
+                        break
+                    if not self._stream_source(
+                        source_fn, temp_dir, encode_fn, eos_id, buffer, state, stop_event
+                    ):
+                        stopped = True
+                        break
             if not stopped and buffer and self._flush_shard(state[0], buffer, state[1], stop_event):
                 state[2] += 1
             if not stopped:

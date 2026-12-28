@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WSD Curriculum, `batch=1` Interleaving, Stability Safeguards &amp; ABF vs YaRN · Helion Blog</title>
+  <title>WSD Curriculum, Token-Deficit Interleaving, Exact Resume &amp; TorchTitan FP8 · Helion Blog</title>
   <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -22,39 +22,58 @@
   </header>
   <div class="cover">
     <p class="kicker">Helion Engineering Blog · ELR</p>
-    <h1>WSD Curriculum, `batch=1` Interleaving, Stability Safeguards &amp; ABF vs YaRN</h1>
+    <h1>WSD Curriculum, Token-Deficit Interleaving, Exact Resume &amp; TorchTitan FP8</h1>
   </div>
   <main class="layout">
     <article class="article">
-      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="WSD Curriculum, `batch=1` Interleaving, Stability Safeguards &amp; ABF vs YaRN" loading="eager">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="WSD Curriculum, Token-Deficit Interleaving, Exact Resume &amp; TorchTitan FP8" loading="eager">
       <h2>Why</h2>
-<p>Classic single-pass cosine pretraining locks you into a fixed token budget before you start. If you want to extend training, swap in a cleaner math dataset, or compare decay curves, you have to re-run from scratch. Worse, streaming datasets sequentially (all English, then all Math, then all Code) means every <code>batch_size=1</code> step sees only one domain, causing noisy gradients and forgetting.</p>
+<p>Classic single-pass cosine pretraining locks you into a fixed token budget before you start, and naive data mixing introduces three silent bugs: (1) truncating documents at arbitrary character caps breaks long-range <code>8K</code> context, (2) mixing unrelated domains inside a single <code>8K</code> sequence distracts attention unless masked and position-reset, and (3) random document round-robin skews token ratios by document length and silently drops exhausted streams.</p>
 <h2>What</h2>
-<p>Helion now ships a complete <strong>5-phase Warmup-Stable-Decay (WSD) pretraining stack</strong> using strictly commercial-permissive streaming datasets:</p>
+<p>Helion now ships a complete <strong>Warmup-Stable-Decay (WSD)</strong> pretraining, data-engineering, checkpoint-sync, and opt-in <strong>TorchTitan FP8</strong> stack:</p>
+<p><img src="../../assets/blog/helion_token_deficit_interleaving_flow.jpg" alt="Helion Token-Deficit Interleaving &amp; Resume Flow" loading="lazy"></p>
 <ol>
-<li><strong><code>WsdSchedule</code></strong> (<code>@SCHEDULES.register(&quot;wsd&quot;)</code>) with pluggable <code>minus_sqrt</code>, <code>linear</code>, and <code>cosine</code> decay curves plus automatic <strong><code>pre_decay.pt</code></strong> checkpointing before cooldown.</li>
-<li><strong>Interleaved, <code>batch=1</code>-safe streaming</strong> (<code>interleave: true</code> + <code>max_doc_chars: 6000</code> in <code>WeightedDatasetStreamer</code>) with <code>wsd_phase1_stable.yaml</code> (<code>60%</code> Prose / <code>25%</code> Code / <code>15%</code> Math) and <code>wsd_phase2_cooldown.yaml</code> (<code>38%</code> Prose / <code>32%</code> Code / <code>30%</code> Math).</li>
-<li><strong>Stability safeguards:</strong> OLMo-2-style <code>RepeatedNgramFilter</code> (drops documents with <code>&gt;= 32</code> repeats of any <code>1–13</code>-token span) and <code>DocumentMask</code> (intra-document causal masking across <code>&lt;|eos|&gt;</code> boundaries).</li>
-<li><strong>Micro-anneal auditing config</strong> (<code>configs/training/pretrain/wsd_micro_anneal.yaml</code>) to branch from <code>pre_decay.pt</code> and compare <code>minus_sqrt</code> vs <code>linear</code> on continuous <code>val/bits_per_byte</code> and per-domain loss before committing the full cooldown budget.</li>
-<li><strong>Explicit <code>RopeScaling</code></strong> separating <strong>ABF</strong> (base frequency scaling, <code>mscale = 1.0</code>) from <strong>YaRN</strong> (NTK-by-parts frequency blend + <code>mscale &gt; 1.0</code>).</li>
+<li><strong><code>WsdSchedule</code></strong> (<code>@SCHEDULES.register(&quot;wsd&quot;)</code>) with <code>minus_sqrt</code>, <code>linear</code>, and <code>cosine</code> decay curves plus automatic <strong><code>pre_decay.pt</code></strong> checkpoint saving right before cooldown.</li>
+<li><strong>Token-deficit, sequence-level interleaving</strong> (<code>WeightedDatasetStreamer</code> + <code>RollingProducer._produce_sequence_interleaved</code>):</li>
 </ol>
-<hr>
-<h2>How It Works (Step by Step)</h2>
-<h3>1. Why <code>WsdSchedule</code> Saves a <code>pre_decay.pt</code> Checkpoint</h3>
-<p>With <code>total_steps: null</code>, the learning rate warms up once and stays flat on a stable plateau. Right before cooldown begins (<code>remaining_unconsumed_tokens &lt;= cooldown_steps * tokens_per_opt_step</code>), <code>Trainer</code> atomically writes <strong><code>pre_decay.pt</code></strong>. You can then branch fast <code>1B–5B</code>-token <strong>micro-anneals</strong> from that exact checkpoint to test new datasets or compare <code>decay_type: minus_sqrt</code> against <code>decay_type: linear</code>.</p>
-<h3>2. Why <code>interleave: true</code> Works Even at <code>batch_size = 1</code></h3>
-<p>Instead of finishing all English documents before starting Math or Code, <code>WeightedDatasetStreamer._iter_interleaved()</code> pulls documents in a seeded weighted round-robin from all active Hugging Face streams at once. Because <code>max_doc_chars: 6000</code> prevents any single huge file from filling an entire <code>8K</code> window, <strong>even a single <code>batch=1</code> sequence contains English, Code, and Math in the target proportions</strong>.</p>
-<h3>3. Stability Safeguards</h3>
 <ul>
-<li><strong><code>RepeatedNgramFilter</code></strong>: catches degenerate HTML tables, logs, or base64 dumps (<code>&gt;= 32</code> repeated spans) before tokenization.</li>
-<li><strong><code>DocumentMask</code></strong>: assigns incrementing <code>doc_id</code>s right after each <code>&lt;|eos|&gt;</code> token and restricts causal attention so Document B never attends to Document A.</li>
+<li><strong>Zero truncation</strong> (<code>max_doc_chars</code> removed).</li>
+<li><strong>Pure single-domain <code>8K</code> sequences</strong> (mixing happens strictly at the sequence/batch level across <code>grad_accum_steps</code>).</li>
+<li><strong>Scheduled by cumulative tokens emitted:</strong> picks <code>argmax((emitted * weight_i) - emitted_by_source[i])</code> so realized ratios match targets within ±1 sequence.</li>
+<li><strong>Loud exhaustion guard:</strong> raises <code>RuntimeError</code> by default on capped mixes if a stream runs out early, unless <code>on_exhaust: repeat</code> + <code>max_repeats</code> is set. Logs realized ratios every <strong><code>100M</code> tokens</strong>.</li>
 </ul>
-<h3>4. Honest Caveats (Not Overclaiming)</h3>
+<ol>
+<li><strong>Exact stream resume:</strong> <code>interleave_state.json</code> atomically persists <code>emitted_total</code>, <code>emitted_by_source</code>, <code>repeats_by_source</code>, and <code>docs_consumed_by_source</code>. On restart, <code>RollingProducer</code> resumes each stream via <code>itertools.islice(..., skip_docs, None)</code>, and <code>HfTextDataset(skip_rows=...)</code> also supports direct row-offset skipping.</li>
+<li><strong>Intra-document masking &amp; position resets:</strong> <code>DocumentMask</code> provides <code>doc_ids_from_eos</code>, <code>position_ids_from_eos</code> (resets to <code>0</code> after every <code>&lt;|eos|&gt;</code>), and <code>build_causal_mask(..., window_size=...)</code> for both full and sliding-window attention (Zhao et al., ACL 2024).</li>
+<li><strong>Rationed 5B WSD split</strong> (plus <code>100%</code> uncapped <code>wsd_phase1_stable.yaml</code> / <code>wsd_phase2_cooldown.yaml</code>):</li>
+</ol>
+<table><thead><tr><th>Phase</th><th>Tokens</th><th>English</th><th>Code</th><th>Math</th><th>Repeats</th></tr></thead><tbody>
+<tr><td><code>wsd_phase1_stable_5b.yaml</code></td><td><code>4B</code></td><td><code>72.5%</code></td><td><code>20%</code></td><td><code>7.5%</code> (<code>300M</code>)</td><td><code>max_repeats: 2</code></td></tr>
+<tr><td><code>wsd_phase2_cooldown_5b.yaml</code></td><td><code>1B</code></td><td><code>60%</code></td><td><code>25%</code></td><td><code>15%</code> (<code>150M</code>)</td><td><code>max_repeats: 2</code></td></tr>
+</tbody></table>
+<p>Total math = <strong><code>450M</code> (<code>1.5</code> passes on a <code>300M</code> supply)</strong>. For <code>70B</code>, math scales <code>14×</code> (<code>6.3B</code> tokens).</p>
+<ol>
+<li><strong>Automatic timestamped runs &amp; selective HF sync:</strong></li>
+</ol>
 <ul>
-<li><strong><code>minus_sqrt</code> vs <code>linear</code>:</strong> <code>1 - sqrt</code> is a solid default, not a guaranteed winner over a well-tuned linear decay at the same horizon. Run a micro-anneal A/B test on <code>pre_decay.pt</code> before locking your final cooldown.</li>
-<li><strong>Epoch counts &amp; ratios:</strong> our <code>60/25/15</code> → <code>38/32/30</code> splits are <strong>priors to be audited</strong>, not optimal constants. Repeating a narrow, high-diversity math slice 2–3× behaves very differently from repeating a broad synthetic corpus.</li>
-<li><strong><code>fineweb_edu</code> capacity:</strong> <code>sample-10BT</code> caps around ~10B tokens. Switch the subset to <code>sample-100BT</code> for <code>70B+</code> runs.</li>
-<li><strong>ABF vs YaRN:</strong> they are <strong>not</strong> interchangeable drop-ins; YaRN modifies both frequency bands and attention temperature (<code>mscale</code>), so always validate short-context <code>val/bits_per_byte</code> regression when extending to <code>16K–64K</code>.</li>
+<li><code>timestamp_output_dir: true</code> appends <code>_YYYYMMDD_HHMMSS</code> to fresh runs (preserved on resume).</li>
+<li><code>hf_sync</code> enabled by default to private repo <strong><code>basaanithanaveenkumar/helion</code></strong>, uploading <strong>only</strong> <code>latest.pt</code>, <code>best_<em>.pt</code>, and <code>tb/<strong></code> every <code>2</code> hours </strong>and</em>* immediately (non-blocking) whenever a new best checkpoint saves (<code>push_on_best: true</code>).</li>
+<li><code>save_every_steps: 8000</code>, <code>save_only_best: false</code>.</li>
+</ul>
+<ol>
+<li><strong>Opt-in TorchTitan FP8 (<code>torch_titan_fp8.enabled: false</code> by default):</strong></li>
+</ol>
+<ul>
+<li>Exact setup order: <strong>1) <code>torchao</code> stateless dynamic FP8 (<code>rowwise</code> / <code>mxfp8</code>) → 2) regional <code>torch.compile</code> → 3) <code>FSDP2</code> (<code>core_reshard_after_forward: false</code>, <code>pipeline_parallel_degree: 1</code>)</strong>.</li>
+<li>Avoids delayed-scaling <code>amax</code> contamination across <code>k=1..4</code> and avoids <code>K×</code> redundant FSDP all-gathers on shared looped core weights.</li>
+</ul>
+<hr>
+<h2>Honest Limits &amp; Open Decisions</h2>
+<ul>
+<li><strong><code>minus_sqrt</code> vs <code>linear</code>:</strong> treat <code>1 - sqrt</code> as a solid starting point, not a settled winner — run a micro-anneal A/B test on <code>pre_decay.pt</code> with <code>wsd_micro_anneal.yaml</code> (<code>10%</code> vs <code>15%</code> math in cooldown is also worth ablating).</li>
+<li><strong>Attention kernel wiring:</strong> <code>DocumentMask.build_causal_mask</code> and <code>position_ids_from_eos</code> are implemented and unit-tested, and ready to be wired directly into custom FlashAttention/SWA kernels (<code>cu_seqlens</code> path) in a follow-up step.</li>
+<li><strong>ABF vs YaRN:</strong> <code>RopeScaling</code> keeps <code>abf</code> (base frequency only, <code>mscale=1.0</code>) strictly separate from <code>yarn</code> (NTK-by-parts + <code>mscale&gt;1.0</code>); validate short-context <code>val/bits_per_byte</code> before scaling to <code>16K–64K</code>.</li>
+<li><strong>Note on diagram:</strong> the second Nano Banana diagram (<code>DocumentMask</code> side-by-side) hit a temporary <code>503 UNAVAILABLE</code> capacity error on <code>gemini-nano-banana-3</code> and was skipped rather than retried.</li>
 </ul>
       <nav class="post-nav" aria-label="Post navigation"><a href="../training_metrics_and_gcp/">← Lean bf16 Training, Config-Driven Metrics, Gradi</a><span></span></nav>
     </article>

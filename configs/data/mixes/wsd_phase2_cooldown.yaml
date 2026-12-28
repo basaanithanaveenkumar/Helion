@@ -3,8 +3,9 @@
 name: wsd_phase2_cooldown
 mode: weighted
 interleave: true
-total_tokens: 14000000000
-max_doc_chars: 6000
+interleave_unit_tokens: 8192
+total_tokens: null  # Use 100% of every dataset in Phase 2.
+on_exhaust: finish
 dedup_code: true
 seed: 1337
 stages:

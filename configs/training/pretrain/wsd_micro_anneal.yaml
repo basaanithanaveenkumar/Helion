@@ -64,9 +64,10 @@ training:
   save_only_best: false
   save_pre_decay_checkpoint: false
   hf_sync:
-    enabled: false
-    repo_id: null
+    enabled: true
+    repo_id: basaanithanaveenkumar/helion
     interval_hours: 2.0
+    push_on_best: true
     private: true
   best_metrics:
     val/bits_per_byte: min
@@ -76,6 +77,7 @@ training:
     val/domain_loss/math: min
   seed: 42
   output_dir: outputs/runs/wsd_micro_anneal
+  timestamp_output_dir: true
   model_config: configs/models/helion_8b_elr_looped.yaml
   train_cache_dir: data/cache/tokens/pretrain_train
   val_cache_dir: data/cache/tokens/pretrain_val

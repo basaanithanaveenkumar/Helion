@@ -4,8 +4,9 @@
 name: wsd_phase1_stable
 mode: weighted
 interleave: true
-total_tokens: 56000000000
-max_doc_chars: 6000
+interleave_unit_tokens: 8192
+total_tokens: null  # Use 100% of every dataset in Phase 1.
+on_exhaust: finish
 dedup_code: true
 seed: 42
 stages:

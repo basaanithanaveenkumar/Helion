@@ -45,7 +45,7 @@ training:
     min_lr_ratio: 0.1
   max_steps: null
   num_epochs: 1
-  batch_size: 2
+  batch_size: 1
   grad_accum_steps: 2
   grad_clip_norm: 1.0
   router_bias_rate: 0.001
@@ -84,6 +84,7 @@ training:
     val/loss: min
   seed: 42
   output_dir: outputs/runs/helion_700m_elr_looped_gqa_bf16_muon8bit
+  timestamp_output_dir: true
   model_config: configs/models/helion_700m_elr_looped_gqa.yaml
   train_cache_dir: data/cache/tokens/smoke_pretrain_train
   val_cache_dir: data/cache/tokens/smoke_pretrain_val

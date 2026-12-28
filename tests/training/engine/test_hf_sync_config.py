@@ -6,13 +6,15 @@ from pydantic import ValidationError
 from helion.training.engine.hf_sync_config import HfSyncConfig
 
 
-def test_defaults_disabled_with_two_hour_interval() -> None:
+def test_defaults_enabled_with_helion_repo_and_selective_patterns() -> None:
     cfg = HfSyncConfig()
-    assert cfg.enabled is False
-    assert cfg.repo_id is None
+    assert cfg.enabled is True
+    assert cfg.repo_id == "basaanithanaveenkumar/helion"
     assert cfg.interval_hours == 2.0
+    assert cfg.push_on_best is True
     assert cfg.private is True
     assert cfg.path_in_repo is None
+    assert cfg.allow_patterns == ["latest.pt", "best_*.pt", "tb/**"]
 
 
 def test_rejects_non_positive_interval_and_extra_keys() -> None:

@@ -116,6 +116,12 @@ def _run_rolling_producer(
     )
     eos_id = getattr(tok, "eos_id", None)
     producer.produce(sources, tok.encode, eos_id=eos_id, stop_event=stop_event)
+    # Chain Phase 2 (cooldown) automatically right after Phase 1 when declared in the mix YAML.
+    cooldown_fn = getattr(streamer, "build_cooldown_sources", None)
+    if callable(cooldown_fn) and not stop_event.is_set():
+        cd_sources = cooldown_fn()
+        if cd_sources:
+            producer.produce(cd_sources, tok.encode, eos_id=eos_id, stop_event=stop_event)
 
 
 def _build_rolling_train_loader(

@@ -1,0 +1,43 @@
+# WSD 5B Phase 2 — Cooldown (1B tokens): English 60% | Code 25% | Math 15% (150M).
+# Total math across 4B+1B = 450M tokens (~1.5 passes on a 300M supply). Cap repeats at 2.
+# Ablation idea: compare Math 10% vs 15% in cooldown while tracking English, Code, and Math evals.
+name: wsd_phase2_cooldown_5b
+mode: weighted
+interleave: true
+interleave_unit_tokens: 8192
+total_tokens: 1000000000
+on_exhaust: repeat
+max_repeats: 2
+dedup_code: true
+seed: 1337
+stages:
+  stable:
+    # High-Purity English / Prose (60% = 0.60B tokens)
+    - dataset: fineweb_edu
+      weight: 0.380
+    - dataset: cosmopedia
+      weight: 0.220
+    # Code (25% = 0.25B tokens)
+    - dataset: nemotron_code_concepts
+      weight: 0.100
+    - dataset: stackv2_edu_python
+      weight: 0.080
+    - dataset: swallow_code_v2
+      weight: 0.070
+    # Math (15% = 0.15B tokens)
+    - dataset: finemath_4plus
+      weight: 0.090
+    - dataset: ultradata_math
+      weight: 0.060
+validation:
+  split: validation
+  held_out_fraction: 0.005
+  cache_dir: data/cache/tokens/pretrain_val
+  domains: [english, code, math]
+  sources:
+    - {dataset: fineweb_edu, domain: english}
+    - {dataset: cosmopedia, domain: english}
+    - {dataset: nemotron_code_concepts, domain: code}
+    - {dataset: stackv2_edu_python, domain: code}
+    - {dataset: finemath_4plus, domain: math}
+    - {dataset: ultradata_math, domain: math}

@@ -33,9 +33,13 @@ class HfRunSyncer:
 
     @staticmethod
     def _default_upload(
-        folder: Path, repo_id: str, path_in_repo: str, private: bool
+        folder: Path,
+        repo_id: str,
+        path_in_repo: str,
+        private: bool,
+        allow_patterns: list[str],
     ) -> None:
-        """Upload ``folder`` via ``huggingface_hub.HfApi``, skipping ``*.tmp`` partial writes."""
+        """Upload only ``allow_patterns`` via ``HfApi``, skipping ``*.tmp`` and ``step_*.pt``."""
         from huggingface_hub import HfApi
 
         api = HfApi()
@@ -45,8 +49,9 @@ class HfRunSyncer:
             repo_id=repo_id,
             path_in_repo=path_in_repo,
             repo_type="model",
-            ignore_patterns=["*.tmp"],
-            commit_message=f"Sync {path_in_repo} run outputs",
+            allow_patterns=allow_patterns,
+            ignore_patterns=["*.tmp", "step_*.pt"],
+            commit_message=f"Sync {path_in_repo} (latest/best checkpoints + TensorBoard logs)",
         )
 
     def push_once(self) -> bool:
@@ -56,9 +61,18 @@ class HfRunSyncer:
         if not self.output_dir.is_dir():
             return False
         try:
-            self._upload_fn(
-                self.output_dir, self.config.repo_id, self.path_in_repo, self.config.private
-            )
+            if self._upload_fn is self._default_upload:
+                self._default_upload(
+                    self.output_dir,
+                    self.config.repo_id,
+                    self.path_in_repo,
+                    self.config.private,
+                    self.config.allow_patterns,
+                )
+            else:
+                self._upload_fn(
+                    self.output_dir, self.config.repo_id, self.path_in_repo, self.config.private
+                )
             logger.info(
                 "HF sync uploaded {} -> {} ({})",
                 self.output_dir,
@@ -94,6 +108,13 @@ class HfRunSyncer:
             self.config.repo_id,
             self.config.interval_hours,
         )
+        return True
+
+    def trigger_push(self) -> bool:
+        """Spawn a non-blocking one-shot daemon upload (e.g. when a new best checkpoint saves)."""
+        if not self.config.enabled or not self.config.repo_id:
+            return False
+        threading.Thread(target=self.push_once, name="helion-hf-sync-best", daemon=True).start()
         return True
 
     def stop(self, final_push: bool = True, join_timeout: float = 5.0) -> None:

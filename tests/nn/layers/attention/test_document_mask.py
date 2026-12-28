@@ -19,3 +19,11 @@ def test_isolates_packed_documents_and_preserves_causality() -> None:
     assert mask[0, 0, 5].tolist() == [False, False, False, True, True, True]
     # Perturbing doc 0 does not alter doc 1 mask entries.
     assert not mask[0, 0, 3:, :3].any()
+
+    # Position IDs reset to 0 right after EOS.
+    pos_ids = DocumentMask.position_ids_from_eos(tokens, eos_id)
+    assert pos_ids.tolist() == [[0, 1, 2, 0, 1, 2]]
+
+    # Sliding-window variant restricts attention to both same_doc AND distance < window_size.
+    swa_mask = DocumentMask.build_causal_mask(tokens, eos_id, window_size=2)
+    assert swa_mask[0, 0, 5].tolist() == [False, False, False, False, True, True]

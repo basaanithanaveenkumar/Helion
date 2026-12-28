@@ -109,7 +109,7 @@ def test_deduplicates_code_datasets_and_enforces_rolling_budget(tmp_path: Path) 
     assert sum(int(e["num_tokens"]) for e in entries) == 10
 
 
-def test_interleave_mixes_all_domains_for_batch_size_one(tmp_path: Path) -> None:
+def test_interleave_mixes_only_at_sequence_boundary_not_mid_sequence(tmp_path: Path) -> None:
     ds_dir = tmp_path / "datasets"
     ds_dir.mkdir()
     for name, domain in (("en", "english"), ("py", "code"), ("ma", "math")):
@@ -124,8 +124,8 @@ def test_interleave_mixes_all_domains_for_batch_size_one(tmp_path: Path) -> None
                 "name": "wsd",
                 "mode": "weighted",
                 "interleave": True,
-                "max_doc_chars": 20,
-                "total_tokens": 60,
+                "interleave_unit_tokens": 4,
+                "total_tokens": 40,
                 "dedup_code": True,
                 "validation": {"held_out_fraction": 0.0},
                 "stages": {
@@ -139,23 +139,79 @@ def test_interleave_mixes_all_domains_for_batch_size_one(tmp_path: Path) -> None
         ),
         encoding="utf-8",
     )
+    tok_map = {"EN": 10, "PY": 20, "MA": 30}
     data = {
-        "en": [{"text": f"EN_DOC_{i}"} for i in range(60)],
-        "py": [{"text": f"PY_DOC_{i}"} for i in range(60)],
-        "ma": [{"text": f"MA_DOC_{i}"} for i in range(60)],
+        "en": [{"text": f"EN_{i}"} for i in range(40)],
+        "py": [{"text": f"PY_{i}"} for i in range(40)],
+        "ma": [{"text": f"MA_{i}"} for i in range(40)],
     }
     streamer = WeightedDatasetStreamer(
         mix, datasets_dir=ds_dir, source_factory=lambda name, _p: data[name]
     )
     sources = streamer.build_sources("train")
-    assert len(sources) == 1
-    assert sources[0].max_tokens == 60  # type: ignore[attr-defined]
-    sample = list(sources[0](tmp_path))
-    assert any(d.startswith("EN_DOC_") for d in sample)
-    assert any(d.startswith("PY_DOC_") for d in sample)
-    assert any(d.startswith("MA_DOC_") for d in sample)
-    # Single packed batch=1 sequence hits exact token budget.
-    producer = RollingProducer(cache_dir=tmp_path / "cache", budget_gb=0.01, shard_tokens=60)
-    written = producer.produce(sources, encode_fn=lambda _s: [1, 2])
+    assert len(sources) == 3
+    assert all(getattr(s, "interleave_weight", None) is not None for s in sources)
+    assert all(s.interleave_unit_tokens == 4 for s in sources)  # type: ignore[attr-defined]
+
+    import numpy as np
+
+    producer = RollingProducer(cache_dir=tmp_path / "cache", budget_gb=0.01, shard_tokens=40)
+    written = producer.produce(sources, encode_fn=lambda s: [tok_map[s[:2]]])
     assert written == 1
-    assert sum(int(e["num_tokens"]) for e in producer.manifest.load_entries()) == 60
+    arr = np.fromfile(tmp_path / "cache" / "shard_000000.bin", dtype=np.uint16)
+    assert len(arr) == 40
+    # Every 4-token sequence comes strictly from ONE single domain (never mixed mid-sequence).
+    seq_domains = [set(arr[i : i + 4].tolist()) for i in range(0, 40, 4)]
+    assert all(len(d) == 1 for d in seq_domains)
+    # Deficit scheduling tracks target 60/25/15 proportions closely across 10 sequences.
+    counts = {tok: int((arr == tok).sum()) for tok in (10, 20, 30)}
+    assert counts[10] == 24  # 60% of 40
+    assert counts[20] >= 8   # ~25% of 40
+    assert counts[30] >= 4   # ~15% of 40
+    assert (tmp_path / "cache" / "interleave_state.json").is_file()
+
+
+def test_exhausted_stream_raises_loudly_by_default_when_capped(tmp_path: Path) -> None:
+    ds_dir = tmp_path / "datasets"
+    ds_dir.mkdir()
+    for name, domain in (("en", "english"), ("ma", "math")):
+        (ds_dir / f"{name}.yaml").write_text(
+            yaml.safe_dump({"name": name, "hf_repo": "x/y", "license": "mit", "domain": domain}),
+            encoding="utf-8",
+        )
+    mix = tmp_path / "cap.yaml"
+    mix.write_text(
+        yaml.safe_dump(
+            {
+                "name": "cap",
+                "mode": "weighted",
+                "interleave": True,
+                "interleave_unit_tokens": 4,
+                "total_tokens": 20,
+                "validation": {"held_out_fraction": 0.0},
+                "stages": {
+                    "stable": [
+                        {"dataset": "en", "weight": 0.5},
+                        {"dataset": "ma", "weight": 0.5},
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    data = {"en": [{"text": f"E{i}"} for i in range(20)], "ma": [{"text": "M0"}]}
+    streamer = WeightedDatasetStreamer(
+        mix, datasets_dir=ds_dir, source_factory=lambda name, _p: data[name]
+    )
+    producer = RollingProducer(cache_dir=tmp_path / "cache", budget_gb=0.01, shard_tokens=20)
+    with pytest.raises(RuntimeError, match="refusing to drop stream"):
+        producer.produce(streamer.build_sources("train"), encode_fn=lambda _s: [1])
+
+
+def test_wsd_phase_configs_use_100_percent_datasets() -> None:
+    p1 = WeightedDatasetStreamer("configs/data/mixes/wsd_phase1_stable.yaml")
+    p2 = WeightedDatasetStreamer("configs/data/mixes/wsd_phase2_cooldown.yaml")
+    assert p1.total_tokens is None and p1.on_exhaust == "finish"
+    assert p2.total_tokens is None and p2.on_exhaust == "finish"
+    assert p1.interleave is True and p1.interleave_unit_tokens == 8192
+    assert p2.interleave is True and p2.interleave_unit_tokens == 8192
