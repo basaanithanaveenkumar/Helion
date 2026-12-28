@@ -48,3 +48,5 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
     Diagnoses PyTorch's `nn.Embedding` `N(0, 1)` default blowing up tied `lm_head` logits (`loss = 1,938.97`, `ppl = 5.18e+21`) and shows the 1-line `std = 0.02` fix dropping initial loss to **`11.5467`** (`logit_std = 0.9038`, `grad_norm = 6.68`).
 22. **[Progressive Layer-by-Layer Training in Helion](progressive_layer_training.md)**
     Adds opt-in bottom-up atomic whole-block scheduling (`ProgressiveLayerScheduler` / `ProgressiveLayerConfig`), `auto`/`macro`/`layer` granularity, sparse upper-block sampling, tied-embedding safety, and checkpoint resume (not yet benchmarked in a full run).
+23. **[Running Helion Training on Race Engineering GPU Pods (`helion-race`)](race_engineering_cloud_launcher.md)**
+    Covers `RaceConfig`, `RaceCliRunner`, `RaceLauncher` (`@LAUNCHERS.register("race")`), dynamic SSH port parsing, sync-before-pause safety, and the full step-by-step `helion-race` guide.

@@ -45,6 +45,7 @@ helion-depth-distill = "helion.cli.depth_distill:main"
 helion-tokenizer = "helion.cli.tokenizer:main"
 helion-cloud = "helion.cli.cloud:main"
 helion-colab = "helion.cli.colab:main"
+helion-race = "helion.cli.race:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/helion"]

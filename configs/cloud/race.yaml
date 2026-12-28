@@ -1,0 +1,21 @@
+# Race Engineering GPU pod launcher configuration.
+# Run:
+#   race login --key rk_...
+#   helion-race gpus       # pick SLICE ID -> gpu_slice_id (e.g. 17=H100 80GB, 23=H200 141GB)
+#   helion-race templates  # pick TEMPLATE ID -> template_id (e.g. 1=Jupyter PyTorch)
+#   helion-race storage    # optional persistent volume ID(s) -> storage_ids
+type: race
+gpu_slice_id: 17
+template_id: 1
+pod_name: helion-8b-pretrain
+disk_gb: 100
+storage_ids: []
+ssh_user: root
+ssh_host: null
+ssh_port: null
+remote_repo_dir: /workspace/Helion
+remote_output_dir: outputs/runs
+local_output_dir: outputs/runs
+train_config: configs/training/pretrain/helion_8b_elr_looped.yaml
+pause_on_stop: true
+base_url: null
