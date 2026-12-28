@@ -1,5 +1,5 @@
 # Default unified WSD pretraining mix: Phase 1 (Stable) -> Phase 2 (Cooldown) in sequence.
-# Uses 100% of every dataset (total_tokens: null, on_exhaust: finish) with pure-sequence interleaving.
+# 100% DISJOINT datasets between Phase 1 and Phase 2 (zero repeated tokens, 100% used).
 name: wsd_pretrain
 mode: weighted
 interleave: true
@@ -9,7 +9,7 @@ on_exhaust: finish
 dedup_code: true
 seed: 42
 stages:
-  # Phase 1: Stable Foundation (60% Prose | 15% Math | 25% Code)
+  # Phase 1: Stable Foundation (60% Prose | 15% Math | 25% Code) — 8 datasets
   stable:
     - dataset: fineweb_edu
       weight: 0.32
@@ -20,31 +20,33 @@ stages:
     - dataset: common_corpus
       weight: 0.06
     - dataset: ultradata_math
-      weight: 0.10
-    - dataset: finemath_4plus
-      weight: 0.05
+      weight: 0.15
     - dataset: swallow_code_v2
       weight: 0.10
     - dataset: ultradata_code_l2_py
       weight: 0.08
     - dataset: stackv2_edu_python
       weight: 0.07
-  # Phase 2: Cooldown / Annealing (38% Prose | 30% Math | 32% Code)
+  # Phase 2: High-Purity Cooldown / Annealing (38% Prose | 30% Math | 32% Code) — 9 DISJOINT datasets
   cooldown:
-    - dataset: fineweb_edu
-      weight: 0.24
-    - dataset: cosmopedia
-      weight: 0.14
+    - dataset: finepdfs_edu
+      weight: 0.20
+    - dataset: nemotron_specialized_generative
+      weight: 0.10
+    - dataset: nemotron_specialized_fact_seeking
+      weight: 0.08
     - dataset: finemath_4plus
-      weight: 0.18
-    - dataset: ultradata_math
-      weight: 0.12
+      weight: 0.14
+    - dataset: proof_pile_2_algebraic_stack
+      weight: 0.08
+    - dataset: numinamath_cot
+      weight: 0.08
+    - dataset: opc_annealing_corpus
+      weight: 0.14
     - dataset: nemotron_code_concepts
-      weight: 0.12
-    - dataset: stackv2_edu_python
       weight: 0.10
-    - dataset: swallow_code_v2
-      weight: 0.10
+    - dataset: nemotron_unconditional_algo
+      weight: 0.08
 validation:
   split: validation
   held_out_fraction: 0.005
@@ -53,9 +55,9 @@ validation:
   sources:
     - {dataset: fineweb_edu, domain: english}
     - {dataset: mixturevitae, domain: english}
-    - {dataset: cosmopedia, domain: english}
+    - {dataset: finepdfs_edu, domain: english}
     - {dataset: stackv2_edu_python, domain: code}
     - {dataset: swallow_code_v2, domain: code}
-    - {dataset: nemotron_code_concepts, domain: code}
+    - {dataset: opc_annealing_corpus, domain: code}
     - {dataset: ultradata_math, domain: math}
     - {dataset: finemath_4plus, domain: math}

@@ -164,16 +164,16 @@ class RollingProducer:
                 break
         return stop_event is None or not stop_event.is_set()
 
-    def _load_interleave_state(self) -> dict[str, Any]:
+    def _load_interleave_state(self, filename: str = "interleave_state.json") -> dict[str, Any]:
         """Load persisted interleave counters and doc offsets if present."""
-        path = self.cache_dir / "interleave_state.json"
+        path = self.cache_dir / filename
         if not path.is_file():
             return {}
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             return raw if isinstance(raw, dict) else {}
         except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("Ignoring unreadable interleave_state.json: {}", exc)
+            logger.warning("Ignoring unreadable {}: {}", filename, exc)
             return {}
 
     def _save_interleave_state(
@@ -182,9 +182,10 @@ class RollingProducer:
         emitted_by_source: dict[str, int],
         repeats_by_source: dict[str, int],
         docs_consumed_by_source: dict[str, int],
+        filename: str = "interleave_state.json",
     ) -> None:
         """Atomically persist cumulative token counters and doc offsets for exact resume."""
-        path = self.cache_dir / "interleave_state.json"
+        path = self.cache_dir / filename
         tmp = path.with_suffix(".json.tmp")
         payload = {
             "emitted_total": emitted_total,
@@ -224,12 +225,12 @@ class RollingProducer:
         on_exhaust = str(getattr(sources[0], "on_exhaust", "error"))
         max_repeats = int(getattr(sources[0], "max_repeats", 0))
         report_every = int(getattr(sources[0], "report_every_tokens", 100_000_000))
-        next_report = report_every
+        state_file = str(getattr(sources[0], "state_filename", "interleave_state.json"))
         names = [str(getattr(src, "source_name", f"src_{i}")) for i, src in enumerate(sources)]
         weights = [float(getattr(src, "interleave_weight", 1.0)) for src in sources]
         w_sum = sum(weights)
         norm_w = [w / w_sum for w in weights]
-        prev = self._load_interleave_state()
+        prev = self._load_interleave_state(state_file)
         prev_emitted = prev.get("emitted_by_source") or {}
         prev_repeats = prev.get("repeats_by_source") or {}
         prev_docs = prev.get("docs_consumed_by_source") or {}
@@ -272,12 +273,12 @@ class RollingProducer:
                         chunk = buffer[: self.shard_tokens]
                         del buffer[: self.shard_tokens]
                         if not self._flush_shard(state[0], chunk, state[1], stop_event):
-                            self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed)  # noqa: E501
+                            self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
                             return False
                         state[0] += 1
                         state[1] += len(chunk)
                         state[2] += 1
-                        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed)  # noqa: E501
+                        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
                 except StopIteration:
                     if on_exhaust == "repeat" and repeats_by_source[name] < max_repeats:
                         repeats_by_source[name] += 1
@@ -289,7 +290,7 @@ class RollingProducer:
                         iters[idx] = _make_iter(idx, 0)
                         continue
                     if on_exhaust == "error" and (total_cap is None or emitted < total_cap):
-                        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed)  # noqa: E501
+                        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
                         raise RuntimeError(
                             f"Source '{name}' exhausted at {emitted_by_source[name]} tokens "
                             f"(total emitted={emitted}/{total_cap}); refusing to drop stream."
@@ -299,7 +300,7 @@ class RollingProducer:
             if emitted >= next_report:
                 self._log_ratios(emitted, emitted_by_source)
                 next_report += report_every
-        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed)
+        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
         self._log_ratios(emitted, emitted_by_source)
         return stop_event is None or not stop_event.is_set()
 
