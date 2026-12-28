@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field, ValidationError, model_validator
 from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.strict_model import StrictModel
+from helion.training.engine.hf_sync_config import HfSyncConfig
 from helion.training.engine.progressive_layer_config import ProgressiveLayerConfig
 
 
@@ -44,7 +45,7 @@ class TrainConfig(StrictModel):
     ponder_loss_coeff: float = Field(default=0.0, ge=0.0)
     ponder_prior_p: float = Field(default=0.2, gt=0.0, lt=1.0)
     eval_every_steps: int = Field(default=500, ge=1)
-    save_every_steps: int = Field(default=10000, ge=1)
+    save_every_steps: int = Field(default=8000, ge=1)
     save_only_best: bool = False
     best_metrics: dict[str, Literal["min", "max"]] = Field(
         default_factory=_default_best_metrics
@@ -85,6 +86,7 @@ class TrainConfig(StrictModel):
         default_factory=ProgressiveLayerConfig
     )
     histogram_every_steps: int = Field(default=500, ge=0)
+    hf_sync: HfSyncConfig = Field(default_factory=HfSyncConfig)
     strict_grad_flow: bool = True
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)

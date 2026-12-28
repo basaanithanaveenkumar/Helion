@@ -10,11 +10,14 @@ from helion.training.engine.train_config import TrainConfig
 
 
 def test_train_config_defaults_match_spec() -> None:
-    """Requirement: M4 TrainConfig — bf16 default, save_every_steps=10000, z_loss off."""
+    """Requirement: M4 TrainConfig — bf16 default, save_every_steps=8000, z_loss off."""
     cfg = TrainConfig()
     assert cfg.precision == "bf16"
     assert cfg.pure_bf16 is False
-    assert cfg.save_every_steps == 10000
+    assert cfg.save_every_steps == 8000
+    assert cfg.save_only_best is False
+    assert cfg.hf_sync.enabled is False
+    assert cfg.hf_sync.interval_hours == 2.0
     assert cfg.z_loss_coeff == 0.0
     assert cfg.strict_grad_flow is True
     assert cfg.num_epochs is None
@@ -47,7 +50,7 @@ def test_train_config_loads_pretrain_yaml() -> None:
     assert cfg.model_config_path == "configs/models/helion_1b.yaml"
     assert cfg.use_gradient_checkpointing is True
     assert cfg.optimizer is not None and cfg.optimizer["type"] == "muon"
-    assert cfg.save_every_steps == 10000
+    assert cfg.save_every_steps == 8000
     assert cfg.moe_aux_coeff == 0.01
     assert cfg.z_loss_coeff == 0.0001
     assert cfg.best_metrics["val/domain_loss/code"] == "min"
