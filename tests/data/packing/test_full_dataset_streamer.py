@@ -44,6 +44,7 @@ def test_reads_pretrain_mix_full_mode_and_twelve_datasets() -> None:
         "python_enhancement_proposals_filtered",
         "starcoderdata_python",
         "the_stack_dedup_python_permissive",
+        "ultradata_code_l2_py",
         "swallow_code_v2",
         "nemotron_code_concepts",
         "nemotron_unconditional_algo",

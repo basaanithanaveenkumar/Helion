@@ -9,6 +9,8 @@
 
 Modular, registry-driven **LLM pretraining stack** (extensible to VLM) with strict commercial permissive-license gating, **Pre-RMSNorm + QK-Norm + RoPE + DeepSeekMoE**, **Muon / AdamW**, gradient checkpointing, config-driven TensorBoard metrics, and **Google Colab / GCP** launchers.
 
+![Helion Elastic Latent Recurrence LLM Stack Overview](docs/blog/assets/helion_hero_overview.jpg)
+
 ```mermaid
 flowchart LR
     D["Data + License Gate"] --> T["BPE / SuperBPE (tail 256 specials)"]

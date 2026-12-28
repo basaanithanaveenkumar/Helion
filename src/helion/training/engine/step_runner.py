@@ -46,6 +46,7 @@ class StepRunner:
         self.ponder_loss = PonderLoss(config.ponder_prior_p, config.ponder_loss_coeff)
         self.grad_probe = GradientFlowProbe(strict=config.strict_grad_flow)
         self.histogram_watcher = histogram_watcher
+        self._last_weight_norm = 1.0
         self._loop_rng, self.loop_probe = random.Random(config.seed), LoopHealthProbe()
 
     def _select_num_loops(self, step: int) -> int | None:
@@ -116,20 +117,35 @@ class StepRunner:
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
                 total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
         self.scaler.scale(total_loss * micro_weight).backward()
-        n_err = int(((logits.detach().argmax(dim=-1) != labels) & (valid > 0)).sum().item())
+        # Fuse all per-microbatch scalar syncs into a single device-to-host transfer.
+        n_err_t = ((logits.detach().argmax(dim=-1) != labels) & (valid > 0)).sum()
+        z_t = z_val.detach().float() if z_val is not None else total_loss.new_zeros(())
+        bytes_t = (
+            batch["num_bytes"].sum().float() if "num_bytes" in batch else total_loss.new_zeros(())
+        )
+        packed = torch.stack([
+            total_loss.detach().float(),
+            z_t,
+            ce_out["per_token_loss"].detach().sum().float(),
+            valid.sum().float(),
+            n_err_t.float(),
+            bytes_t.to(device=total_loss.device, dtype=torch.float32),
+        ])
+        loss_val, z_val_f, nll_val, tok_val, err_val, bytes_val = packed.cpu().tolist()
         return {
-            "weight": micro_weight, "total_loss": float(total_loss.detach().item()),
-            "z_loss": float(z_val.detach().item()) if z_val is not None else 0.0,
-            "nll": float(ce_out["per_token_loss"].detach().sum().item()),
-            "tokens": float(valid.sum().item()), "errors": n_err,
-            "bytes": float(batch["num_bytes"].sum().item()) if "num_bytes" in batch else 0.0,
+            "weight": micro_weight, "total_loss": float(loss_val),
+            "z_loss": float(z_val_f), "nll": float(nll_val),
+            "tokens": float(tok_val), "errors": int(err_val),
+            "bytes": float(bytes_val),
             "per_token_loss": ce_out["per_token_loss"].detach().cpu(),
             "loss_mask": valid.detach().cpu(), "mtp": mtp_offsets,
             "diag": out.get("diagnostics") or getattr(self.model, "last_diagnostics", {}),
             "domain_id": batch["domain_id"].detach().cpu() if "domain_id" in batch else None,
         }
 
-    def _merge_micro_records(self, records: list[dict[str, Any]]) -> dict[str, Any]:
+    def _merge_micro_records(
+        self, records: list[dict[str, Any]], step: int = 1
+    ) -> dict[str, Any]:
         total_tok, total_nll = sum(r["tokens"] for r in records), sum(r["nll"] for r in records)
         dom_list = [r["domain_id"] for r in records if r["domain_id"] is not None]
         mtp_acc: dict[int, list[float]] = {}
@@ -137,6 +153,7 @@ class StepRunner:
             for k, v in (r["mtp"] or {}).items():
                 mtp_acc.setdefault(int(k), []).append(float(v.detach().item()))
         last_d = records[-1]["diag"]
+        diag_due = step == 1 or step % 250 == 0
         return {
             "loss": sum(r["total_loss"] * r["weight"] for r in records),
             "z_loss": sum(r["z_loss"] * r["weight"] for r in records),
@@ -147,9 +164,17 @@ class StepRunner:
             "loss_mask": torch.cat([r["loss_mask"] for r in records], dim=0),
             "domain_id": torch.cat(dom_list, dim=0) if dom_list else None,
             "mtp_per_offset_loss": {k: sum(vs) / len(vs) for k, vs in mtp_acc.items()} or None,
-            "attention_logit_max": self._agg_layer_scalars(records, "attention_logit_max", max),
-            "act_rms": self._agg_layer_scalars(records, "act_rms", lambda xs: sum(xs) / len(xs)),
-            "act_max_over_rms": self._agg_layer_scalars(records, "act_max_over_rms", max),
+            "attention_logit_max": (
+                self._agg_layer_scalars(records, "attention_logit_max", max) if diag_due else None
+            ),
+            "act_rms": (
+                self._agg_layer_scalars(records, "act_rms", lambda xs: sum(xs) / len(xs))
+                if diag_due
+                else None
+            ),
+            "act_max_over_rms": (
+                self._agg_layer_scalars(records, "act_max_over_rms", max) if diag_due else None
+            ),
             "expert_load": self._agg_expert_loads(records),
             "last_attn": last_d.get("last_attention_weights"),
             "expected_loop_depth": self._avg_optional_scalar(records, "expected_loop_depth"),
@@ -182,11 +207,15 @@ class StepRunner:
             self.histogram_watcher.capture_pre_clip(self.model)
         clip = self.config.grad_clip_norm if self.config.grad_clip_norm > 0 else float("inf")
         g_norm = float(torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip).item())
-        w_sq = sum(float(p.detach().float().pow(2).sum().item()) for p in self.model.parameters())
+        if step == 1 or step % 250 == 0:
+            params = [p.detach() for p in self.model.parameters()]
+            norms = torch._foreach_norm(params, 2.0) if params else []
+            w_norm = float(torch.stack([n.float() for n in norms]).norm().item()) if norms else 0.0
+            self._last_weight_norm = max(w_norm, 1e-12)
         self.scaler.step(self.optimizer), self.scaler.update()
         if self.histogram_watcher is not None and self.histogram_watcher.should_log(step):
             self.histogram_watcher.capture_post_step(self.model)
-        return probe_res, g_norm, min(g_norm, clip), max(math.sqrt(w_sq), 1e-12)
+        return probe_res, g_norm, min(g_norm, clip), self._last_weight_norm
 
     def _lr_multiplier(self, step: int, num_loops: int | None) -> float:
         """Return depth-based and phase-rewarmup LR scaling factor for ``step``."""
@@ -234,7 +263,7 @@ class StepRunner:
         probe_res, grad_norm, eff_norm, weight_norm = self._optimizer_step(
             step, inspect_grads, active_loops=num_loops
         )
-        merged = self._merge_micro_records(records)
+        merged = self._merge_micro_records(records, step=step)
         loop_stats = self.loop_probe.inspect(self.model, merged) if merged.get("loop_act_rms") else {}  # noqa: E501
         if num_loops is not None:
             loop_stats["active_loops"] = float(num_loops)

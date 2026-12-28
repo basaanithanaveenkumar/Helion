@@ -49,6 +49,8 @@ stages:
     fraction: 0.05
   - dataset: the_stack_dedup_python_permissive
     fraction: 0.05
+  - dataset: ultradata_code_l2_py
+    fraction: 0.05
   - dataset: swallow_code_v2
     fraction: 0.05
   - dataset: nemotron_code_concepts
@@ -111,6 +113,8 @@ validation:
   - dataset: starcoderdata_python
     domain: code
   - dataset: the_stack_dedup_python_permissive
+    domain: code
+  - dataset: ultradata_code_l2_py
     domain: code
   - dataset: swallow_code_v2
     domain: code
