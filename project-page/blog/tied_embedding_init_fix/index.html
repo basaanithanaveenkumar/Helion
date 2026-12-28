@@ -83,7 +83,7 @@ nn.init.normal_(self.embedding.weight, mean=0.0, std=0.02)</code></pre>
 <li>Other linear layers and attention/FFN projections still use PyTorch defaults unless explicitly initialized; checking per-layer init scale is worth doing if deeper loops show early activation growth.</li>
 <li>On the RTX 3060 (<code>12 GiB</code>), <code>gracious_black</code> also reached <strong><code>89°C</code></strong> under sustained <code>100%</code> load (<code>155.65 W</code>, <code>1777 MHz</code>). Improve cooling/airflow or lower power limit if running multi-day jobs.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../super_bpe_64k_benchmark/">← Benchmarking Helion&#x27;s 60 GB SuperBPE-64k Tokeniz</a><a href="../tokenizer_and_special_tokens/">Byte-Level BPE, SuperBPE, and Helion&#x27;s 256-Slot  →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../super_bpe_64k_benchmark/">← Benchmarking Helion&#x27;s 60 GB SuperBPE-64k Tokeniz</a><a href="../tiled_linear_cross_entropy/">Tiled Linear Cross-Entropy &amp; Fused z-loss: Savin →</a></nav>
     </article>
   </main>
 </body>
