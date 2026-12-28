@@ -36,9 +36,11 @@ training:
     weight_decay: 0.01
     adamw_lr: 0.0003
   schedule:
-    type: warmup_cosine
-    warmup_fraction: 0.05
-    min_lr_ratio: 0.1
+    type: wsd
+    warmup_fraction: 0.01
+    decay_type: minus_sqrt
+    decay_fraction: 0.15
+    min_lr_ratio: 0.01
   max_steps: null
   num_epochs: 1
   batch_size: 2
