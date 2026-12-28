@@ -142,6 +142,11 @@ class HfTextDataset:
             "source": self.spec.name, "num_bytes": len(text.encode("utf-8")),
         }
 
+    # HF `datasets` infers Arrow schemas from the first JSON chunk. If an optional
+    # nested field is all-null in that chunk, PyArrow locks its type to `null` and
+    # crashes later with `TypeError: Couldn't cast array ... to null` (or hits
+    # `ArrowInvalid: CAPACITY` on oversized lines). We fall back to streaming Python
+    # `json.loads` to avoid Arrow schema inference, while re-raising unrelated errors.
     @staticmethod
     def _is_arrow_json_error(exc: Exception) -> bool:
         """Return True for PyArrow JSON errors recoverable via streaming ``json.loads``."""
@@ -182,6 +187,8 @@ class HfTextDataset:
                         continue
                     if not isinstance(record, dict):
                         continue
+                    # Skip dict records already yielded by `load_dataset` before the
+                    # fallback (or on resume) so documents are never replayed.
                     if row_idx < skip_rows:
                         row_idx += 1
                         continue
