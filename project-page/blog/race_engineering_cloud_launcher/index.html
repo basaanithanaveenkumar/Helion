@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Running Helion Training on Race Engineering GPU Pods (`helion-race`) · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/race_engineering_cloud_launcher.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · TRAIN</p>
+    <h1>Running Helion Training on Race Engineering GPU Pods (`helion-race`)</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Running Helion Training on Race Engineering GPU Pods (`helion-race`)" loading="eager">
+      <h2>Why</h2>
+<p>Training multi-billion-parameter looped Transformers (like <code>helion_8b_elr_looped</code> with <code>seq_len = 8192</code>) is slow on a single 12 GB RTX 3060. <strong>Race Engineering</strong> (<code>raceengineering.ai</code>) offers on-demand H100 (80 GB) and H200 (141 GB) pods over SSH, controlled via the official <code>race-cli</code> package.</p>
+<p>Before this integration, launching on Race required manually looking up slice/template IDs, running <code>race deploy</code>, parsing dynamic SSH ports from <code>race status</code>, running <code>helion-train</code>, downloading checkpoints with <code>scp</code>, and remembering to pause the pod before billing kept running.</p>
+<h2>What</h2>
+<p>Helion now includes a registered <strong><code>&quot;race&quot;</code></strong> launcher mirroring <a href="../../src/helion/cloud/gcp/"><code>src/helion/cloud/gcp/</code></a> and exposed via the <strong><code>helion-race</code></strong> CLI entry point:</p>
+<ul>
+<li><a href="../../src/helion/cloud/race/race_config.py"><code>RaceConfig</code></a> — strict Pydantic YAML config (<code>configs/cloud/race.yaml</code>).</li>
+<li><a href="../../src/helion/cloud/race/race_cli_runner.py"><code>RaceCliRunner</code></a> — subprocess wrapper for <code>race</code>, <code>ssh</code>, and <code>scp</code> with <code>--dry-run</code> support.</li>
+<li><a href="../../src/helion/cloud/race/race_launcher.py"><code>RaceLauncher</code></a> — <code>@LAUNCHERS.register(&quot;race&quot;)</code> with automatic SSH endpoint parsing and <strong>sync-before-pause/terminate</strong> safety.</li>
+<li><a href="../../src/helion/cli/race.py"><code>helion-race</code></a> — thin CLI supporting <code>gpus</code>, <code>templates</code>, <code>storage</code>, <code>deploy</code>, <code>list</code>, <code>status</code>, <code>train</code>, <code>sync</code>, <code>pause</code>, <code>resume</code>, <code>terminate</code>, and <code>stop</code>.</li>
+<li>Unit tests: <code>9 passed in 1.48s</code> (<code>tests/cloud/race/</code> + <code>tests/cli/test_race.py</code>). No live paid Race pod run has been executed yet.</li>
+</ul>
+<hr>
+<h2>How it works</h2>
+<pre><code>flowchart LR
+    A[&quot;race login --key rk_...&quot;] --&gt; B[&quot;helion-race gpus / templates / storage&quot;]
+    B --&gt; C[&quot;helion-race deploy --config configs/cloud/race.yaml&quot;]
+    C --&gt; D[&quot;helion-race status &lt;pod_id&gt;\n(parses ssh -p PORT user@HOST)&quot;]
+    D --&gt; E[&quot;helion-race train --pod-id &lt;pod_id&gt;\n(runs helion-train over SSH)&quot;]
+    E --&gt; F[&quot;helion-race stop --pod-id &lt;pod_id&gt;\n(1. scp sync outputs -&gt; 2. pause/terminate)&quot;]</code></pre>
+<p>Every <code>train</code>, <code>sync</code>, and <code>stop</code> call re-reads the pod&#x27;s current SSH host and port from <code>race status &lt;pod_id&gt;</code>, because Race changes the SSH port whenever a paused pod is resumed.</p>
+<hr>
+<h2>Step-by-step usage guide</h2>
+<pre><code># 1. Install Helion entry points + Race CLI
+uv pip install -e .
+pip install race-cli
+
+# 2. Log in with your Race API key (stored in your OS credential store)
+race login --key rk_xxxxxxxxxxxxxxxxxxxxxxxx
+
+# 3. Discover available GPU slice IDs, templates, and persistent storage volumes
+helion-race gpus       # use SLICE ID (e.g. 17 = H100 80GB, 23 = H200 141GB)
+helion-race templates  # use TEMPLATE ID (e.g. 1 = Jupyter PyTorch)
+helion-race storage    # optional persistent volume ID(s)
+
+# 4. Configure configs/cloud/race.yaml (defaults to helion_8b_elr_looped.yaml)
+
+# 5. Dry-run first (prints exact commands without spending credits)
+helion-race deploy --config configs/cloud/race.yaml --dry-run
+
+# 6. Deploy pod and check status
+helion-race deploy --config configs/cloud/race.yaml
+helion-race list
+helion-race status &lt;pod_id&gt;
+
+# 7. Start training over SSH
+helion-race train --config configs/cloud/race.yaml --pod-id &lt;pod_id&gt;
+
+# 8. Pull checkpoints/logs locally via SCP
+helion-race sync --config configs/cloud/race.yaml --pod-id &lt;pod_id&gt;
+
+# 9. Sync outputs FIRST, then pause (compute billing stops) or terminate
+helion-race stop --config configs/cloud/race.yaml --pod-id &lt;pod_id&gt;
+
+# Later: resume or permanently destroy
+helion-race resume --config configs/cloud/race.yaml --pod-id &lt;pod_id&gt;
+helion-race terminate --config configs/cloud/race.yaml --pod-id &lt;pod_id&gt;</code></pre>
+<hr>
+<h2>Honest limits &amp; open items</h2>
+<ul>
+<li><strong>Not yet tested on a live paid Race pod:</strong> verified with unit tests and <code>--dry-run</code> command generation only.</li>
+<li><strong>Race CLI limitations (upstream):</strong> custom templates (deploy/resume), spot GPU instances, and creating/resizing/deleting persistent storage volumes are not yet supported by <code>race-cli</code> (use the web dashboard or REST API).</li>
+<li><strong>Manual repo setup on the pod:</strong> ensure your SSH public key is added in Race Account Settings and Helion is cloned/installed at <code>remote_repo_dir</code> (default <code>/workspace/Helion</code>) before calling <code>helion-race train</code>.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../pure_bf16_kahan_8bit/">← Pure BF16 Low-Memory Training: Kahan Summation +</a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

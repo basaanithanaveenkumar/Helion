@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pure BF16 Low-Memory Training: Kahan Summation + 8-bit AdamW · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/pure_bf16_kahan_8bit.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Pure BF16 Low-Memory Training: Kahan Summation + 8-bit AdamW</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Pure BF16 Low-Memory Training: Kahan Summation + 8-bit AdamW" loading="eager">
+      <h2>Why</h2>
+<p>Keeping an <code>fp32</code> (32-bit floating point) master copy of every weight costs <strong>4 bytes per parameter</strong> — <code>3.31 GB</code> for <strong>Helion 800M</strong> (<code>827M</code> parameters). If you drop the <code>fp32</code> master copy and train weights directly in <strong><code>bfloat16</code></strong> (Brain Floating Point 16-bit, <strong>2 bytes per parameter</strong>), you immediately save <code>1.65 GB</code>.</p>
+<p>There is a catch: <code>bfloat16</code> only has <strong>7 mantissa bits</strong> (about 2–3 decimal digits of precision). When your learning rate produces a small update like <code>-0.001</code> and adds it to a weight like <code>1.0</code>, <strong><code>bfloat16</code> rounds the update completely away</strong>: <code>1.0 + 0.001 == 1.0</code>. After thousands of steps, learning stalls.</p>
+<h2>What</h2>
+<p>Helion adds optional <strong>Kahan summation</strong> directly inside <strong><code>AdamW8Bit</code></strong> (<code>use_kahan: true</code> in <a href="../../src/helion/training/optimizers/adamw_8bit.py"><code>src/helion/training/optimizers/adamw_8bit.py</code></a>), paired with <a href="../../configs/training/pretrain/helion_800m_pure_bf16_kahan_8bit.yaml"><code>configs/training/pretrain/helion_800m_pure_bf16_kahan_8bit.yaml</code></a>.</p>
+<ul>
+<li><strong>Compensation buffer (<code>comp</code>)</strong>: stores the rounding error left over from each <code>bfloat16</code> weight update in the same dtype as the parameter (<code>2 B/param</code>), so tiny updates accumulate until they are large enough to flip the weight.</li>
+<li><strong>Combined with <code>int8</code> moments (<code>m_q</code>, <code>v_q</code>)</strong>: total static state for <code>helion_800m</code> (<code>827M</code> params) is <strong><code>6.64 GB</code></strong> (<code>bf16</code> weights + <code>bf16</code> grads + <code>bf16</code> <code>comp</code> + <code>int8</code> <code>m, v</code> + <code>fp32</code> scales) — roughly <strong>half</strong> of standard <code>fp32</code> master + <code>fp32</code> AdamW (<code>13.23 GB</code>).</li>
+<li><strong>Safe checkpoint reload</strong>: <code>AdamW8Bit.load_state_dict</code> explicitly restores <code>m_scale</code> and <code>v_scale</code> in <code>float32</code> because PyTorch&#x27;s default <code>Optimizer.load_state_dict</code> casts floating-point state tensors down to <code>param.dtype</code> (<code>bfloat16</code>).</li>
+<li><strong>Status</strong>: Unit-tested logic, <strong>not yet run</strong> for the full 4,500-step <code>helion_800m</code> pretraining ablation.</li>
+</ul>
+<h2>A tiny worked example: why <code>1.0 + 0.001 == 1.0</code> in BF16</h2>
+<p>Near <code>1.0</code>, <code>bfloat16</code> values are spaced by $2^{-7} = 1/128 = 0.0078125$. The halfway point to the next representable number (<code>1.0078125</code>) is <strong><code>0.00390625</code></strong>.</p>
+<h3>Without Kahan summation</h3>
+<table><thead><tr><th>Step</th><th>Expression</th><th>Exact value</th><th>Rounded to <code>bf16</code></th></tr></thead><tbody>
+<tr><td>1</td><td><code>1.0 + 0.001</code></td><td><code>1.001</code></td><td><strong><code>1.0</code></strong> (lost!)</td></tr>
+<tr><td>2</td><td><code>1.0 + 0.001</code></td><td><code>1.001</code></td><td><strong><code>1.0</code></strong> (lost!)</td></tr>
+<tr><td>3</td><td><code>1.0 + 0.001</code></td><td><code>1.001</code></td><td><strong><code>1.0</code></strong> (lost!)</td></tr>
+<tr><td>4</td><td><code>1.0 + 0.001</code></td><td><code>1.001</code></td><td><strong><code>1.0</code></strong> (lost!)</td></tr>
+</tbody></table>
+<p>All four updates vanish.</p>
+<h3>With Kahan summation (<code>comp</code> residual buffer)</h3>
+<table><thead><tr><th>Step</th><th><code>target = w + comp + delta</code></th><th>Rounded <code>w</code> (<code>bf16</code>)</th><th>Saved <code>comp = target - w</code></th></tr></thead><tbody>
+<tr><td>1</td><td><code>1.0 + 0.000 + 0.001 = 1.001</code></td><td><code>1.0000000</code></td><td><code>+0.001</code></td></tr>
+<tr><td>2</td><td><code>1.0 + 0.001 + 0.001 = 1.002</code></td><td><code>1.0000000</code></td><td><code>+0.002</code></td></tr>
+<tr><td>3</td><td><code>1.0 + 0.002 + 0.001 = 1.003</code></td><td><code>1.0000000</code></td><td><code>+0.003</code></td></tr>
+<tr><td>4</td><td><code>1.0 + 0.003 + 0.001 = 1.004</code></td><td><strong><code>1.0078125</code></strong></td><td><strong><code>-0.0038125</code></strong></td></tr>
+</tbody></table>
+<p>On step 4, the accumulated residual crosses <code>0.00390625</code>, the weight actually moves, and the slight overshoot (<code>-0.0038125</code>) is carried forward so the long-term average stays unbiased.</p>
+<h2>How Helion does it</h2>
+<pre><code>flowchart TD
+    P[&quot;param (bf16)&quot;] --&gt; F[&quot;base = param.float()&lt;br/&gt;apply weight decay&quot;]
+    C[&quot;comp residual (bf16)&quot;] --&gt; ADD[&quot;target = base + comp.float() + delta&quot;]
+    F --&gt; ADD
+    D[&quot;delta (fp32)&lt;br/&gt;from 8-bit AdamW&quot;] --&gt; ADD
+    ADD --&gt; RND[&quot;rounded = target.to(bf16)&quot;]
+    RND --&gt; OUTP[&quot;param.copy_(rounded)&quot;]
+    ADD --&gt; ERR[&quot;err = target - rounded.float()&quot;]
+    RND --&gt; ERR
+    ERR --&gt; OUTC[&quot;comp.copy_(err.to(bf16))&quot;]</code></pre>
+<p>In <a href="../../src/helion/training/optimizers/adamw_8bit.py"><code>AdamW8Bit._apply_update</code></a>:</p>
+<pre><code>if use_kahan:
+    comp = state[&quot;comp&quot;]
+    base = param.float()
+    if weight_decay &gt; 0.0:
+        base = base * (1.0 - lr * weight_decay)
+    target = base + comp.float() + delta
+    rounded = target.to(param.dtype)
+    comp.copy_((target - rounded.float()).to(comp.dtype))
+    param.copy_(rounded)
+    return</code></pre>
+<p>And in <strong><code>AdamW8Bit.load_state_dict</code></strong>, there is a subtle PyTorch gotcha: by default, <code>torch.optim.Optimizer.load_state_dict()</code> casts every floating-point tensor inside <code>state</code> to match <code>param.dtype</code>. In pure <code>bfloat16</code> mode, that would silently truncate <code>m_scale</code> and <code>v_scale</code> from <code>float32</code> down to <code>bfloat16</code> on resume! Helion clones the raw <code>m_scale</code> and <code>v_scale</code> tensors before calling <code>super().load_state_dict(state_dict)</code> and restores them as <code>torch.float32</code> afterward (while also enforcing <code>torch.int8</code> for <code>m_q</code> and <code>v_q</code>).</p>
+<h2>Key config (<code>helion_800m_pure_bf16_kahan_8bit.yaml</code>)</h2>
+<pre><code>training:
+  precision: bf16
+  pure_bf16: true
+  use_fp8: false
+  optimizer:
+    type: adamw_8bit
+    lr: 0.0003
+    betas: [0.9, 0.95]
+    eps: 1.0e-8
+    weight_decay: 0.1
+    block_size: 256
+    use_kahan: true
+  max_steps: 4500
+  seq_len: 4096
+  use_gradient_checkpointing: true</code></pre>
+<h2>Honest tradeoff: Kahan <code>bf16</code> vs <code>fp32</code> master weights</h2>
+<table><thead><tr><th>Memory item (<code>helion_800m</code>, <code>827M</code> params)</th><th><code>fp32</code> master + <code>bf16</code> grad + <code>AdamW8Bit</code></th><th>Pure <code>bf16</code> + Kahan + <code>AdamW8Bit</code></th></tr></thead><tbody>
+<tr><td>Weights</td><td>3.31 GB (<code>fp32</code>)</td><td>1.65 GB (<code>bf16</code>)</td></tr>
+<tr><td>Gradients</td><td>1.65 GB (<code>bf16</code>)</td><td>1.65 GB (<code>bf16</code>)</td></tr>
+<tr><td>Kahan <code>comp</code> buffer</td><td>—</td><td>1.65 GB (<code>bf16</code>)</td></tr>
+<tr><td>8-bit <code>m_q, v_q</code> + <code>fp32</code> scales</td><td>1.68 GB</td><td>1.68 GB</td></tr>
+<tr><td><strong>Static total</strong></td><td><strong>6.64 GB</strong></td><td><strong>6.64 GB</strong></td></tr>
+</tbody></table>
+<p>Look closely at that table — <strong>it is an honest tradeoff</strong>:</p>
+<ul>
+<li><strong>Same static byte count as <code>fp32</code> master + <code>bf16</code> grad</strong> (<code>4 + 2 = 2 + 2 + 2</code> bytes per param)! Kahan summation only beats <code>fp32</code> master weights on <strong>memory</strong> when you would otherwise have kept <code>fp32</code> <strong>gradients</strong> too (<code>8.30 GB</code> vs <code>6.64 GB</code>), or when you share the <code>bf16</code> forward weight buffer directly without keeping a second <code>bf16</code> cast copy during autocast.</li>
+<li><strong>No extra <code>fp32 -&gt; bf16</code> weight cast on every forward pass</strong>: because <code>param</code> is already <code>bfloat16</code>, pure <code>bf16</code> avoids allocating transient <code>bf16</code> weight copies during forward/backward.</li>
+<li><strong>Higher precision floor for tiny residuals</strong>: <code>comp</code> stores its <em>own</em> exponent separately from <code>param</code>, so very small residuals can retain relative precision even when <code>|comp| &lt;&lt; |param|</code>.</li>
+<li><strong>Not yet benchmarked end-to-end</strong>: The 4,500-step <code>helion_800m</code> comparison between <code>pure_bf16: false</code> and <code>pure_bf16: true</code> + Kahan has not been executed yet.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../progressive_layer_training/">← Progressive Layer-by-Layer Training in Helion</a><a href="../race_engineering_cloud_launcher/">Running Helion Training on Race Engineering GPU  →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

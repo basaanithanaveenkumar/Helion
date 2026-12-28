@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alternating Mixed-Depth Looping (`k = 1..4`) and Faster Convergence in Helion · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/elr_mixed_depth_loop_schedule.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Alternating Mixed-Depth Looping (`k = 1..4`) and Faster Convergence in Helion</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Alternating Mixed-Depth Looping (`k = 1..4`) and Faster Convergence in Helion" loading="eager">
+      <h2>Why</h2>
+<p>A <strong>looped Transformer</strong> runs the same middle stack of layers (<code>core</code>) more than once before producing a prediction. That saves parameters — you get extra effective depth without storing extra weights — but it creates two training problems:</p>
+<ol>
+<li><strong>Shock at depth changes:</strong> if a model trains only with <code>k = 1</code> pass through <code>core</code> and suddenly jumps to <code>k = 4</code> passes at full learning rate (LR), the hidden states change scale and the gradient norm spikes.</li>
+<li><strong>Slow, noisy single-GPU steps:</strong> running <code>k = 4</code> passes on every step takes much longer and uses more Video Random Access Memory (VRAM) than <code>k = 1</code>, especially on a single 12 GB RTX 3060.</li>
+</ol>
+<h2>What</h2>
+<p>Helion&#x27;s <a href="../../configs/training/pretrain/helion_800m_elr_looped_bf16_muon8bit.yaml"><code>configs/training/pretrain/helion_800m_elr_looped_bf16_muon8bit.yaml</code></a> pairs the <strong><code>5 + 10 + 4 = 19L</code> tied-embedding ELR</strong> (Explicit Loop Routing / conditioned recurrent core) model (<strong><code>764,484,864</code></strong> unique parameters) with an <strong>alternating mixed-depth schedule</strong> implemented in <a href="../../src/helion/training/engine/step_runner.py"><code>StepRunner</code></a>:</p>
+<ul>
+<li><strong>Alternating 500-step phases</strong> between pure <code>k = 1</code> and uniform <code>k ∈ {1, 2, 3, 4}</code>.</li>
+<li><strong>Phase re-warmup</strong> (<code>0.1× → 1.0×</code> over 100 steps) at the start of every mixed-depth phase to smooth the transition.</li>
+<li><strong>Depth-based LR scaling</strong> (<code>1 / √k</code>) so deeper loops take smaller, steadier steps.</li>
+<li><strong>Truncated Backpropagation Through Time (BPTT) = 2</strong> so gradients only flow through the last 2 loop passes when <code>k = 3</code> or <code>k = 4</code>.</li>
+</ul>
+<p>On the RTX 3060 (<code>12 GiB</code>, Docker FlashAttention-2, <code>seq_len = 4096</code>, <code>pure_bf16: false</code>, <code>muon_8bit</code>), the <code>5 + 10 + 4 = 19L</code> tied model peaks at <strong><code>11,167.0 MB</code>–<code>11,326.4 MB</code></strong> (for <code>5+9+5</code> and <code>4+10+5</code> respectively in our 2-micro-batch + optimizer-step probe). Note: a full multi-thousand-step convergence run on the <code>5 + 10 + 4</code> layout has <strong>not</strong> been measured yet.</p>
+<hr>
+<h2>A tiny worked example first</h2>
+<p>Imagine studying a hard textbook chapter (<code>core</code>):</p>
+<ul>
+<li>On <strong>easy practice rounds</strong> (Phase 0), you read the chapter <strong>once</strong> (<code>k = 1</code>).</li>
+<li>On <strong>deep practice rounds</strong> (Phase 1), for each problem you flip a 4-sided die and read the chapter <strong>1, 2, 3, or 4 times</strong> (<code>k ∈ {1, 2, 3, 4}</code>).</li>
+<li>Each time you switch back to deep practice rounds, you <strong>ease in slowly</strong> for the first 100 problems (10% step size ramping up to 100%) instead of sprinting on problem 1.</li>
+<li>Whenever you read the chapter <code>4</code> times instead of <code>1</code>, you take a <strong>half-size</strong> learning step (<code>1 / √4 = 0.50×</code>), because the repeated layer weights accumulate updates from more passes.</li>
+</ul>
+<p>That is the entire schedule.</p>
+<hr>
+<h2>How <code>k = 1..4</code> runs across steps in a full run</h2>
+<p>Settings in <a href="../../configs/training/pretrain/helion_800m_elr_looped_bf16_muon8bit.yaml#L52-L60"><code>helion_800m_elr_looped_bf16_muon8bit.yaml</code></a> drive <a href="../../src/helion/training/engine/step_runner.py#L48-L63"><code>StepRunner._select_num_loops</code></a> and <a href="../../src/helion/training/engine/step_runner.py#L174-L189"><code>StepRunner._lr_multiplier</code></a>:</p>
+<pre><code>flowchart LR
+    P0A[&quot;Steps 1–500 (Phase 0)\nAlways k = 1\nGlobal warmup 0 → 1.0×&quot;] --&gt; P1A[&quot;Steps 501–1000 (Phase 1)\nUniform k ∈ {1, 2, 3, 4}\nRe-warmup 0.1× → 1.0× (steps 501–600)&quot;]
+    P1A --&gt; P0B[&quot;Steps 1001–1500 (Phase 0)\nAlways k = 1\nFull base LR (1.0×)&quot;]
+    P0B --&gt; P1B[&quot;Steps 1501–2000 (Phase 1)\nUniform k ∈ {1, 2, 3, 4}\nRe-warmup 0.1× → 1.0× (steps 1501–1600)&quot;]
+    P1B --&gt; R[&quot;Repeats until 1 epoch ends\n(max_steps: null)&quot;]</code></pre>
+<h3>1. Alternating 500-step phases</h3>
+<p>Config: <code>mixed_depth_mode: alternating</code>, <code>mixed_depth_phase_steps: 500</code>, <code>mixed_depth_k1_prob: null</code>.</p>
+<pre><code>phase = ((step - 1) // 500) % 2
+if phase == 0:
+    return 1                      # pure k = 1
+return rng.randint(1, max_loops)  # uniform {1, 2, 3, 4}</code></pre>
+<ul>
+<li><strong>Phase 0</strong> (steps <code>1–500</code>, <code>1001–1500</code>, <code>2001–2500</code>, …): always <strong><code>k = 1</code></strong>.</li>
+<li><strong>Phase 1</strong> (steps <code>501–1000</code>, <code>1501–2000</code>, <code>2501–3000</code>, …): uniform random <strong><code>k ∈ {1, 2, 3, 4}</code></strong> (<code>25%</code> each).</li>
+<li>One value of <code>k</code> is picked per <strong>optimizer step</strong> and reused across all <code>17</code> micro-batches (<code>grad_accum_steps: 17</code>), so gradients are averaged cleanly over identical depth.</li>
+<li>Repeats until the end of the 1-epoch dataset (<code>max_steps: null</code>).</li>
+</ul>
+<h3>2. Effective learning-rate multiplier on every step</h3>
+<p>Three multipliers combine:</p>
+<ol>
+<li><strong>Global warmup (<code>warmup_steps: 500</code>):</strong> ramps base LR linearly <code>0 → 1.0×</code> over steps <code>1–500</code>. Because <code>max_steps: null</code>, there is no cosine decay schedule — base LR stays at <code>1.0×</code> after step <code>500</code>.</li>
+<li><strong>Phase re-warmup (<code>phase_rewarmup_steps: 100</code>, <code>phase_rewarmup_start_scale: 0.1</code>):</strong> at the start of every odd phase (<code>501–600</code>, <code>1501–1600</code>, …), multiplies LR linearly from <code>0.1× → 1.0×</code> over 100 steps to smooth the <code>k = 1 → {1..4}</code> transition.</li>
+<li><strong>Depth LR scaling (<code>depth_lr_scaling: inv_sqrt_k</code>):</strong> divides LR by $\sqrt{k}$ whenever <code>k &gt; 1</code>:</li>
+</ol>
+<table><thead><tr><th>Active depth <code>k</code></th><th><code>inv_sqrt_k</code> multiplier</th><th>Example at step <code>501</code> (re-warmup <code>0.109×</code>)</th><th>Example at step <code>700</code> (after re-warmup)</th></tr></thead><tbody>
+<tr><td><code>k = 1</code></td><td><code>1.00×</code></td><td><code>0.109×</code></td><td><code>1.00×</code></td></tr>
+<tr><td><code>k = 2</code></td><td><code>0.71×</code></td><td><code>0.077×</code></td><td><code>0.71×</code></td></tr>
+<tr><td><code>k = 3</code></td><td><code>0.58×</code></td><td><code>0.063×</code></td><td><code>0.58×</code></td></tr>
+<tr><td><code>k = 4</code></td><td><code>0.50×</code></td><td><code>0.055×</code></td><td><code>0.50×</code></td></tr>
+</tbody></table>
+<h3>3. Backpropagation depth (<code>truncated_bptt_steps: 2</code>)</h3>
+<p>During the forward pass, <code>core</code> always runs all <code>k</code> loop iterations. During the backward pass:</p>
+<ul>
+<li><strong><code>k = 1</code> or <code>k = 2</code>:</strong> gradients flow through <strong>all <code>k</code></strong> loop passes of <code>core</code>.</li>
+<li><strong><code>k = 3</code> or <code>k = 4</code>:</strong> gradients only backpropagate through the <strong>last 2</strong> loop passes of <code>core</code>. The earlier passes are detached, capping both peak VRAM and exponential gradient amplification through shared weights.</li>
+</ul>
+<hr>
+<h2>Practical ways to train and converge faster</h2>
+<p>These are concrete levers ordered from lowest risk to biggest tradeoff:</p>
+<h3>Throughput (wall-clock speed)</h3>
+<ol>
+<li><strong>Verify <code>DataLoader</code> / <code>RollingProducer</code> keeps GPU utilization near 100%:</strong> because <code>RollingProducer</code> runs in a spawned process, check <code>nvidia-smi</code> during Phase 0 (<code>k = 1</code>), which drains shards fastest.</li>
+<li><strong>Use <code>pure_bf16: true</code> if you can accept the precision tradeoff:</strong> on the RTX 3060, dropping <code>fp32</code> master weights frees ~2–3 GB VRAM and eliminates <code>fp32 ↔ bf16</code> casts, allowing a higher micro-batch or full <code>seq_len = 8192</code>. (It is intentionally kept <code>false</code> in <code>helion_800m_elr_looped_bf16_muon8bit.yaml</code> for mixed-precision stability.)</li>
+<li><strong>Avoid <code>torch.compile</code> on dynamic-loop <code>GraphModule</code> without refactoring:</strong> in our RTX 3060 probe, <code>torch.compile(model)</code> hit <code>cache_size_limit = 8</code> inside <code>GraphModule._run_node</code>, gave <strong>0 MB</strong> VRAM savings, and <code>&lt;1%</code> speedup.</li>
+<li><strong>Right-size <code>grad_accum_steps</code>:</strong> larger accumulation reduces how often <code>Muon8Bit</code>&#x27;s Newton-Schulz orthogonalization runs per token seen. At <code>seq_len = 4096</code> and <code>grad_accum_steps = 17</code>, one optimizer step processes <strong><code>69,632</code> tokens</strong>.</li>
+</ol>
+<h3>Convergence (loss quality per step)</h3>
+<ol>
+<li><strong>Add a finite <code>max_steps</code> (or cooldown) so cosine LR decay actually runs:</strong> with <code>max_steps: null</code>, LR stays flat forever after warmup. Even a simple final cooldown (<code>10–15%</code> of total steps decaying to <code>0.1×</code>) usually drops validation loss significantly.</li>
+<li><strong>Shorten or soften the Phase 0 / Phase 1 alternation once stable:</strong> alternating back to pure <code>k = 1</code> for 500 steps repeatedly pauses <code>EntryModulation</code> training on <code>k = 2..4</code>. Once <code>k = 2..4</code> is stable, switching to <code>mixed_depth_mode: warmup_then_sample</code> (or setting a modest <code>mixed_depth_k1_prob: 0.4</code> inside Phase 1) exposes the model to deep loops more continuously.</li>
+<li><strong>Tune <code>phase_rewarmup_steps</code> only if loss spikes:</strong> <code>100</code> steps (<code>20%</code> of a 500-step phase) is safe and conservative; if step <code>501</code> and <code>1501</code> stay smooth with low <code>grad_norm</code>, lowering it to <code>50</code> steps gives the model more time at full LR in each odd phase.</li>
+<li><strong>Enable per-<code>k</code> validation on a static <code>val_cache_dir</code>:</strong> comparing <code>val/k1/loss</code> through <code>val/k4/loss</code> (plus <code>domain_perplexity/<em></code> and <code>pos_loss/</em></code>) tells you immediately whether extra loops are genuinely helping over <code>k = 1</code>.</li>
+<li><strong>Keep <code>z_loss_coeff</code> at <code>0.0</code> only while logits stay bounded:</strong> on 12 GB at <code>seq_len = 4096, k = 4</code>, even chunked <code>ZLoss</code> OOM&#x27;d. On larger GPUs (or shorter <code>seq_len</code>), re-enabling <code>z_loss_coeff: 1e-4</code> helps prevent late-run logit drift.</li>
+</ol>
+<hr>
+<h2>Limits and open items</h2>
+<ul>
+<li>The <code>5 + 10 + 4 = 19L</code> tied config (<code>764.48M</code> unique params) has <strong>not</strong> yet completed a full multi-thousand-step convergence run; the convergence recommendations above are engineering guidance based on our earlier divergence diagnosis (<code>lr = 0.02</code> flat with <code>grad_accum_steps = 1</code>), not measured A/B curves for <code>5 + 10 + 4</code>.</li>
+<li>Validation skipping is still active when <code>use_rolling_cache: true</code> in <code>src/helion/cli/train.py</code>, so per-<code>k</code> validation logs require a static <code>val_cache_dir</code> or removing that guard.</li>
+<li><code>checkpoint_every_n_layers</code> in <code>GraphModule</code> currently only skips checkpointing inside <code>nn.ModuleList</code> or plain <code>loop</code> nodes, not inside <code>ElrLoopRunner</code> — setting it to <code>2</code> gave identical VRAM and step time on this model.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_muon_8bit/">← BF16 + 8-bit Muon: Quantized Momentum + 8-bit Au</a><a href="../fill_in_the_middle_fim/">Fill-in-the-Middle (FIM) Code Formatting in Heli →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

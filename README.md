@@ -64,5 +64,7 @@ docker run --rm --gpus all --ipc=host \
 ```
 
 ## Links
+- **Project Page:** [basaanithanaveenkumar.github.io/Helion](https://basaanithanaveenkumar.github.io/Helion/)
+- **Playbook:** [Helion Training Playbook (Google Doc)](https://docs.google.com/document/d/1J36v5OlIcsdCWuZdQMEieKGSAC13t55viilkngFRiYA/edit?usp=sharing)
 - **Guides:** [Creating Configs](docs/guides/creating_configs.md) · [Colab CLI](docs/guides/colab_cli.md) · [Training Parameters](docs/training_parameters.md) · [Datasets](docs/datasets.md)
 - **Docs:** [Blog Index](docs/blog/index.md) · [Changelog](CHANGELOG.md) · [Notices](NOTICE.md) · [Rules](AGENTS.md)

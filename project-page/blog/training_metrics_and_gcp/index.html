@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lean bf16 Training, Config-Driven Metrics, Gradient Probes, and GCP Launch · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/training_metrics_and_gcp.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · TRAIN</p>
+    <h1>Lean bf16 Training, Config-Driven Metrics, Gradient Probes, and GCP Launch</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Lean bf16 Training, Config-Driven Metrics, Gradient Probes, and GCP Launch" loading="eager">
+      <h2>Why</h2>
+<p>Pretraining fails silently in dozens of ways: a broken backward graph, a slow DataLoader stall, an attention-logit spike, dead MoE experts, or losing hours of GPU progress on a preempted cloud VM. You want a trainer small enough to read in one sitting, observable enough to catch issues on step 1, and safe enough to download outputs before tearing down a cloud GPU.</p>
+<h2>What</h2>
+<p>Helion delivers:</p>
+<ul>
+<li>A lean mixed-precision <code>Trainer</code> + <code>StepRunner</code> (<code>bf16</code> default, <code>fp16</code>, <code>fp32</code>; no FP8/FP4) with exact resume (<code>latest.pt</code>, <code>step_XXXXXXX.pt</code>, <code>best_*.pt</code>, <code>resolved_config.yaml</code>, <code>weights_only=True</code>-safe RNG state).</li>
+<li>A config-driven <code>MetricSuite</code> (<code>configs/metrics/pretrain.yaml</code>) backed by <strong>20 registered metrics</strong> in <code>METRICS</code>, explicitly routing each metric to console/<code>train.log</code> and/or TensorBoard.</li>
+<li>Background <strong>NVML</strong> GPU utilization polling (<code>GpuUtilization</code>) on a daemon thread so GPU logging never stalls training steps.</li>
+<li><code>GradientFlowProbe</code> (raises <code>GradientFlowError</code> when <code>strict=True</code> and any trainable parameter has <code>grad=None</code>) plus three registered Matplotlib plots (<code>gradient_flow_plot</code>, <code>training_curves_plot</code>, <code>attention_map_plot</code>).</li>
+<li><code>GcpLauncher</code> (<code>helion-cloud</code>) for Spot/on-demand Google Cloud GPU VMs with mandatory <strong>sync-before-stop</strong> artifact safety.</li>
+</ul>
+<h3>Real RTX 3060 <code>bf16</code> Smoke Run &amp; Resume Results</h3>
+<p>Command: <code>helion-train --config configs/training/smoke.yaml --max-steps 50</code>, followed by <code>--resume outputs/runs/smoke/latest.pt --max-steps 80</code> (<code>helion_smoke.yaml</code>, <code>seq_len=256</code>, <code>batch_size=4</code>, <code>grad_accum_steps=2</code>, local synthetic packed cache, NVIDIA GeForce RTX 3060 12 GB):</p>
+<table><thead><tr><th>Step</th><th>Train Bits/Byte</th><th>Grad Norm</th><th>Non-Finite</th><th>Tokens/Sec</th><th>Peak VRAM (MB)</th><th>Val Loss</th><th>Val Perplexity</th><th>Val Error Rate</th></tr></thead><tbody>
+<tr><td>10</td><td>3.02194</td><td>1.51225</td><td>0</td><td>11,359.6</td><td>726.08</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>20</td><td>1.11537</td><td>1.15130</td><td>0</td><td>18,189.5</td><td>726.08</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>30</td><td>0.64637</td><td>0.58016</td><td>0</td><td>18,156.5</td><td>726.08</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>40</td><td>0.46872</td><td>0.43090</td><td>0</td><td>18,344.0</td><td>726.08</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>50</td><td>0.46297</td><td>0.35889</td><td>0</td><td>18,719.4</td><td>726.08</td><td>1.13806</td><td>3.12071</td><td>0.33705</td></tr>
+<tr><td>60 <em>(resumed)</em></td><td>0.39204</td><td>0.30581</td><td>0</td><td>11,493.5</td><td>726.18</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>70 <em>(resumed)</em></td><td>0.37687</td><td>0.32302</td><td>0</td><td>17,120.0</td><td>726.18</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>80 <em>(resumed)</em></td><td>0.38178</td><td>0.31428</td><td>0</td><td>16,374.7</td><td>726.18</td><td>0.96219</td><td>2.61743</td><td>0.28130</td></tr>
+</tbody></table>
+<p><em>Notice:</em> Resuming from <code>latest.pt</code> started cleanly at <strong>step 50</strong>, kept peak VRAM flat at <strong>726.2 MB</strong>, logged <strong>0 non-finite events</strong>, and lowered validation loss from <code>1.138</code> to <code>0.962</code> (with per-domain validation tracking: code <code>0.882</code>, english <code>0.954</code>, math <code>1.418</code> at step 80).</p>
+<h2>Ideas from Scratch</h2>
+<h3>1. Why Mixed Precision Defaults to <code>bf16</code></h3>
+<p><strong>Brain Floating Point 16 (<code>bf16</code>)</strong> uses the same exponent range as <code>fp32</code>, so values rarely overflow or underflow—meaning you get faster Tensor Core math and half the activation memory <em>without</em> needing a loss scaler. <code>fp16</code> (with <code>GradScaler</code>) and <code>fp32</code> stay selectable in YAML (<code>precision: bf16 | fp16 | fp32</code>).</p>
+<h3>2. Config-Driven Metrics (Console vs TensorBoard)</h3>
+<p>Printing 20 numbers every step buries warnings. <code>configs/metrics/pretrain.yaml</code> registers every metric and explicitly marks <code>log_console</code> vs <code>log_tensorboard</code>:</p>
+<ul>
+<li><strong>Quality (5):</strong> <code>bits_per_byte</code> <em>(console+TB)</em>, <code>perplexity</code>, <code>next_token_error_rate</code>, <code>domain_loss</code>, <code>mtp_offset_loss</code>.</li>
+<li><strong>Diagnostics (9):</strong> <code>gradient_norm</code> <em>(console+TB)</em>, <code>non_finite_count</code> <em>(console+TB)</em>, <code>update_to_weight_ratio</code>, <code>learning_rate</code>, <code>loss_spike</code>, <code>attention_logit_max</code>, <code>activation_stats</code>, <code>expert_load</code>, <code>domain_mix</code>.</li>
+<li><strong>Performance (6):</strong> <code>throughput</code> <em>(console+TB)</em>, <code>peak_memory</code> <em>(console+TB)</em>, <code>data_loader_wait</code>, <code>tokens_seen</code>, <code>estimated_flops</code>, <code>gpu_utilization</code> (daemon <strong>NVML</strong> thread; no-op without GPU).</li>
+</ul>
+<h3>3. Checkpointing &amp; Sync-Before-Stop GCP Safety</h3>
+<p><code>CheckpointManager</code> writes atomic temp-file checkpoints every <code>save_every_steps</code> (default <code>10,000</code>), updates <code>latest.pt</code> and <code>resolved_config.yaml</code>, and saves <code>best_&lt;metric&gt;.pt</code> whenever a tracked validation metric improves (<code>val/next_token_error_rate</code>, <code>val/loss</code>, per-domain losses). NumPy RNG state is serialized as pure Python lists so PyTorch 2.6+ <code>weights_only=True</code> loading works without unsafe pickle globals.</p>
+<pre><code>flowchart LR
+    L[&quot;helion-cloud launch&quot;] --&gt; C[&quot;gcloud compute instances create (Spot/On-Demand)&quot;]
+    C --&gt; T[&quot;gcloud compute ssh (helion-train, streaming output)&quot;]
+    T --&gt;|Finish or SIGINT/SIGTERM| P1[&quot;1. Push outputs/runs -&gt; GCS&quot;]
+    P1 --&gt; P2[&quot;2. Pull GCS -&gt; local outputs/runs&quot;]
+    P2 --&gt;|Only if sync succeeded| D[&quot;3. Delete or stop VM&quot;]</code></pre>
+<p><em>Notice:</em> On <code>stop</code> or <code>SIGINT</code>/<code>SIGTERM</code>, the signal handler only raises <code>KeyboardInterrupt</code> (no re-entrant I/O). Cleanup runs <code>sync()</code> first and <strong>refuses to delete or stop the VM</strong> if syncing raises <code>CloudToolError</code>, protecting your checkpoints and logs.</p>
+<h2>Limitations &amp; Open Work</h2>
+<ul>
+<li>No live GCP VM was launched (to avoid spending cloud credits); <code>helion-cloud</code> is verified via <code>--dry-run</code> and mocked subprocess tests.</li>
+<li>Google Colab launching is deferred out of scope per project plan.</li>
+<li><code>TrainConfig.use_compile</code> and <code>TrainConfig.task_evals</code> are validated in config; automatic <code>torch.compile</code> and <code>lm-eval</code> checkpoint triggers are not yet wired inside <code>Trainer</code>.</li>
+<li><code>EstimatedFlops</code> currently uses total trainable parameters rather than sparse MoE active parameters per token.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../tokenizer_and_special_tokens/">← Byte-Level BPE, SuperBPE, and Helion&#x27;s 256-Slot </a><span></span></nav>
+    </article>
+  </main>
+</body>
+</html>

@@ -84,6 +84,7 @@ class TrainConfig(StrictModel):
     progressive_layer_training: ProgressiveLayerConfig = Field(
         default_factory=ProgressiveLayerConfig
     )
+    histogram_every_steps: int = Field(default=500, ge=0)
     strict_grad_flow: bool = True
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)

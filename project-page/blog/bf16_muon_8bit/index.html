@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BF16 + 8-bit Muon: Quantized Momentum + 8-bit Auxiliary AdamW · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/bf16_muon_8bit.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>BF16 + 8-bit Muon: Quantized Momentum + 8-bit Auxiliary AdamW</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="BF16 + 8-bit Muon: Quantized Momentum + 8-bit Auxiliary AdamW" loading="eager">
+      <h2>Why</h2>
+<p><strong>Muon</strong> (MomentUm Orthogonalized by Newton-Schulz) often converges faster than AdamW on 2D hidden-layer weight matrices, and it already saves state compared to AdamW: instead of storing two moment buffers (<code>m</code> and <code>v</code>), Muon stores only <strong>one</strong> momentum buffer (<code>m</code>) for 2D+ matrix weights.</p>
+<p>Still, on a large model, keeping that momentum buffer in full precision adds up, and Muon still needs an auxiliary <strong>AdamW</strong> optimizer for non-matrix parameters (embeddings, normalization layers, biases, and output heads). Putting <strong>both</strong> Muon&#x27;s momentum buffer and the auxiliary AdamW states into <strong>8-bit blockwise <code>int8</code></strong> cuts optimizer memory even further.</p>
+<h2>What</h2>
+<p>Helion&#x27;s planned 8-bit Muon setup pairs <strong><code>Muon8Bit</code></strong> with <a href="../../configs/training/pretrain/helion_800m_bf16_muon8bit.yaml"><code>configs/training/pretrain/helion_800m_bf16_muon8bit.yaml</code></a>, directly inspired by <a href="https://github.com/bitsandbytes-foundation/bitsandbytes/issues/1973"><code>bitsandbytes</code> issue #1973</a> (<code>theblackcat102/bitsandbytes</code>, <code>feature/muon</code> branch, <strong>MIT license</strong>).</p>
+<ul>
+<li><strong>Local permissive vendor packages</strong>: this branch brings in <strong><code>ext_pkgs/bitsandbytes</code></strong> and <strong><code>thirdparty/grokfast</code></strong> (both <strong>MIT</strong>-licensed, commercial-friendly).</li>
+<li><strong>Upstream reference numbers from <code>bitsandbytes</code> issue #1973</strong> (NOT Helion runs):</li>
+<li>Model: <strong><code>Qwen3-4B-Base</code></strong> in <code>bf16</code>, <strong>50 training steps</strong>.</li>
+<li>Allocated memory: <strong><code>13.63 GB</code></strong> (8-bit Muon) vs <strong><code>23.73 GB</code></strong> (baseline), a <strong><code>−43%</code></strong> reduction.</li>
+<li>Peak memory: <strong><code>−26%</code></strong>.</li>
+<li><strong>Design</strong>: 8-bit quantized momentum buffer + <strong>Newton-Schulz</strong> orthogonalization for 2D+ hidden weight matrices, and <strong>8-bit AdamW</strong> (<code>m_q</code>, <code>v_q</code> in <code>int8</code>) for embeddings, norms, biases, and heads.</li>
+<li><strong>Status</strong>: No Helion <code>helion_800m_bf16_muon8bit</code> pretraining benchmark has been executed yet.</li>
+</ul>
+<h2>A tiny worked example: what Newton-Schulz orthogonalization does</h2>
+<p>Suppose a gradient matrix $G$ is nearly rank-1 — one direction is huge and another is tiny:</p>
+<p>$$</p>
+<p>G = \begin{bmatrix} 10 &amp; 0 \\ 0 &amp; 0.1 \end{bmatrix}</p>
+<p>$$</p>
+<p>A standard SGD/momentum step pushes weights almost exclusively along the first direction (<code>10</code>) and barely moves the second (<code>0.1</code>).</p>
+<p><strong>Newton-Schulz orthogonalization</strong> normalizes $G$ so its largest singular value is $\le 1$, then applies a short <strong>quintic polynomial</strong> update (5 iterations in Helion&#x27;s <a href="../../src/helion/training/optimizers/muon.py"><code>Muon</code></a>):</p>
+<p>$$</p>
+<p>X_{k+1} = a X_k + (b\, X_k X_k^\top + c\, (X_k X_k^\top)^2)\, X_k, \qquad (a, b, c) = (3.4445,\; -4.7750,\; 2.0315)</p>
+<p>$$</p>
+<p>That iteration pulls all singular values toward <strong><code>1</code></strong>, turning $G$ into an approximately orthogonal matrix close to:</p>
+<p>$$</p>
+<p>\text{ortho}(G) \approx \begin{bmatrix} 1 &amp; 0 \\ 0 &amp; 1 \end{bmatrix}</p>
+<p>$$</p>
+<p>Every informative direction gets a balanced step size without needing a per-parameter second moment <code>v</code> buffer.</p>
+<h2>How Helion splits parameters in <code>Muon8Bit</code></h2>
+<pre><code>flowchart TD
+    P[&quot;Model parameters&quot;] --&gt; Split{&quot;2D+ hidden weight matrix?&lt;br/&gt;(not embed / lm_head / norm / bias)&quot;}
+    Split --&gt;|Yes: use_muon=True| DeqM[&quot;Dequantize momentum buffer m_q (int8)&lt;br/&gt;using fp32 block scale&quot;]
+    DeqM --&gt; Mom[&quot;Nesterov momentum update&quot;]
+    Mom --&gt; QM[&quot;Re-quantize m -&gt; m_q (int8)&quot;]
+    Mom --&gt; NS[&quot;5-step quintic Newton-Schulz&lt;br/&gt;(in bfloat16)&quot;]
+    NS --&gt; StepM[&quot;Decoupled weight decay +&lt;br/&gt;orthogonalized step&quot;]
+    Split --&gt;|No: embed / head / norm / bias| A8[&quot;8-bit Auxiliary AdamW&lt;br/&gt;(m_q, v_q in int8 + fp32 scales)&quot;]
+    A8 --&gt; StepA[&quot;Bias-corrected AdamW step&quot;]</code></pre>
+<p>Why keep <code>embed</code>, <code>lm_head</code>, norms, and biases on 8-bit AdamW instead of Muon?</p>
+<ul>
+<li><strong>1D tensors</strong> (norms, biases) are not matrices, so orthogonalization does not apply.</li>
+<li><strong>Embeddings and <code>lm_head</code></strong> have very sparse, frequency-skewed token gradients where AdamW&#x27;s per-coordinate adaptive scaling handles rare tokens better than matrix orthogonalization.</li>
+</ul>
+<h2>State bytes per parameter (comparison)</h2>
+<table><thead><tr><th>Optimizer</th><th>2D+ hidden matrices</th><th>Auxiliary params (<code>embed</code>, <code>lm_head</code>, norms)</th></tr></thead><tbody>
+<tr><td>Standard <code>fp32</code> AdamW</td><td><code>8 B/param</code> (<code>m, v</code> in <code>fp32</code>)</td><td><code>8 B/param</code> (<code>m, v</code> in <code>fp32</code>)</td></tr>
+<tr><td><code>AdamW8Bit</code> (<code>block_size=256</code>)</td><td><code>2.03 B/param</code> (<code>m_q, v_q</code> in <code>int8</code> + scales)</td><td><code>2.03 B/param</code> (<code>m_q, v_q</code> in <code>int8</code> + scales)</td></tr>
+<tr><td>Standard <code>Muon</code> (<code>fp32</code> mom + <code>fp32</code> AdamW)</td><td><code>4 B/param</code> (<code>m</code> in <code>fp32</code>)</td><td><code>8 B/param</code> (<code>m, v</code> in <code>fp32</code>)</td></tr>
+<tr><td><strong><code>Muon8Bit</code> (<code>int8</code> mom + <code>AdamW8Bit</code>)</strong></td><td><strong><code>1.02 B/param</code></strong> (<code>m_q</code> in <code>int8</code> + scale)</td><td><strong><code>2.03 B/param</code></strong> (<code>m_q, v_q</code> in <code>int8</code> + scales)</td></tr>
+</tbody></table>
+<p><em>(Per-block <code>fp32</code> scale overhead at <code>block_size=256</code> is <code>4 B / 256 ≈ 0.016 B/param</code> per quantized buffer.)</em></p>
+<h2>Local third-party packages on this branch</h2>
+<ul>
+<li><strong><code>ext_pkgs/bitsandbytes</code></strong> (<code>MIT</code> license): local checkout used as the reference for 8-bit quantized optimizer kernels and the <code>feature/muon</code> work discussed in issue #1973.</li>
+<li><strong><code>thirdparty/grokfast</code></strong> (<code>MIT</code> license): local checkout of the Grokfast gradient-filtering utility, kept separate from core Helion training code.</li>
+</ul>
+<h2>Honest limits</h2>
+<ul>
+<li><strong>Upstream numbers are not Helion numbers:</strong> The <code>13.63 GB</code> vs <code>23.73 GB</code> allocated (<code>−43%</code>) and <code>−26%</code> peak figures come directly from <strong><code>bitsandbytes</code> issue #1973</strong> on <strong><code>Qwen3-4B-Base</code></strong> (<code>bf16</code>, 50 steps). Helion has <strong>not</strong> measured <code>helion_800m_bf16_muon8bit</code> yet.</li>
+<li><strong>No quality parity claim yet:</strong> 8-bit momentum quantization plus 5-step <code>bfloat16</code> Newton-Schulz iterations can interact with MoE routing and long-horizon pretraining stability; controlled 4,500-step ablations against <code>AdamW8Bit</code> and <code>Muon</code> are still pending.</li>
+<li><strong>Config &amp; class rollout:</strong> <code>helion_800m_bf16_muon8bit.yaml</code> and <code>Muon8Bit</code> are tracked on <code>feat/muon8bit-ext-pkgs-and-blogs</code> and require verification tests before full pretraining runs.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_adamw_8bit/">← BF16 + 8-bit AdamW: Shrinking Optimizer State 4×</a><a href="../elr_mixed_depth_loop_schedule/">Alternating Mixed-Depth Looping (`k = 1..4`) and →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

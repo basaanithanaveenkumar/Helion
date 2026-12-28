@@ -1,6 +1,12 @@
 # Helion Engineering Blog
 
-Plain-language posts explaining every major Helion subsystem from scratch, with design justifications, Mermaid diagrams, and real measured numbers.
+Plain-language posts explaining every major Helion subsystem from scratch, with design justifications, Mermaid/Nano Banana diagrams, and real measured numbers.
+
+> **Live Project Page:** [basaanithanaveenkumar.github.io/Helion](https://basaanithanaveenkumar.github.io/Helion/) — synced automatically from `docs/blog/` via `scripts/build_project_page.py` and `.github/workflows/pages.yml` using the fixed **Helion Solar** editorial style (`#fbf9f5` paper, `#141926` ink, `#d97706` solar amber, `#0f766e` teal).
+
+![Helion ELR Architecture](assets/helion_elr_architecture.jpg)
+![Helion End-to-End Pretraining Pipeline](assets/helion_pretrain_pipeline.jpg)
+![Helion 5B & 70B Weighted Pretraining Mix](assets/helion_data_mix_5b_70b.jpg)
 
 ## Posts
 

@@ -9,5 +9,8 @@ domain: english
 license: odc-by
 requires_attribution: true
 filters:
+  language_field: language
+  language: en
+  english_only: true
   score_field: int_score
   min_score: 3

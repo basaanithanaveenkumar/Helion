@@ -19,6 +19,7 @@ from helion.logging_utils.model_summary_logger import ModelSummaryLogger
 from helion.logging_utils.tensor_board_logger import TensorBoardLogger
 from helion.training.checkpointing.checkpoint_manager import CheckpointManager
 from helion.training.checkpointing.rng_state import RngState
+from helion.training.engine.histogram_watcher import HistogramWatcher
 from helion.training.engine.model_preparer import ModelPreparer
 from helion.training.engine.progressive_layer_scheduler import ProgressiveLayerScheduler
 from helion.training.engine.step_runner import StepRunner
@@ -100,9 +101,15 @@ class Trainer:
             else None
         )
         n_params = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
+        self.histogram_watcher: HistogramWatcher | None = (
+            HistogramWatcher(self.model, every_n_steps=config.histogram_every_steps)
+            if config.histogram_every_steps > 0
+            else None
+        )
         self.step_runner = StepRunner(
             config, self.model, self.optimizer, self.scheduler,
             self.device, self.domain_names, n_params, total_steps=self.total_steps,
+            histogram_watcher=self.histogram_watcher,
         )
 
     def _infer_domain_names(self, loader: PretrainLoader) -> dict[int, str]:
@@ -273,6 +280,8 @@ class Trainer:
                 console.log_scalars(step, con_s)
             if tb_s:
                 tb.log_scalars(step, tb_s)
+            if self.histogram_watcher is not None and self.histogram_watcher.should_log(step):
+                self.histogram_watcher.flush(tb, step)
             if (val_m := self._maybe_validate(step, console, tb)) is not None:
                 val_history.append(val_m)
                 val_steps.append(step)
@@ -307,5 +316,7 @@ class Trainer:
         try:
             return self._run_loop(start_step, console, tb)
         finally:
+            if self.histogram_watcher is not None:
+                self.histogram_watcher.remove_hooks()
             self.metric_suite.close()
             tb.close()

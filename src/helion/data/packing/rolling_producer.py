@@ -143,9 +143,12 @@ class RollingProducer:
         stop_event: Event | None,
     ) -> bool:
         """Consume one source callback, flushing full shards; return False if stopped."""
+        max_tokens = getattr(source_fn, "max_tokens", None)
+        emitted = 0
         token_iter = self._encode_documents(source_fn(temp_dir), encode_fn, eos_id, stop_event)
         for token in token_iter:
             buffer.append(token)
+            emitted += 1
             if len(buffer) >= self.shard_tokens:
                 chunk = buffer[: self.shard_tokens]
                 del buffer[: self.shard_tokens]
@@ -154,6 +157,8 @@ class RollingProducer:
                 state[0] += 1
                 state[1] += len(chunk)
                 state[2] += 1
+            if max_tokens is not None and emitted >= max_tokens:
+                break
         return stop_event is None or not stop_event.is_set()
 
     def produce(

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fill-in-the-Middle (FIM) Code Formatting in Helion · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/fill_in_the_middle_fim.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · DATA</p>
+    <h1>Fill-in-the-Middle (FIM) Code Formatting in Helion</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Fill-in-the-Middle (FIM) Code Formatting in Helion" loading="eager">
+      <h2>Why</h2>
+<p>Standard Large Language Model (LLM) pretraining predicts the next token strictly from left to right. That works well for prose, where you usually write from the start of a paragraph to the end. It breaks down for code editing: developers frequently put their cursor inside an existing function and ask a model to write the missing lines while both the code above (<strong>prefix</strong>) and the code below (<strong>suffix</strong>) are already on screen.</p>
+<p>If the model only ever saw left-to-right text during pretraining, it cannot use the suffix when predicting the missing middle.</p>
+<h2>What</h2>
+<p>Helion adds a registered data processor, <strong><code>FimFormatter</code></strong> (<code>@PROCESSORS.register(&quot;fim_formatter&quot;)</code>), in <a href="../../src/helion/data/preprocessing/fim_formatter.py"><code>src/helion/data/preprocessing/fim_formatter.py</code></a> with mirrored unit tests in <a href="../../tests/data/preprocessing/test_fim_formatter.py"><code>tests/data/preprocessing/test_fim_formatter.py</code></a>.</p>
+<ul>
+<li>Reorders eligible <strong>code</strong> documents into <strong>Prefix-Suffix-Middle (PSM)</strong> or <strong>Suffix-Prefix-Middle (SPM)</strong> order following Bavarian et al. (2022).</li>
+<li>Uses three sentinel tokens already reserved in Helion&#x27;s tokenizer layout: <code>&lt;|fim_prefix|&gt;</code>, <code>&lt;|fim_suffix|&gt;</code>, and <code>&lt;|fim_middle|&gt;</code>.</li>
+<li>Leaves non-code documents (<code>domain != &quot;code&quot;</code>) and short snippets (<code>len(text) &lt; 3</code>) untouched.</li>
+<li>Deterministic via an explicit <code>seed</code> (<code>random.Random(seed)</code>).</li>
+<li>No extra loss function is added: the model learns infilling through standard next-token Cross-Entropy (CE) on the reordered sequence.</li>
+</ul>
+<h2>A tiny worked example</h2>
+<p>Take a short Python function:</p>
+<pre><code>def add(a, b):
+    return a + b</code></pre>
+<p>Pick two distinct cut points so the document splits into three non-empty pieces:</p>
+<ul>
+<li><code>prefix</code>: <code>&quot;def add(a, b):\n    &quot;</code></li>
+<li><code>middle</code>: <code>&quot;return &quot;</code></li>
+<li><code>suffix</code>: <code>&quot;a + b&quot;</code></li>
+</ul>
+<p>Now we rearrange those pieces so the missing <code>middle</code> sits at the <strong>end</strong>, where a normal left-to-right model can predict it while attending to both <code>prefix</code> and <code>suffix</code>:</p>
+<ul>
+<li><strong>PSM (Prefix-Suffix-Middle):</strong></li>
+</ul>
+<pre><code>  &lt;|fim_prefix|&gt;def add(a, b):
+      &lt;|fim_suffix|&gt;a + b&lt;|fim_middle|&gt;return </code></pre>
+<ul>
+<li><strong>SPM (Suffix-Prefix-Middle):</strong></li>
+</ul>
+<pre><code>  &lt;|fim_prefix|&gt;&lt;|fim_suffix|&gt;a + b&lt;|fim_middle|&gt;def add(a, b):
+      return </code></pre>
+<p>Notice the subtle difference in SPM: <code>&lt;|fim_prefix|&gt;</code> and <code>&lt;|fim_suffix|&gt;</code> sit right next to each other before the suffix, so the model sees the suffix first and then the prefix right before the middle. That makes the boundary between the end of <code>prefix</code> and the start of <code>middle</code> seamless for the model.</p>
+<h2>How it flows in Helion</h2>
+<pre><code>flowchart LR
+    Doc[&quot;Raw document + domain&quot;] --&gt; Check{&quot;domain == &#x27;code&#x27;\nand len(text) &gt;= 3?&quot;}
+    Check --&gt;|No| Keep[&quot;Return text unchanged&quot;]
+    Check --&gt;|Yes| Roll{&quot;RNG &lt; fim_rate?&quot;}
+    Roll --&gt;|No| Keep
+    Roll --&gt;|Yes| Split[&quot;Sample 2 cut points\n0 &lt; i &lt; j &lt; len(text)&quot;]
+    Split --&gt; Mode{&quot;RNG &lt; spm_rate?&quot;}
+    Mode --&gt;|Yes| SPM[&quot;PSM off -&gt; SPM:\n&lt;prefix&gt;&lt;suffix&gt;suffix&lt;middle&gt;prefix+middle&quot;]
+    Mode --&gt;|No| PSM[&quot;PSM:\n&lt;prefix&gt;prefix&lt;suffix&gt;suffix&lt;middle&gt;middle&quot;]</code></pre>
+<h2>Defaults and parameters</h2>
+<table><thead><tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>fim_rate</code></td><td><code>0.5</code></td><td>Probability of transforming an eligible code document into FIM order</td></tr>
+<tr><td><code>spm_rate</code></td><td><code>0.5</code></td><td>Given a document is transformed, probability of choosing SPM over PSM</td></tr>
+<tr><td><code>prefix_token</code></td><td>`&quot;&lt;</td><td>fim_prefix</td><td>&gt;&quot;`</td><td>Sentinel marking the prefix section</td></tr>
+<tr><td><code>middle_token</code></td><td>`&quot;&lt;</td><td>fim_middle</td><td>&gt;&quot;`</td><td>Sentinel marking the middle target section</td></tr>
+<tr><td><code>suffix_token</code></td><td>`&quot;&lt;</td><td>fim_suffix</td><td>&gt;&quot;`</td><td>Sentinel marking the suffix section</td></tr>
+<tr><td><code>seed</code></td><td><code>42</code></td><td>Seed for the isolated <code>random.Random</code> instance</td></tr>
+</tbody></table>
+<h2>Honest limits</h2>
+<ul>
+<li><code>FimFormatter</code> operates at the <strong>character level</strong> (<code>len(text) &gt;= 3</code>, sampling indices in <code>range(1, len(text))</code>). A cut can fall inside a word or multi-byte identifier, which teaches robustness but differs from token-level or line-level FIM.</li>
+<li>It is a <strong>data format processor</strong>, not yet wired automatically into every offline packing cache on disk. Existing <code>data/cache/tokens/</code> caches are untouched until explicitly rebuilt with the processor enabled.</li>
+<li>No downstream code-infilling benchmark (for example HumanEval-Infilling) has been measured yet; the processor is verified by unit tests only.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../elr_mixed_depth_loop_schedule/">← Alternating Mixed-Depth Looping (`k = 1..4`) and</a><a href="../fitting_8k_pretrain_on_12gb/">Fitting 8K-Context `helion_1b` Pretraining on a  →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

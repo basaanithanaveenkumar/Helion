@@ -7,6 +7,7 @@ from helion.metrics.quality.loss_ce import LossCe
 from helion.metrics.quality.mtp_offset_loss import MtpOffsetLoss
 from helion.metrics.quality.next_token_error_rate import NextTokenErrorRate
 from helion.metrics.quality.perplexity import Perplexity
+from helion.metrics.quality.perplexity_by_loop import PerplexityByLoop
 
 __all__ = [
     "BitsPerByte",
@@ -16,4 +17,5 @@ __all__ = [
     "MtpOffsetLoss",
     "NextTokenErrorRate",
     "Perplexity",
+    "PerplexityByLoop",
 ]

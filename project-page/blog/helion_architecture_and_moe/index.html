@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helion Architecture: Pre-RMSNorm, QK-Norm, RoPE, DeepSeekMoE, and Heads · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/helion_architecture_and_moe.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Helion Architecture: Pre-RMSNorm, QK-Norm, RoPE, DeepSeekMoE, and Heads</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Helion Architecture: Pre-RMSNorm, QK-Norm, RoPE, DeepSeekMoE, and Heads" loading="eager">
+      <h2>Why</h2>
+<p>Modern open frontier <strong>Large Language Models (LLMs)</strong> do not just scale up the original 2017 Transformer—they change normalization, positional encoding, feedforward sparsity, and output heads to keep gradients stable and inference fast. Helion implements these choices as small, registered, single-class PyTorch modules so beginners can read every tensor shape step by step and researchers can swap variants cleanly via YAML.</p>
+<h2>What</h2>
+<p><code>HelionLM</code> (<code>src/helion/nn/models/llm/helion_lm.py</code>) combines:</p>
+<ul>
+<li><strong>Normalization (default on):</strong> <strong>Pre-RMSNorm</strong> before attention and feedforward sublayers, <strong>QK-Norm</strong> inside <strong>Grouped-Query Attention (GQA)</strong>, and a <strong>Final RMSNorm</strong> inside the output head.</li>
+<li><strong>Positional Encoding:</strong> <strong>Rotary Positional Embedding (RoPE)</strong> by default, with deterministic <strong>Sinusoidal Positional Encoding</strong> kept as a config option (<code>positional_encoding: sinusoidal</code>) for side-by-side learning.</li>
+<li><strong>Sparse Feedforward:</strong> <strong>DeepSeekMoE</strong> (fine-grained routed <strong>SwiGLU</strong> experts + always-on shared experts) with <strong>auxiliary-loss-free bias balancing</strong> plus an optional small sequence-level auxiliary loss.</li>
+<li><strong>Output Heads:</strong> Default <strong>Causal LM Head</strong> (<code>causal_lm_head</code>), plus an optional <strong>Meta/Gloeckle parallel Multi-Token Prediction (MTP) Head</strong> (<code>mtp_head</code>, offsets <code>n = 1..4</code>).</li>
+<li><strong>Activation-Blowup Guards (default off):</strong> Optional <code>ZLoss</code> (<code>z_loss_coeff: 0.0</code>) and attention-logit soft-capping (<code>logit_softcap: null</code>), both covered by diagnostic unit tests.</li>
+</ul>
+<p>Three named model configs ship under <code>configs/models/</code>:</p>
+<table><thead><tr><th>Config</th><th>Model Dim</th><th>Layers (Dense First)</th><th>Heads (Q / KV)</th><th>Routed / Active / Shared Experts</th><th>Positional Encoding</th></tr></thead><tbody>
+<tr><td><code>helion_smoke.yaml</code> (~20M)</td><td>256</td><td>4 (1 dense)</td><td>8 / 2</td><td>16 / 2 / 1</td><td><code>rope</code></td></tr>
+<tr><td><code>helion_proxy_100m.yaml</code></td><td>768</td><td>12 (1 dense)</td><td>12 / 4</td><td>32 / 2 / 1</td><td><code>rope</code></td></tr>
+<tr><td><code>deepseek_v4_pro_moe.yaml</code></td><td>4096</td><td>32 (3 dense)</td><td>32 / 8</td><td>384 / 6 / 1</td><td><code>rope</code></td></tr>
+</tbody></table>
+<h2>Ideas from Scratch</h2>
+<h3>1. Pre-RMSNorm, QK-Norm, and Final RMSNorm</h3>
+<p><strong>Root Mean Square Normalization (RMSNorm)</strong> rescales each token vector by its root-mean-square magnitude (computed in <code>float32</code> for stability) and multiplies by a learned weight—skipping the mean subtraction of LayerNorm for simplicity and speed.</p>
+<ul>
+<li><strong>Pre-RMSNorm</strong> normalizes the input <em>before</em> attention and <em>before</em> the feedforward block, keeping the residual highway clean so gradients flow straight back to early layers.</li>
+<li><strong>QK-Norm</strong> normalizes query (<code>Q</code>) and key (<code>K</code>) heads right before the dot product <code>Q @ K^T</code>, stopping attention logits from growing unboundedly as weights scale up.</li>
+<li><strong>Final RMSNorm</strong> stabilizes the final hidden state immediately before projecting to vocabulary logits.</li>
+</ul>
+<h3>2. RoPE (Default) vs Sinusoidal Positional Encoding</h3>
+<p>Attention by itself treats tokens like an unordered bag. <strong>Sinusoidal PE</strong> adds a fixed wave vector to each token embedding at position <code>pos</code> (easy to inspect and teach). <strong>RoPE</strong> instead rotates pairs of numbers inside each <code>Q</code> and <code>K</code> vector by an angle proportional to position, so the dot product between token <code>i</code> and token <code>j</code> naturally depends on their <em>relative distance</em> <code>i - j</code>.</p>
+<h3>3. DeepSeekMoE: Fine-Grained Routed + Shared Experts</h3>
+<p>In a dense Transformer, every token runs through the same huge feedforward network. In a <strong>Mixture of Experts (MoE)</strong>, we split that network into many smaller <strong>SwiGLU</strong> experts. A tiny <code>TopKRouter</code> scores each expert with a sigmoid gate and sends each token to the top <code>K</code> routed experts—plus <code>1</code> <strong>shared expert</strong> that <em>every</em> token always passes through to capture common knowledge.</p>
+<pre><code>flowchart TD
+    X[&quot;Normalized hidden states (B, T, D)&quot;] --&gt; S[&quot;Shared SwiGLU Expert (always active)&quot;]
+    X --&gt; R[&quot;TopKRouter (sigmoid + expert_bias)&quot;]
+    R --&gt; E[&quot;Top-K Fine-Grained Routed Experts (e.g. 2/16 or 6/384)&quot;]
+    S --&gt; A[&quot;Sum: shared_out + weighted routed_out&quot;]
+    E --&gt; A</code></pre>
+<p><em>Notice:</em> <code>expert_bias</code> is a non-gradient buffer used only for top-K <em>selection</em> (<code>bias += rate * sign(target_load - load)</code>). This <strong>auxiliary-loss-free balancing</strong> spreads tokens evenly across experts without fighting the main language-modeling gradient.</p>
+<h3>4. Causal LM Head vs Meta-Style Parallel MTP Head</h3>
+<ul>
+<li><strong>Default Causal LM Head:</strong> <code>hidden_states -&gt; RMSNorm -&gt; Linear(d, V, bias=False) -&gt; logits</code>. Softmax lives inside cross-entropy during training and inside sampling during inference.</li>
+<li><strong>Optional MTP Head (<code>use_mtp_head: true</code>):</strong> Following Gloeckle et al. (2024), independent parallel trunks predict offsets <code>n = 1..4</code> simultaneously from the shared normalized hidden state, while the normal LM head remains the default.</li>
+</ul>
+<h3>5. Activation-Blowup Guards (Off by Default)</h3>
+<ul>
+<li><strong>Attention-logit soft-capping</strong> (<code>logit_softcap</code>): applies <code>cap * tanh(scores / cap)</code> before masking/softmax so <code>attention_logit_max</code> stays strictly bounded <code>&lt;= cap</code>.</li>
+<li><strong>Z-Loss</strong> (<code>z_loss_coeff</code>): adds <code>coeff * mean(logsumexp(logits)^2)</code> to penalize drifting logit magnitudes. Both remain off by default (<code>null</code> / <code>0.0</code>) so you only pay for them if diagnostics show growth.</li>
+</ul>
+<h2>Limitations &amp; Open Work</h2>
+<ul>
+<li>MoE routing runs a clear, readable Python loop over experts rather than fused grouped-GEMM or MegaBlocks CUDA kernels; the <code>deepseek_v4_pro_moe.yaml</code> (<code>384/6/1</code>) config is validated as a recipe/architecture spec, not runnable on a single 12 GB GPU.</li>
+<li><code>HelionLM</code> executes eager PyTorch layers (no <code>torch.compile</code> wiring yet in <code>Trainer</code>).</li>
+<li>DFlash / FlashAttention git submodules and FP8/FP4 quantization are intentionally excluded per project scope.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fp8_training_standard/">← FP8 Standard Training with Transformer Engine De</a><a href="../helion_tokenizer_design/">Designing &amp; Freezing Helion&#x27;s 64k Byte-Level Tek →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

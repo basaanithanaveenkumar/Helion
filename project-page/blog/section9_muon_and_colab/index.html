@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Section 9 Config-Driven Nodes, Muon Optimizer, Gradient Checkpointing, and Colab CLI · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/section9_muon_and_colab.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Section 9 Config-Driven Nodes, Muon Optimizer, Gradient Checkpointing, and Colab CLI</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Section 9 Config-Driven Nodes, Muon Optimizer, Gradient Checkpointing, and Colab CLI" loading="eager">
+      <h2>Why</h2>
+<p>As a Machine Learning (ML) codebase grows, flat hyperparameter Yet-Another-Markup-Language (YAML) files drift out of sync with tensor shapes, layer swaps break checkpoints silently, AdamW memory dominates large 2D weight matrices, and running quick Graphics Processing Unit (GPU) checks on Google Colab turns into brittle notebook copy-pasting.</p>
+<h2>What</h2>
+<p>This update brings Helion into full <strong>Section 9</strong> compliance and adds three core capabilities:</p>
+<ul>
+<li><strong>Section 9 Node Contracts (<code>PortSpec</code> + <code>PortValidator</code> + <code>GraphValidator</code> + <code>GraphModule</code> + <code>RecipeRunner</code>):</strong> All <strong>11</strong> <code>NodeError</code> exception classes, load/build/runtime checks via non-invasive forward hooks (reading only <code>.shape</code>/<code>.dtype</code>, zero device sync, unchanged <code>state_dict</code> keys), and <code>configs/recipes/pretrain.yaml</code> + annotated <code>configs/recipes/example_custom.yaml</code>.</li>
+<li><strong>Reorganized <code>src/helion/training/</code> + Registered <code>Muon</code> Optimizer (<code>OPTIMIZERS</code> <code>&quot;muon&quot;</code>):</strong> Split into <code>optimizers/</code>, <code>schedules/</code>, <code>checkpointing/</code>, and <code>engine/</code>; <code>Muon</code> applies 5-step quintic Newton-Schulz orthogonalized Nesterov momentum to hidden 2D+ matrices and AdamW to embeddings, heads, norms, and biases (with <code>WarmupCosine</code> scaling each group proportionally from its own <code>initial_lr</code>).</li>
+<li><strong>Gradient Checkpointing + <code>google-colab-cli</code> Command-Line Interface (CLI) Launcher (<code>LAUNCHERS</code> <code>&quot;colab&quot;</code>):</strong> Configurable <code>use_gradient_checkpointing</code> in <code>HelionLM</code>, <code>GraphModule</code>, and <code>TrainConfig</code>; <code>helion-colab</code> wraps <code>googlecolab/google-colab-cli</code> with Google Drive mounting on by default, Drive saving, local download on completion/interrupt, and pre-commit hooks running <code>ruff</code> + <code>pytest</code>.</li>
+</ul>
+<h2>Ideas from Scratch</h2>
+<h3>1. Why Muon Orthogonalizes Gradient Updates</h3>
+<p>In standard <strong>AdamW</strong>, each weight entry gets divided by its own running root-mean-square gradient. For a 2D weight matrix, that still lets a few dominant directions drown out the rest. <strong>Muon</strong> instead runs 5 fast matrix-multiply steps (<strong>quintic Newton-Schulz iteration</strong> with coefficients <code>(3.4445, -4.7750, 2.0315)</code>) to push the momentum update close to an orthogonal matrix, boosting learning along underrepresented directions while cutting optimizer state memory in half relative to AdamW (one momentum buffer instead of two).</p>
+<pre><code>flowchart LR
+    G[&quot;Hidden 2D Weight Grad&quot;] --&gt; M[&quot;Nesterov Momentum&quot;]
+    M --&gt; NS[&quot;5x Quintic Newton-Schulz&quot;]
+    NS --&gt; S[&quot;Scale by sqrt(max(1, rows/cols))&quot;]
+    S --&gt; U[&quot;Update Hidden Weight&quot;]
+    E[&quot;Embed / Head / 1D Norm&quot;] --&gt; A[&quot;AdamW Group (in same Optimizer)&quot;]</code></pre>
+<p><em>Notice:</em> One <code>Muon</code> optimizer instance cleanly updates both parameter families inside the standard <code>Trainer</code> loop while preserving each group&#x27;s separate learning rate (<code>0.02</code> vs <code>0.0003</code>).</p>
+<h3>2. Zero-Sync Section 9 Runtime Contracts</h3>
+<p>Attaching wrapper <code>nn.Module</code> classes around layers would rename every <code>state_dict</code> key and break checkpoints. Helion instead attaches PyTorch <strong>forward pre/post hooks</strong> reading only <code>.shape</code> and <code>.dtype</code>—never tensor values—so runtime contract checks add zero GPU–Central Processing Unit (CPU) sync and leave outputs, gradients, Random Number Generator (RNG) state, and <code>state_dict</code> keys untouched.</p>
+<h2>Limitations &amp; Open Work</h2>
+<ul>
+<li>No live benchmark run comparing <code>Muon</code> vs <code>AdamW</code> validation loss or gradient-checkpointing VRAM/throughput has been executed yet (unit tests verify convergence, LR scaling, and exact gradient equivalence on CPU).</li>
+<li><code>ColabLauncher</code> is verified via <code>--dry-run</code> and mocked subprocess tests; no live Colab runtime was allocated in Continuous Integration (CI).</li>
+<li><code>deepseek_v4_pro_moe.yaml</code> (<strong>Mixture of Experts (MoE)</strong>: 384 routed, 6 active, 1 shared) is a full-scale Section 9 architecture graph validated structurally on CPU; multi-GPU distributed execution is future work.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../rolling_token_cache_and_pico_tokens/">← Bounded Rolling Token Cache &amp; Pi-Co (512M) Token</a><a href="../super_bpe_64k_benchmark/">Benchmarking Helion&#x27;s 60 GB SuperBPE-64k Tokeniz →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

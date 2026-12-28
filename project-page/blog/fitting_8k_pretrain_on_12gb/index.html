@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fitting 8K-Context `helion_1b` Pretraining on a 12 GB RTX 3060 · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/fitting_8k_pretrain_on_12gb.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Fitting 8K-Context `helion_1b` Pretraining on a 12 GB RTX 3060</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Fitting 8K-Context `helion_1b` Pretraining on a 12 GB RTX 3060" loading="eager">
+      <h2>Why</h2>
+<p>Training a Large Language Model (LLM) with an <strong>8,192-token context window</strong> on a consumer GPU (NVIDIA GeForce RTX 3060, <code>11.63 GiB</code> usable VRAM, Video Random Access Memory) hits memory walls long before compute becomes the bottleneck.</p>
+<p>When we tried to run just <strong>1 training step</strong> of <code>configs/training/pretrain/nano.yaml</code> (<code>helion_1b</code>, <code>1.17B</code> parameters, <code>seq_len=8192</code>, <code>vocab_size=65,536</code>, <code>bf16</code>), PyTorch immediately crashed with <code>CUDA out of memory</code> trying to allocate a single <strong>4.00 GiB</strong> tensor. We needed to find where every gigabyte went and cut unnecessary allocations without changing the model math.</p>
+<h2>What</h2>
+<p>We eliminated the two biggest transient VRAM spikes on CUDA while keeping CPU unit tests and numerical math identical:</p>
+<ol>
+<li><strong>Wired the fast CUDA attention path</strong> (<code>FlashAttention-4</code> / <code>FlashAttention-2</code> / PyTorch <code>SDPA</code>, Scaled Dot-Product Attention) into <code>GroupedQueryAttention</code>, <code>SlidingWindowAttention</code> (using a compact <code>bool</code> window mask on SDPA when <code>T &gt; window_size</code>), and <code>MultiHeadLatentAttention</code>.</li>
+<li><strong>Chunked <code>CrossEntropyLoss</code></strong> in <code>float32</code> (<code>chunk_size=1024</code> tokens) so the loss never materializes a full <code>(B * T, V)</code> <code>fp32</code> logit copy.</li>
+<li><strong>Allowed empty optional <code>weights</code> placeholders</strong> in <code>PortValidator</code> so fused kernels don&#x27;t violate Section 9 port contracts.</li>
+</ol>
+<p><strong>Measured VRAM drop per step attempt (<code>B=1, T=8192, V=65,536</code>, RTX 3060):</strong></p>
+<ul>
+<li><strong>Before (eager attention + unchunked CE):</strong> OOM trying to allocate <strong><code>4.00 GiB</code></strong></li>
+<li><strong>After fast SDPA/FA2 path (unchunked CE):</strong> OOM trying to allocate <strong><code>2.00 GiB</code></strong></li>
+<li><strong>After chunked <code>CrossEntropyLoss</code> (<code>chunk_size=1024</code>):</strong> OOM trying to allocate <strong><code>256.00 MiB</code></strong> (<strong><code>8×</code> smaller CE spike</strong>, missed by only <strong><code>74 MiB</code></strong> while another benchmark process held <strong><code>2.26 GiB</code></strong>)</li>
+</ul>
+<p>On our standalone RTX 3060 <code>bf16</code> micro-benchmark (<code>B=1, H=16, D=64, T=8192</code>), PyTorch SDPA (bundled FA2 kernel) ran in <strong><code>5.73 ms / 2,177 MB</code></strong> vs eager attention&#x27;s <strong><code>85.64 ms / 6,256 MB</code></strong> (<strong><code>14.95×</code> faster, <code>2.87×</code> less VRAM</strong>).</p>
+<hr>
+<h2>Where the Gigabytes Go (From Scratch)</h2>
+<p>Think of GPU memory during one training step as five buckets stacked on top of each other:</p>
+<pre><code>flowchart TD
+    A[&quot;1. Model Weights (1.17B params)&quot;] --&gt; B[&quot;2. Attention Scores (B x H x T x T)&quot;]
+    B --&gt; C[&quot;3. Saved Layer Activations&quot;]
+    C --&gt; D[&quot;4. Cross-Entropy Logits (B x T x V)&quot;]
+    D --&gt; E[&quot;5. Gradients + Optimizer States&quot;]</code></pre>
+<p>A quick worked example with numbers from <code>helion_1b</code> (<code>B=1, H=16, T=8192, V=65,536</code>):</p>
+<ul>
+<li><strong>Eager attention matrix:</strong> <code>1 × 16 × 8192 × 8192 × 4 bytes (fp32 softmax)</code> = <strong><code>4.00 GiB</code></strong> <em>just for one layer&#x27;s scores/weights</em>.</li>
+<li><strong>Compact <code>bool</code> sliding-window mask (SDPA):</strong> <code>1 × 1 × 8192 × 8192 × 1 byte</code> = <strong><code>64 MiB</code></strong> (<strong><code>64×</code> smaller</strong> than a <code>4.00 GiB</code> float <code>-inf</code> mask).</li>
+<li><strong>LM head <code>bf16</code> logits:</strong> <code>1 × 8192 × 65536 × 2 bytes</code> = <strong><code>1.00 GiB</code></strong>.</li>
+<li><strong>Unchunked <code>fp32</code> cross-entropy cast:</strong> <code>1 × 8192 × 65536 × 4 bytes</code> = <strong><code>2.00 GiB</code></strong>.</li>
+<li><strong>Chunked <code>fp32</code> cross-entropy (<code>chunk_size=1024</code>):</strong> <code>1024 × 65536 × 4 bytes</code> = <strong><code>256 MiB</code></strong> (<strong><code>8×</code> smaller</strong>, exact same <code>fp32</code> per-token loss).</li>
+</ul>
+<hr>
+<h2>The Three Fixes We Made</h2>
+<h3>1. Fast CUDA Attention Path (<code>SDPA</code> / <code>FA2</code> / <code>FA4</code>)</h3>
+<p>Previously, <code>GroupedQueryAttention</code>, <code>SlidingWindowAttention</code>, and <code>MultiHeadLatentAttention</code> always ran eager <code>Q @ K^T</code> so they could return the full <code>(B, H, T, T)</code> <code>weights</code> tensor for diagnostics.</p>
+<p>Now, when running on <strong>CUDA</strong> with no external mask (and no logit soft-cap for GQA), they call <code>self.fa_dispatch.forward(...)</code>:</p>
+<ul>
+<li>Uses <strong>FA4</strong> (Hopper/Blackwell), <strong>FA2</strong> (Ampere, when <code>flash_attn</code> is installed), or <strong>PyTorch SDPA</strong> (bundled FlashAttention-2 kernel on SM86).</li>
+<li>On <code>SlidingWindowAttention</code> with SDPA and <code>seq_len &gt; window_size</code>, passes a compact <code>torch.bool</code> keep-mask (<code>64 MiB</code> at <code>T=8192</code>) instead of materializing a float additive mask.</li>
+<li>Keeps the eager path on <strong>CPU</strong> and whenever an external mask is passed, so all existing unit tests asserting exact attention weights stay green.</li>
+</ul>
+<h3>2. Optional Empty <code>weights</code> Port in <code>PortValidator</code></h3>
+<p>Fused attention kernels do not return the <code>(B, H, T, T)</code> matrix, so our first CUDA run failed cleanly at the contract boundary:</p>
+<pre><code>ShapeMismatchError: helion_1b.prelude.swa_1024.0.self_attn_1, port &#x27;weights&#x27;:
+expected shape [&#x27;B&#x27;, &#x27;H&#x27;, &#x27;T&#x27;, &#x27;T&#x27;] ... got [0].</code></pre>
+<p>We marked <code>weights</code> as <code>optional=True</code> on all three attention layers, skipped the shape check in <code>PortValidator._check_mapped_value</code> only when <code>spec.optional and val.numel() == 0</code>, and ignored empty <code>weights</code> in <code>GraphDiagnostics.record</code>. Required ports remain strictly validated.</p>
+<h3>3. Chunked <code>float32</code> Cross-Entropy Loss</h3>
+<p>In <code>CrossEntropyLoss.forward</code>, calling <code>logits.float().reshape(-1, V)</code> allocates a <code>2.00 GiB</code> buffer at <code>T=8192, V=65,536</code>. Slicing <code>flat_logits</code> into chunks of <code>1,024</code> tokens computes the exact same <code>float32</code> softmax per token in <strong><code>256 MiB</code></strong>.</p>
+<hr>
+<h2>Measured Progression (<code>nano.yaml --max-steps 1</code>)</h2>
+<table><thead><tr><th>Attempt</th><th>Change Applied</th><th>Result</th><th>Failing Allocation</th><th>PyTorch Allocated</th><th>Other Process on GPU</th></tr></thead><tbody>
+<tr><td>1</td><td>Baseline (eager attention, unchunked CE)</td><td><code>OOM</code></td><td><strong><code>4.00 GiB</code></strong></td><td><code>6.81 GiB</code></td><td><code>906 MiB</code></td></tr>
+<tr><td>2</td><td>Fast CUDA SDPA/FA2 path (before port fix)</td><td><code>ShapeMismatchError</code></td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>3</td><td>Optional empty <code>weights</code> port</td><td><code>OOM</code></td><td><strong><code>2.00 GiB</code></strong></td><td><code>7.82 GiB</code></td><td><code>2.26 GiB</code></td></tr>
+<tr><td>4</td><td>Chunked <code>CrossEntropyLoss</code> (<code>chunk_size=1024</code>)</td><td><code>OOM</code> (<strong>74 MiB short</strong>)</td><td><strong><code>256.00 MiB</code></strong></td><td><code>8.56 GiB</code></td><td><code>2.26 GiB</code></td></tr>
+</tbody></table>
+<p>Verification on CPU:</p>
+<ul>
+<li><code>ruff check</code> on all modified modules: <strong>All checks passed</strong></li>
+<li><code>pytest -q tests/nn/layers/attention tests/core/nodes/test_graph_diagnostics.py</code>: <strong>73 passed</strong></li>
+<li><code>pytest -q tests/core/nodes/ tests/training/</code>: <strong>75 passed</strong></li>
+<li><code>pytest -q tests/losses/</code>: <strong>28 passed</strong></li>
+</ul>
+<hr>
+<h2>What Activation Checkpointing Does Here</h2>
+<p><code>configs/training/pretrain/nano.yaml</code> already sets:</p>
+<pre><code>use_gradient_checkpointing: true
+checkpoint_every_n_layers: 1</code></pre>
+<p>Instead of storing every layer&#x27;s internal activations during the forward pass, PyTorch saves only the layer&#x27;s <strong>input tensor</strong> and recomputes that layer&#x27;s forward pass during backward (<code>use_reentrant=False</code>). Setting <code>checkpoint_every_n_layers: 1</code> checkpoints every layer (<code>idx % 1 == 0</code>) for minimum VRAM at the cost of roughly one extra forward pass per layer during backward.</p>
+<hr>
+<h2>The Real Breakthrough: Recursive Checkpointing + <code>pure_bf16</code></h2>
+<p>When we added an opt-in <strong><code>pure_bf16: true</code></strong> flag (<code>TrainConfig.pure_bf16</code>, default <code>False</code>, enabled only on the 1B config) and kept the full <strong>24 unique / 40 effective layer (<code>1.17B</code> params)</strong> <code>helion_1b</code> at <code>seq_len=8192</code>, the run still OOM&#x27;d at <code>11.26 GiB</code>. A quick per-node CUDA forward profiler immediately exposed the real bug:</p>
+<pre><code>params: 1,170,034,688
+after weights: 2,366 MB
+  after embed:      alloc=2,383 MB, peak=2,383 MB
+  after prelude:    alloc=2,400 MB, peak=3,205 MB
+  after pre_moe:    alloc=2,417 MB, peak=3,205 MB
+  after core (x2):  alloc=2,450 MB, peak=3,407 MB
+  after coda:       alloc=2,484 MB, peak=3,407 MB
+  after lm_head:    alloc=3,574 MB, peak=3,584 MB</code></pre>
+<p>The entire forward pass only used <strong><code>3,584 MB</code> (<code>3.58 GB</code>)</strong>. The 7.7 GB backward spike happened because <code>Trainer.__init__</code> only set <code>use_gradient_checkpointing = True</code> on the <strong>root <code>GraphModule</code></strong>, leaving nested <code>GraphModule</code>s (<code>prelude</code>, <code>core</code>, <code>coda</code>) with <code>use_gradient_checkpointing = False</code>. Recomputing <code>core</code> materialized all <strong>16 MoE layers</strong> at once.</p>
+<p>Adding <code>GraphModule.set_gradient_checkpointing(enabled, every_n_layers)</code> to propagate recursively fixed it immediately:</p>
+<pre><code>2026-12-25 13:08:06 | INFO | Starting Helion training from step 0 to 1.
+2026-12-25 13:09:26 | INFO | [train] step=1 | val/bits_per_byte=48.0727 | val/domain_loss/code=130.981 | val/domain_loss/english=140.327 | val/domain_loss/math=135.485 | val/loss=136.183 | val/next_token_error_rate=0.999994 | val/perplexity=5.18471e+21
+2026-12-25 13:10:36 | INFO | Training completed at step 1 -&gt; outputs/runs/pretrain.</code></pre>
+<p><strong>Step 1 of the full <code>1.17B</code> / 40 effective layers / <code>8K</code> context <code>helion_1b</code> model passed with exit code <code>0</code> on a single 12 GB RTX 3060 (<code>2m39s</code> including validation and checkpoint save).</strong></p>
+<h2>Honest Limits &amp; What Is Still Open</h2>
+<ul>
+<li><strong><code>pure_bf16</code> trades precision for VRAM:</strong> Enabling <code>pure_bf16: true</code> stores weights, gradients, and optimizer states directly in <code>bfloat16</code> (no <code>fp32</code> master copy). It is <strong>off by default</strong> and enabled only on the 1B local RTX 3060 config; larger GPUs (A100/H100) should keep <code>pure_bf16: false</code>.</li>
+<li><strong>Uninstalled <code>flash_attn</code> wheel:</strong> <code>flash_attn</code> (FA2) is not installed locally, so <code>FlashAttentionDispatch</code> logs the fallback and uses <strong>PyTorch SDPA</strong> (which still dispatches its bundled FlashAttention-2 kernel on SM86 Ampere). In our 500-step benchmark (<code>outputs/benchmarks/fa_500step_report.md</code>), SDPA ran <strong>5.09× faster / 8.9× less VRAM</strong> than eager at <code>seq_len=4096</code> and unlocked <code>seq_len=8192</code> cleanly.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fill_in_the_middle_fim/">← Fill-in-the-Middle (FIM) Code Formatting in Heli</a><a href="../fp8_training_standard/">FP8 Standard Training with Transformer Engine De →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

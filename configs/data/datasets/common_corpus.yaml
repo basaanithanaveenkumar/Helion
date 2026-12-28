@@ -10,6 +10,9 @@ license: cc-by-4.0
 license_field: license
 requires_attribution: true
 filters:
+  language_field: language
+  language: English
+  english_only: true
   allowed_record_licenses:
     - public-domain
     - cc0

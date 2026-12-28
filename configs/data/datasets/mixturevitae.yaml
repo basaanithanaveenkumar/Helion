@@ -8,3 +8,5 @@ text_field: text
 domain: english
 license: cc-by-4.0
 requires_attribution: true
+filters:
+  english_only: true

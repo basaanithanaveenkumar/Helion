@@ -42,6 +42,10 @@ class TensorBoardLogger:
         """Write a ``(C, H, W)`` image tensor at ``step``."""
         self._writer.add_image(tag, image, global_step=step)
 
+    def log_histogram(self, tag: str, values: Tensor, step: int) -> None:
+        """Write a tensor distribution histogram at ``step``."""
+        self._writer.add_histogram(tag, values, global_step=step)
+
     def flush(self) -> None:
         """Flush buffered TensorBoard events to disk."""
         self._writer.flush()
