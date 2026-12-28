@@ -43,13 +43,13 @@ training:
     min_lr_ratio: 0.01
   max_steps: null
   num_epochs: 1
-  batch_size: 2
-  grad_accum_steps: 8
+  batch_size: 1
+  grad_accum_steps: 4
   grad_clip_norm: 1.0
-  z_loss_coeff: 0.0
+  z_loss_coeff: 0.0001
   fused_linear_ce: true
   use_gradient_checkpointing: true
-  checkpoint_every_n_layers: 1
+  checkpoint_every_n_layers: 3
   # Force k=1 on 100% of steps while keeping the ELR model schema (max_loops=4).
   use_mixed_depth_loops: true
   mixed_depth_mode: warmup_then_sample
