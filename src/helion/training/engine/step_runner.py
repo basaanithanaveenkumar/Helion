@@ -16,6 +16,7 @@ from helion.evaluation.gradient_flow_probe import GradientFlowProbe
 from helion.evaluation.loop_health_probe import LoopHealthProbe
 from helion.losses.composite.mean_loss import MeanLoss
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
+from helion.losses.objectives.fused_linear_cross_entropy import FusedLinearCrossEntropy
 from helion.losses.objectives.mtp_loss import MtpLoss
 from helion.losses.regularizers.moe_balance_loss import MoeBalanceLoss
 from helion.losses.regularizers.ponder_loss import PonderLoss
@@ -42,6 +43,7 @@ class StepRunner:
         self.fp8_ctx = Fp8Context(enabled=config.use_fp8, recipe=config.fp8_recipe)
         self.scaler = torch.amp.GradScaler("cuda", enabled=config.precision == "fp16" and device.type == "cuda")  # noqa: E501
         self.ce_loss, self.mtp_loss, self.mean_loss = CrossEntropyLoss(), MtpLoss(), MeanLoss()
+        self.fused_ce = FusedLinearCrossEntropy()
         self.moe_loss, self.z_loss = MoeBalanceLoss(config.moe_aux_coeff), ZLoss(config.z_loss_coeff)  # noqa: E501
         self.ponder_loss = PonderLoss(config.ponder_prior_p, config.ponder_loss_coeff)
         self.grad_probe = GradientFlowProbe(strict=config.strict_grad_flow)
@@ -98,12 +100,34 @@ class StepRunner:
         input_ids, labels = batch["input_ids"].to(self.device), batch["labels"].to(self.device)
         mask = batch["loss_mask"].to(self.device) if "loss_mask" in batch else None
         valid = (labels != -100).float() if mask is None else (labels != -100).float() * mask
-        mtp_offsets, z_val = None, None
+        mtp_offsets, z_val, logits = None, None, None
+        use_fused = self.config.fused_linear_ce and hasattr(self.model, "lm_head")
         with self._autocast(), self.fp8_ctx:
-            out = self.model(input_ids, num_loops=num_loops) if num_loops is not None else self.model(input_ids)  # noqa: E501
-            logits = out["logits"]
-            ce_out = self.ce_loss(logits, labels, loss_mask=mask)
-            total_loss = ce_out["loss"]
+            fwd_kw: dict[str, Any] = {}
+            if num_loops is not None:
+                fwd_kw["num_loops"] = num_loops
+            if use_fused:
+                fwd_kw["return_hidden"] = True
+            out = self.model(input_ids, **fwd_kw)
+            if use_fused and out.get("hidden_states") is not None:
+                ce_out = self.fused_ce(
+                    out["hidden_states"],
+                    self.model.lm_head.weight,
+                    labels,
+                    loss_mask=mask,
+                    z_loss_coeff=self.config.z_loss_coeff,
+                )
+                total_loss = ce_out["loss"]
+                if self.config.z_loss_coeff > 0.0:
+                    z_val = ce_out["z_loss"]
+                    total_loss = total_loss + z_val
+            else:
+                logits = out["logits"]
+                ce_out = self.ce_loss(logits, labels, loss_mask=mask)
+                total_loss = ce_out["loss"]
+                if self.config.z_loss_coeff > 0.0:
+                    z_val = self.z_loss(logits, labels=labels, loss_mask=mask)["loss"]
+                    total_loss = total_loss + z_val
             if out.get("mtp_logits") is not None:
                 mtp_res = self.mtp_loss(out["mtp_logits"], labels, loss_mask=mask)
                 mtp_offsets, total_loss = mtp_res["per_offset_loss"], total_loss + mtp_res["loss"]
@@ -114,14 +138,15 @@ class StepRunner:
                 aux_moe = aux_moe + self.mean_loss(out["core_aux_loss"])["loss"]
             if aux_moe is not None and self.config.moe_aux_coeff > 0.0:
                 total_loss = total_loss + self.moe_loss(aux_moe)["loss"]
-            if self.config.z_loss_coeff > 0.0:
-                z_val = self.z_loss(logits, labels=labels, loss_mask=mask)["loss"]
-                total_loss = total_loss + z_val
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
                 total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
         self.scaler.scale(total_loss * micro_weight).backward()
         # Fuse all per-microbatch scalar syncs into a single device-to-host transfer.
-        n_err_t = ((logits.detach().argmax(dim=-1) != labels) & (valid > 0)).sum()
+        n_err_t = (
+            ((logits.detach().argmax(dim=-1) != labels) & (valid > 0)).sum()
+            if logits is not None
+            else ce_out["num_errors"]
+        )
         z_t = z_val.detach().float() if z_val is not None else total_loss.new_zeros(())
         bytes_t = (
             batch["num_bytes"].sum().float() if "num_bytes" in batch else total_loss.new_zeros(())

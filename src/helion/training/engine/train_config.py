@@ -43,6 +43,7 @@ class TrainConfig(StrictModel):
     router_bias_rate: float = Field(default=0.001, ge=0.0)
     moe_aux_coeff: float = Field(default=0.001, ge=0.0)
     z_loss_coeff: float = Field(default=0.0, ge=0.0)
+    fused_linear_ce: bool = False  # Use cut-cross-entropy / tiled linear CE + fused z-loss.
     ponder_loss_coeff: float = Field(default=0.0, ge=0.0)
     ponder_prior_p: float = Field(default=0.2, gt=0.0, lt=1.0)
     eval_every_steps: int = Field(default=10000, ge=1)

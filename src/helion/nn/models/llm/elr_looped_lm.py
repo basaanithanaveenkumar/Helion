@@ -171,7 +171,8 @@ class ElrLoopedLM(nn.Module):
         return state, c_last, total_aux, merged
 
     def forward(
-        self, input_ids: Tensor, attention_mask: Tensor | None = None, num_loops: int | None = None,
+        self, input_ids: Tensor, attention_mask: Tensor | None = None,
+        num_loops: int | None = None, return_hidden: bool = False,
     ) -> dict[str, Any]:
         """Run ELR looped forward pass and return logits, aux losses, and diagnostics."""
         k = self.num_loops if num_loops is None else num_loops
@@ -185,9 +186,12 @@ class ElrLoopedLM(nn.Module):
         # Step 3: run coda conditioned on c_k, apply final norm, and project to logits.
         hidden, coda_aux, coda_d = self._run_stack(self.output_block, state, attention_mask, c_last)
         hidden = self.final_norm(hidden)  # (B, T, D)
-        logits = self.lm_head(hidden)  # (B, T, V)
+        logits = None if return_hidden else self.lm_head(hidden)  # (B, T, V) | None
         diag: dict[str, Any] = {k: pre_d[k] + loop_d[k] + coda_d[k] for k in (*_LAYER_DIAG_KEYS, "expert_load")}  # noqa: E501
         diag["last_attention_weights"] = coda_d["last_attention_weights"] if len(self.output_block) > 0 else loop_d["last_attention_weights"]  # noqa: E501
         diag["loop_act_rms"], diag["loop_state_delta_norm"] = loop_d["loop_act_rms"], loop_d["loop_state_delta_norm"]  # noqa: E501
         diag["expected_loop_depth"] = h_in.new_tensor(float(k))  # ()
-        return {"logits": logits, "aux_losses": {"moe_balance": pre_aux + loop_aux + coda_aux}, "diagnostics": diag}  # noqa: E501
+        res: dict[str, Any] = {"logits": logits, "aux_losses": {"moe_balance": pre_aux + loop_aux + coda_aux}, "diagnostics": diag}  # noqa: E501
+        if return_hidden:
+            res["hidden_states"] = hidden  # (B, T, D)
+        return res
