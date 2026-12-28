@@ -19,6 +19,7 @@ from helion.logging_utils.model_summary_logger import ModelSummaryLogger
 from helion.logging_utils.tensor_board_logger import TensorBoardLogger
 from helion.training.checkpointing.checkpoint_manager import CheckpointManager
 from helion.training.checkpointing.rng_state import RngState
+from helion.training.engine.hf_run_syncer import HfRunSyncer
 from helion.training.engine.histogram_watcher import HistogramWatcher
 from helion.training.engine.model_preparer import ModelPreparer
 from helion.training.engine.progressive_layer_scheduler import ProgressiveLayerScheduler
@@ -106,6 +107,7 @@ class Trainer:
             if config.histogram_every_steps > 0
             else None
         )
+        self.hf_syncer = HfRunSyncer(self.output_dir, config.hf_sync)
         self.step_runner = StepRunner(
             config, self.model, self.optimizer, self.scheduler,
             self.device, self.domain_names, n_params, total_steps=self.total_steps,
@@ -313,9 +315,11 @@ class Trainer:
             f"Starting Helion training from step {start_step} to {horizon} "
             f"(dataset unique tokens={self.dataset_unique_tokens})."
         )
+        self.hf_syncer.start()
         try:
             return self._run_loop(start_step, console, tb)
         finally:
+            self.hf_syncer.stop(final_push=True)
             if self.histogram_watcher is not None:
                 self.histogram_watcher.remove_hooks()
             self.metric_suite.close()

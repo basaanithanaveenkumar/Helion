@@ -1,0 +1,44 @@
+"""Unit tests for ``HfRunSyncer``."""
+
+import time
+from pathlib import Path
+
+from helion.training.engine.hf_run_syncer import HfRunSyncer
+from helion.training.engine.hf_sync_config import HfSyncConfig
+
+
+def test_disabled_or_missing_repo_never_starts_or_uploads(tmp_path: Path) -> None:
+    calls: list[tuple[Path, str, str, bool]] = []
+
+    def fake_upload(folder: Path, repo_id: str, path_in_repo: str, private: bool) -> None:
+        calls.append((folder, repo_id, path_in_repo, private))
+
+    sync_off = HfRunSyncer(tmp_path, HfSyncConfig(enabled=False, repo_id="u/r"), fake_upload)
+    assert not sync_off.start()
+    assert not sync_off.push_once()
+    sync_off.stop(final_push=True)
+    assert calls == []
+
+    sync_no_repo = HfRunSyncer(tmp_path, HfSyncConfig(enabled=True, repo_id=None), fake_upload)
+    assert not sync_no_repo.start()
+    assert calls == []
+
+
+def test_periodic_upload_waits_for_interval_and_handles_errors(tmp_path: Path) -> None:
+    calls: list[tuple[Path, str, str, bool]] = []
+
+    def fake_upload(folder: Path, repo_id: str, path_in_repo: str, private: bool) -> None:
+        calls.append((folder, repo_id, path_in_repo, private))
+        if len(calls) == 1:
+            raise RuntimeError("transient network error")
+
+    cfg = HfSyncConfig(enabled=True, repo_id="org/helion", interval_hours=0.05 / 3600.0)
+    syncer = HfRunSyncer(tmp_path, cfg, fake_upload)
+    assert syncer.start()
+    time.sleep(0.15)
+    syncer.stop(final_push=True)
+    # First call raised and was swallowed; subsequent calls succeeded cleanly.
+    assert len(calls) >= 2
+    assert calls[0][1] == "org/helion"
+    assert calls[0][2] == tmp_path.name
+    assert calls[0][3] is True
