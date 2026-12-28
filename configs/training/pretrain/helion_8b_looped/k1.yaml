@@ -45,8 +45,8 @@ training:
   grad_accum_steps: 8
   grad_clip_norm: 1.0
   z_loss_coeff: 0.0001
-  use_gradient_checkpointing: false
-  checkpoint_every_n_layers: 4
+  use_gradient_checkpointing: true
+  checkpoint_every_n_layers: 2
   # Force k=1 on 100% of steps while keeping the ELR model schema (max_loops=4).
   use_mixed_depth_loops: true
   mixed_depth_mode: warmup_then_sample
