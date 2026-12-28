@@ -139,6 +139,39 @@ class RollingTokenDataset:
         consumed = max(0, consumed_steps) * self.batch_size * self.seq_len
         return max(0, final_token - consumed)
 
+    def has_manifest(self) -> bool:
+        """Return True iff rolling shards have been indexed in ``cache_dir``."""
+        return bool(self.manifest.load_entries())
+
+    def export_producer_state(self) -> dict[str, Any]:
+        """Snapshot ``interleave_state*.json`` and ``phase1.done`` for portable checkpoints."""
+        import json
+
+        state: dict[str, Any] = {}
+        for filename in ("interleave_state.json", "interleave_state_cooldown.json"):
+            path = self.cache_dir / filename
+            if path.is_file():
+                try:
+                    state[filename] = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+        if (self.cache_dir / "phase1.done").is_file():
+            state["phase1_done"] = True
+        return state
+
+    def restore_producer_state(self, state: dict[str, Any]) -> None:
+        """Write embedded producer state files into an empty/wiped ``cache_dir``."""
+        import json
+
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        for filename in ("interleave_state.json", "interleave_state_cooldown.json"):
+            if filename in state and isinstance(state[filename], dict):
+                (self.cache_dir / filename).write_text(
+                    json.dumps(state[filename], indent=2), encoding="utf-8"
+                )
+        if state.get("phase1_done"):
+            (self.cache_dir / "phase1.done").write_text("done\n", encoding="utf-8")
+
     def on_checkpoint(self, next_step: int) -> int:
         """Evict ready shards strictly behind ``next_step * batch_size * seq_len``."""
         cursor = next_step * self.batch_size * self.seq_len
