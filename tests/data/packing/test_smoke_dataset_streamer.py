@@ -63,5 +63,5 @@ def test_shipped_smoke_pretrain_mix_yaml_has_expected_fractions() -> None:
     assert raw["mode"] == "smoke"
     assert raw["validation"]["held_out_fraction"] == 0.001
     stable = raw["stages"]["stable"]
-    assert len(stable) == 27
+    assert len(stable) == 28
     assert all(entry["fraction"] == 0.007 for entry in stable)
