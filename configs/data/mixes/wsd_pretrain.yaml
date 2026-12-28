@@ -50,7 +50,7 @@ stages:
 validation:
   split: validation
   held_out_fraction: 0.005
-  total_tokens: 5000000
+  total_tokens: 25000000
   equal_domain_split: true
   cache_dir: data/cache/tokens/pretrain_val
   domains: [english, code, math]
