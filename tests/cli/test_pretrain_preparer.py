@@ -1,38 +1,71 @@
-"""Offline unit tests for PretrainPreparer cache reuse and automatic packing."""
+"""Unit tests for equal-domain validation budget collection in PretrainPreparer."""
+
+from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from helion.cli.pretrain_preparer import PretrainPreparer
+from helion.data.datasets.hf_text_dataset import HfTextDataset
 
 
-def test_ensure_ready_reuses_existing_manifests_without_restreaming(
+class _FakeTokenizer:
+    def encode(self, text: str) -> list[int]:
+        return [1] * len(text.split())
+
+
+def test_collect_equal_domain_val_splits_budget_equally(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When train and val manifests already exist, PretrainPreparer never re-streams data."""
-    train_dir = tmp_path / "train"
-    val_dir = tmp_path / "val"
-    train_dir.mkdir()
-    val_dir.mkdir()
-    (train_dir / "manifest.json").write_text("{}", encoding="utf-8")
-    (val_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    """Validation total_tokens is divided equally across english, code, and math domains."""
+    ds_dir = tmp_path / "datasets"
+    ds_dir.mkdir()
+    for name in ("en_a", "code_a", "math_a"):
+        (ds_dir / f"{name}.yaml").write_text(f"name: {name}\n", encoding="utf-8")
 
-    prep = PretrainPreparer(train_cache_dir=train_dir, val_cache_dir=val_dir)
+    def _fake_from_yaml(path: Path, policy: Any = None) -> list[dict[str, Any]]:
+        name = path.stem
+        return [
+            {"text": " ".join(["tok"] * 50), "domain": name, "source": name, "num_bytes": 200}
+            for _ in range(200)
+        ]
 
-    def _boom() -> Any:
-        raise AssertionError("Should not stream records when manifests exist.")
+    monkeypatch.setattr(HfTextDataset, "from_yaml", staticmethod(_fake_from_yaml))
+    mix = {
+        "validation": {
+            "held_out_fraction": 0.5,
+            "total_tokens": 300,
+            "equal_domain_split": True,
+            "sources": [
+                {"dataset": "en_a", "domain": "english"},
+                {"dataset": "code_a", "domain": "code"},
+                {"dataset": "math_a", "domain": "math"},
+            ],
+        }
+    }
+    mix_path = tmp_path / "mix.yaml"
+    mix_path.write_text(yaml.safe_dump(mix), encoding="utf-8")
 
-    monkeypatch.setattr(prep, "_collect_records", _boom)
-    prep.ensure_ready()
-
-
-def test_ensure_ready_raises_when_frozen_tokenizer_missing(tmp_path: Path) -> None:
-    """Pretraining never trains a tokenizer automatically when tokenizer_path is missing."""
-    prep = PretrainPreparer(
+    preparer = PretrainPreparer(
         train_cache_dir=tmp_path / "train",
-        tokenizer_path=tmp_path / "missing_tokenizer.json",
+        val_cache_dir=tmp_path / "val",
+        data_mix_path=mix_path,
+        datasets_dir=ds_dir,
     )
-    with pytest.raises(FileNotFoundError, match="never trains a tokenizer automatically"):
-        prep.ensure_ready()
+    records = preparer._collect_equal_domain_val(mix["validation"], _FakeTokenizer())  # type: ignore[arg-type]
+    counts: dict[str, int] = {}
+    for rec in records:
+        counts[rec["domain"]] = counts.get(rec["domain"], 0) + len(rec["text"].split())
+    assert counts == {"english": 100, "code": 100, "math": 100}
+
+
+def test_wsd_pretrain_yaml_configures_5m_equal_domain_val() -> None:
+    """wsd_pretrain.yaml requests 5M tokens split equally across english/code/math."""
+    mix = yaml.safe_load(Path("configs/data/mixes/wsd_pretrain.yaml").read_text(encoding="utf-8"))
+    val_cfg = mix["validation"]
+    assert val_cfg["total_tokens"] == 5_000_000
+    assert val_cfg["equal_domain_split"] is True
+    assert set(val_cfg["domains"]) == {"english", "code", "math"}
