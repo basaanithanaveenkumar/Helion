@@ -253,6 +253,43 @@ def test_step_runner_mixed_depth_schedule_and_loop_probe() -> None:
         assert "loop/is_blowing_up" in batch_out
 
 
+def test_step_runner_warmup_fraction_one_forces_k1_when_total_steps_none() -> None:
+    """warmup_then_sample with warmup_fraction=1.0 forces k=1 even when total_steps is None."""
+    torch.manual_seed(42)
+    model = ElrLoopedLM(
+        vocab_size=128,
+        model_dim=16,
+        num_heads=2,
+        num_kv_heads=2,
+        ffn_hidden_dim=32,
+        num_prelude_layers=1,
+        num_core_layers=1,
+        num_coda_layers=1,
+        num_loops=2,
+        max_loops=4,
+        d_cond=8,
+        low_rank=4,
+        prelude_use_moe=False,
+        core_use_moe=False,
+        coda_use_moe=False,
+        max_seq_len=16,
+    )
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=None,
+        num_epochs=1,
+        grad_accum_steps=1,
+        strict_grad_flow=False,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="warmup_then_sample",
+        mixed_depth_warmup_fraction=1.0,
+    )
+    runner = _make_runner(model, cfg)
+    assert runner.total_steps is None
+    for step in range(1, 20):
+        assert runner._select_num_loops(step) == 1
+
+
 def test_step_runner_alternating_mixed_depth_schedule() -> None:
     """Alternating mixed-depth schedule cycles between 1-loop and sampled-loop phases."""
     torch.manual_seed(42)

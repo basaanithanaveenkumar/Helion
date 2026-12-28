@@ -64,6 +64,9 @@ class StepRunner:
             warmup_end = float(self.config.mixed_depth_warmup_steps)
             if step <= warmup_end:
                 return 1
+        elif self.config.mixed_depth_warmup_fraction >= 1.0:
+            # Force pure k=1 even when total_steps is None (rolling cache, max_steps: null).
+            return 1
         elif self.total_steps is not None:
             warmup_end = self.total_steps * self.config.mixed_depth_warmup_fraction
             if step <= warmup_end:
