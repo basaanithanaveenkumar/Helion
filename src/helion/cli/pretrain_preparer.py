@@ -8,6 +8,7 @@ from loguru import logger
 
 from helion.data.datasets.hf_text_dataset import HfTextDataset
 from helion.data.licensing.license_policy import LicensePolicy
+from helion.data.packing.full_dataset_streamer import FullDatasetStreamer
 from helion.data.preprocessing.token_packer import TokenPacker
 from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 
@@ -59,6 +60,45 @@ class PretrainPreparer:
             val_records.extend(docs[split_idx:] or docs[:1])
         return train_records, val_records
 
+    def _collect_equal_domain_val(
+        self, val_cfg: dict[str, Any], tok: HelionTokenizer
+    ) -> list[dict[str, Any]]:
+        """Collect ``validation.total_tokens`` split equally across declared domains."""
+        total_tokens = int(val_cfg["total_tokens"])
+        held_out = float(val_cfg.get("held_out_fraction", 0.005))
+        sources = list(val_cfg.get("sources") or [])
+        by_domain: dict[str, list[str]] = {}
+        for entry in sources:
+            by_domain.setdefault(str(entry["domain"]), []).append(str(entry["dataset"]))
+        if not by_domain:
+            return []
+        policy = LicensePolicy.from_yaml()
+        per_domain = total_tokens // len(by_domain)
+        records: list[dict[str, Any]] = []
+        for domain, ds_names in by_domain.items():
+            per_source = max(1, per_domain // len(ds_names))
+            for name in ds_names:
+                ds_yaml = self.datasets_dir / f"{name}.yaml"
+                if not ds_yaml.is_file():
+                    continue
+                ds = HfTextDataset.from_yaml(ds_yaml, policy=policy)
+                taken = 0
+                for doc_idx, rec in enumerate(ds):
+                    if not FullDatasetStreamer.is_validation_doc(name, doc_idx, held_out):
+                        continue
+                    n_tok = len(tok.encode(str(rec["text"])))
+                    if n_tok <= 0:
+                        continue
+                    records.append({**rec, "domain": domain})
+                    taken += n_tok
+                    if taken >= per_source:
+                        break
+                logger.info(
+                    "Collected validation slice: domain={} dataset={} tokens={}/{}",
+                    domain, name, taken, per_source,
+                )
+        return records
+
     def _ensure_tokenizer(self) -> HelionTokenizer:
         if not self.tokenizer_path.is_file():
             raise FileNotFoundError(
@@ -89,6 +129,17 @@ class PretrainPreparer:
         if train_ok and val_ok:
             return
         tok = self._ensure_tokenizer()
+        mix = yaml.safe_load(self.data_mix_path.read_text(encoding="utf-8"))
+        val_cfg = mix.get("validation", {}) if isinstance(mix, dict) else {}
+        if not val_ok and val_cfg.get("equal_domain_split") and val_cfg.get("total_tokens"):
+            val_records = self._collect_equal_domain_val(val_cfg, tok)
+            assert self.val_cache_dir is not None
+            self._pack_if_missing(self.val_cache_dir, val_records, tok, "pretrain_val")
+            if train_ok:
+                return
+            train_records, _ = self._collect_records()
+            self._pack_if_missing(self.train_cache_dir, train_records, tok, "pretrain_train")
+            return
         train_records, val_records = self._collect_records()
         self._pack_if_missing(self.train_cache_dir, train_records, tok, "pretrain_train")
         if self.val_cache_dir is not None:
