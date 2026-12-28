@@ -1,0 +1,45 @@
+# WSD Phase 1 (Stable Foundation, ~80-85% tokens) — interleaved & batch=1 safe.
+# Strictly permissive commercial streaming datasets; ratios are priors for micro-anneal auditing.
+# Note: fineweb_edu sample-10BT caps at ~10B tokens; use sample-100BT for 70B+ runs.
+name: wsd_phase1_stable
+mode: weighted
+interleave: true
+total_tokens: 56000000000
+max_doc_chars: 6000
+dedup_code: true
+seed: 42
+stages:
+  stable:
+    # Prose / Educational Web (60%)
+    - dataset: fineweb_edu
+      weight: 0.32
+    - dataset: mixturevitae
+      weight: 0.14
+    - dataset: cosmopedia
+      weight: 0.08
+    - dataset: common_corpus
+      weight: 0.06
+    # Broad Code (25%)
+    - dataset: stackv2_edu_python
+      weight: 0.07
+    - dataset: ultradata_code_l2_py
+      weight: 0.08
+    - dataset: swallow_code_v2
+      weight: 0.10
+    # Math & STEM (15%)
+    - dataset: ultradata_math
+      weight: 0.10
+    - dataset: finemath_4plus
+      weight: 0.05
+validation:
+  split: validation
+  held_out_fraction: 0.005
+  cache_dir: data/cache/tokens/pretrain_val
+  domains: [english, code, math]
+  sources:
+    - {dataset: fineweb_edu, domain: english}
+    - {dataset: mixturevitae, domain: english}
+    - {dataset: stackv2_edu_python, domain: code}
+    - {dataset: swallow_code_v2, domain: code}
+    - {dataset: ultradata_math, domain: math}
+    - {dataset: finemath_4plus, domain: math}

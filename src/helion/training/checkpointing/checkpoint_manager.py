@@ -57,6 +57,18 @@ class CheckpointManager:
             tmp_cfg.replace(cfg_path)
         return step_path
 
+    def save_named(
+        self,
+        filename: str,
+        step: int,
+        state: dict[str, Any],
+    ) -> Path:
+        """Atomically save a named checkpoint (e.g. ``pre_decay.pt``) for micro-anneal branching."""
+        payload = {**state, "step": step, "best_values": dict(self.best_values)}
+        target = self.ckpt_dir / filename
+        self._atomic_save(payload, target)
+        return target
+
     def update_best(
         self,
         metrics: dict[str, float],

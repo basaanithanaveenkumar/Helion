@@ -1,0 +1,147 @@
+"""TorchTitan-style preparation for looped models: dynamic FP8, regional compile, FSDP2."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import torch
+import torch.nn as nn
+from loguru import logger
+
+from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
+
+
+class TorchTitanFp8Preparer:
+    """Applies dynamic ``torchao`` FP8 -> regional ``torch.compile`` -> ``FSDP2`` in order."""
+
+    @staticmethod
+    def should_convert_module(
+        module_name: str,
+        module: nn.Module,
+        skip_patterns: list[str],
+    ) -> bool:
+        """Return True for eligible ``nn.Linear`` modules not matching ``skip_patterns``."""
+        if not isinstance(module, nn.Linear):
+            return False
+        low = module_name.lower()
+        return not any(pat.lower() in low for pat in skip_patterns)
+
+    @staticmethod
+    def _build_fp8_config(recipe: str) -> Any:
+        """Build a stateless dynamic ``torchao`` Float8LinearConfig for ``recipe``."""
+        try:
+            from torchao.float8 import Float8LinearConfig
+        except ImportError as exc:
+            raise RuntimeError(
+                "torch_titan_fp8.enabled=true requires 'torchao' (pip install torchao)."
+            ) from exc
+        if recipe == "rowwise":
+            return Float8LinearConfig.from_recipe_name("rowwise")
+        if recipe == "mxfp8":
+            return Float8LinearConfig.from_recipe_name("mxfp8_rceil")
+        return Float8LinearConfig.from_recipe_name("tensorwise")
+
+    @classmethod
+    def _apply_fp8(
+        cls,
+        model: nn.Module,
+        config: TorchTitanFp8Config,
+        convert_fn: Callable[..., nn.Module] | None = None,
+    ) -> nn.Module:
+        """Step 1: Convert eligible ``nn.Linear`` layers using stateless dynamic FP8 scaling."""
+        def _filter(mod: nn.Module, fqn: str) -> bool:
+            return cls.should_convert_module(fqn, mod, config.skip_module_patterns)
+
+        if convert_fn is not None:
+            return convert_fn(model, module_filter_fn=_filter)
+        from torchao.float8 import convert_to_float8_training
+
+        fp8_cfg = cls._build_fp8_config(config.fp8_recipe)
+        converted = convert_to_float8_training(model, config=fp8_cfg, module_filter_fn=_filter)
+        logger.info(
+            "Applied TorchTitan dynamic FP8 (recipe={}) skipping {}",
+            config.fp8_recipe,
+            config.skip_module_patterns,
+        )
+        return converted
+
+    @staticmethod
+    def _find_block_containers(model: nn.Module) -> list[tuple[str, nn.Module, bool]]:
+        """Discover ``(name, module, is_core)`` blocks for regional compile and FSDP2."""
+        targets: list[tuple[str, nn.Module, bool]] = []
+        for attr, is_core in (("prelude", False), ("core", True), ("coda", False)):
+            block = getattr(model, attr, None)
+            if block is None or not isinstance(block, nn.Module):
+                continue
+            if isinstance(block, nn.ModuleList):
+                for idx, child in enumerate(block):
+                    targets.append((f"{attr}.{idx}", child, is_core))
+            else:
+                targets.append((attr, block, is_core))
+        return targets
+
+    @classmethod
+    def _apply_regional_compile(
+        cls, model: nn.Module, config: TorchTitanFp8Config
+    ) -> int:
+        """Step 2: Compile each unique block once so varying ``num_loops`` never recompiles."""
+        if not config.regional_compile:
+            return 0
+        count = 0
+        for name, block, _ in cls._find_block_containers(model):
+            block.compile()
+            count += 1
+            logger.debug("Enabled regional torch.compile on block '{}'", name)
+        logger.info("Enabled regional torch.compile on {} block(s).", count)
+        return count
+
+    @classmethod
+    def _apply_fsdp2(
+        cls, model: nn.Module, config: TorchTitanFp8Config
+    ) -> int:
+        """Step 3: Apply ``FSDP2`` with ``reshard_after_forward=False`` on looped ``core``."""
+        if not config.use_fsdp2:
+            return 0
+        if not torch.distributed.is_available() or not torch.distributed.is_initialized():
+            logger.warning(
+                "torch_titan_fp8.use_fsdp2=true but torch.distributed is not initialized; "
+                "running single-process without FSDP2 sharding."
+            )
+            return 0
+        from torch.distributed.fsdp import fully_shard
+
+        wrapped = 0
+        for name, block, is_core in cls._find_block_containers(model):
+            reshard = (
+                config.core_reshard_after_forward
+                if is_core
+                else config.non_core_reshard_after_forward
+            )
+            fully_shard(block, reshard_after_forward=reshard)
+            wrapped += 1
+            logger.debug(
+                "Wrapped '{}' with FSDP2 (reshard_after_forward={})", name, reshard
+            )
+        fully_shard(model)
+        logger.info(
+            "Applied FSDP2 to {} block(s) (core reshard_after_forward={}).",
+            wrapped,
+            config.core_reshard_after_forward,
+        )
+        return wrapped
+
+    @classmethod
+    def prepare(
+        cls,
+        model: nn.Module,
+        config: TorchTitanFp8Config,
+        convert_fn: Callable[..., nn.Module] | None = None,
+    ) -> nn.Module:
+        """Run TorchTitan setup order when ``config.enabled`` is True; no-op otherwise."""
+        if not config.enabled:
+            return model
+        model = cls._apply_fp8(model, config, convert_fn=convert_fn)
+        cls._apply_regional_compile(model, config)
+        cls._apply_fsdp2(model, config)
+        return model

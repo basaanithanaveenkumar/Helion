@@ -24,6 +24,7 @@ from helion.training.engine.histogram_watcher import HistogramWatcher
 from helion.training.engine.model_preparer import ModelPreparer
 from helion.training.engine.progressive_layer_scheduler import ProgressiveLayerScheduler
 from helion.training.engine.step_runner import StepRunner
+from helion.training.engine.torch_titan_fp8_preparer import TorchTitanFp8Preparer
 from helion.training.engine.train_config import TrainConfig
 from helion.training.optimizers import (  # noqa: F401
     AdamW8BitBuilder,
@@ -83,6 +84,8 @@ class Trainer:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         RngState.seed_all(config.seed)
         self.model = ModelPreparer.prepare(model, config, self.device)
+        if config.torch_titan_fp8.enabled:
+            self.model = TorchTitanFp8Preparer.prepare(self.model, config.torch_titan_fp8)
         self.train_loader, self.val_loader = train_loader, val_loader
         self.domain_names = domain_names or self._infer_domain_names(train_loader)
         self.total_steps = self._resolve_total_steps(config, train_loader)
@@ -229,6 +232,11 @@ class Trainer:
         threshold = cd * tokens_per_opt_step
         if remaining > threshold:
             return
+        if self.config.save_pre_decay_checkpoint and hasattr(self.train_loader, "state_dict"):
+            pre_path = self.ckpt_manager.save_named(
+                "pre_decay.pt", max(0, step - 1), self._build_state(max(0, step - 1))
+            )
+            logger.info(f"Saved pre-decay checkpoint for micro-anneal branching: {pre_path}")
         start_fn(step - 1, cd)
         self._cooldown_started = True
         logger.info(

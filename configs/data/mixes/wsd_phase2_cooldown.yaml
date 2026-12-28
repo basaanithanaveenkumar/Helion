@@ -1,0 +1,40 @@
+# WSD Phase 2 (Mid-Training & Cooldown / Annealing, ~15-20% tokens) — interleaved & batch=1 safe.
+# Strictly permissive commercial streaming datasets; shift toward high-purity prose, code, and math.
+name: wsd_phase2_cooldown
+mode: weighted
+interleave: true
+total_tokens: 14000000000
+max_doc_chars: 6000
+dedup_code: true
+seed: 1337
+stages:
+  stable:
+    # High-Purity Prose (38%)
+    - dataset: fineweb_edu
+      weight: 0.24
+    - dataset: cosmopedia
+      weight: 0.14
+    # Algorithmic / Educational Code (32%)
+    - dataset: nemotron_code_concepts
+      weight: 0.12
+    - dataset: stackv2_edu_python
+      weight: 0.10
+    - dataset: swallow_code_v2
+      weight: 0.10
+    # Verified & Step-by-Step Math (30%)
+    - dataset: finemath_4plus
+      weight: 0.18
+    - dataset: ultradata_math
+      weight: 0.12
+validation:
+  split: validation
+  held_out_fraction: 0.005
+  cache_dir: data/cache/tokens/pretrain_val
+  domains: [english, code, math]
+  sources:
+    - {dataset: fineweb_edu, domain: english}
+    - {dataset: cosmopedia, domain: english}
+    - {dataset: nemotron_code_concepts, domain: code}
+    - {dataset: stackv2_edu_python, domain: code}
+    - {dataset: finemath_4plus, domain: math}
+    - {dataset: ultradata_math, domain: math}

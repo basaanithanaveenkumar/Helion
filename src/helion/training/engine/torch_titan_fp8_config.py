@@ -1,0 +1,31 @@
+"""Configuration model for opt-in TorchTitan-style FP8 + regional compile + FSDP2 training."""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class TorchTitanFp8Config(BaseModel):
+    """Settings for dynamic ``torchao`` FP8, regional ``torch.compile``, and looped ``FSDP2``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    fp8_recipe: Literal["rowwise", "mxfp8", "tensorwise"] = "rowwise"
+    regional_compile: bool = True
+    use_fsdp2: bool = False
+    core_reshard_after_forward: bool = False
+    non_core_reshard_after_forward: bool = True
+    skip_module_patterns: list[str] = Field(
+        default_factory=lambda: [
+            "embed",
+            "lm_head",
+            "norm",
+            "loop_conditioner",
+            "entry_modulation",
+            "adaptive_delta",
+            "elr_modulator",
+            "router",
+        ]
+    )
+    pipeline_parallel_degree: int = Field(default=1, ge=1, le=1)
