@@ -22,6 +22,11 @@ def test_entry_modulation_loop_one_unchanged() -> None:
     out = mod(s_tilde, h_in, cond, loop_idx=1)
     torch.testing.assert_close(out, 0.5 * s_tilde)
 
+    exact_paper = EntryModulation(model_dim=16, d_cond=8, loop1_scale=1.0)
+    torch.testing.assert_close(exact_paper(s_tilde, h_in, cond, loop_idx=1), s_tilde)
+    with pytest.raises(ValueError, match="loop1_scale"):
+        EntryModulation(model_dim=16, d_cond=8, loop1_scale=0.0)
+
 
 def test_entry_modulation_loop_two_normalizes_and_modulates() -> None:
     """On loop_idx=2, EntryModulation RMS-normalizes s_tilde and applies scale and reinject."""

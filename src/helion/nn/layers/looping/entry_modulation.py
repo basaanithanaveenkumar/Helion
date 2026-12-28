@@ -22,16 +22,21 @@ class EntryModulation(nn.Module):
     d_cond: int
     eps: float
 
-    def __init__(self, model_dim: int, d_cond: int = 256, eps: float = 1e-6) -> None:
+    def __init__(
+        self, model_dim: int, d_cond: int = 256, eps: float = 1e-6, loop1_scale: float = 0.5
+    ) -> None:
         """Initialize zero-init conditioned scale and input re-injection projections."""
         super().__init__()
         if model_dim <= 0:
             raise ValueError(f"model_dim must be positive, got {model_dim}.")
         if d_cond <= 0:
             raise ValueError(f"d_cond must be positive, got {d_cond}.")
+        if loop1_scale <= 0:
+            raise ValueError(f"loop1_scale must be positive, got {loop1_scale}.")
         self.model_dim = model_dim
         self.d_cond = d_cond
         self.eps = eps
+        self.loop1_scale = loop1_scale
         self.scale = nn.Linear(d_cond, model_dim, bias=False)
         self.reinject = nn.Linear(d_cond, model_dim, bias=False)
         # Zero-init so entry modulation starts as pure RMS-normalized s_tilde.
@@ -50,9 +55,9 @@ class EntryModulation(nn.Module):
             raise ValueError(f"Shape mismatch: s_tilde={s_tilde.shape}, h_in={h_in.shape}.")
         if loop_idx < 1:
             raise ValueError(f"loop_idx must be >= 1, got {loop_idx}.")
-        # Step 1: on loop 1, state == h_in so s_tilde == 2 * h_in; halve to avoid 2x scale jump.
+        # Step 1: default loop1_scale=0.5 keeps z_1=h_in; set 1.0 for exact paper z_1=2*h_in.
         if loop_idx == 1:
-            return 0.5 * s_tilde  # (B, T, D)
+            return self.loop1_scale * s_tilde  # (B, T, D)
         # Step 2: compute RMS normalization of the recurrent sum.
         rms = s_tilde.pow(2).mean(dim=-1, keepdim=True).add(self.eps).sqrt()  # (B, T, 1)
         normed = s_tilde / rms  # (B, T, D)

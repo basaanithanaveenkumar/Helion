@@ -238,6 +238,22 @@ class StepRunner:
                 scale *= s0 + (1.0 - s0) * (float(pos + 1) / float(rw))
         return scale
 
+    def _microbatch_loops(
+        self, step: int, micro_idx: int, num_micro: int, sampled_k: int | None
+    ) -> int | None:
+        """Apply rotating within-step k=1 override (ELR Sec 3.2) across microbatches."""
+        frac = self.config.mixed_depth_k1_override_fraction
+        if sampled_k is None or sampled_k == 1 or frac <= 0.0 or num_micro < 1:
+            return sampled_k
+        if frac >= 1.0:
+            return 1
+        if num_micro < 2:
+            return sampled_k
+        n_override = min(num_micro - 1, max(1, round(num_micro * frac)))
+        offset = ((step - 1) * n_override) % num_micro
+        slot = (micro_idx - offset) % num_micro
+        return 1 if slot < n_override else sampled_k
+
     def run_step(
         self, step: int, next_batch_fn: Callable[[], dict[str, Tensor]],
         data_wait_seconds: float | Callable[[], float] = 0.0, inspect_grads: bool | None = None,
@@ -261,7 +277,13 @@ class StepRunner:
         # Weight micro-batches by valid token share so unequal masks match a single full batch.
         counts = [self._valid_count(b) for b in batches]
         weights = [c / sum(counts) if sum(counts) > 0 else 1.0 / len(batches) for c in counts]
-        records = [self._micro_step(b, w, num_loops) for b, w in zip(batches, weights, strict=True)]
+        micro_loops = [
+            self._microbatch_loops(step, i, len(batches), num_loops) for i in range(len(batches))
+        ]
+        records = [
+            self._micro_step(b, w, k)
+            for b, w, k in zip(batches, weights, micro_loops, strict=True)
+        ]
         wait_total = wait_total if callable(data_wait_seconds) else float(data_wait_seconds)
         probe_res, grad_norm, eff_norm, weight_norm = self._optimizer_step(
             step, inspect_grads, active_loops=num_loops
@@ -269,7 +291,8 @@ class StepRunner:
         merged = self._merge_micro_records(records, step=step)
         loop_stats = self.loop_probe.inspect(self.model, merged) if merged.get("loop_act_rms") else {}  # noqa: E501
         if num_loops is not None:
-            loop_stats["active_loops"] = float(num_loops)
+            executed = [float(k) for k in micro_loops if k is not None]
+            loop_stats["active_loops"] = sum(executed) / len(executed) if executed else float(num_loops)  # noqa: E501
         update_fn = getattr(self.model, "update_router_biases", None)
         if merged["expert_load"] and self.config.router_bias_rate > 0.0 and callable(update_fn):
             update_fn(merged["expert_load"], self.config.router_bias_rate)

@@ -78,6 +78,8 @@ class TrainConfig(StrictModel):
     mixed_depth_warmup_steps: int | None = Field(default=None, ge=0)
     mixed_depth_stage_steps: int = Field(default=0, ge=0)
     mixed_depth_k1_prob: float | None = Field(default=None, gt=0.0, lt=1.0)
+    # Sec 3.2 rotating within-step fraction of microbatches forced to k=1 (0.0 disables).
+    mixed_depth_k1_override_fraction: float = Field(default=0.0, ge=0.0, le=1.0)
     mixed_depth_phase_steps: int = Field(default=1000, ge=1)
     depth_lr_scaling: Literal["none", "inv_sqrt_k", "inv_k"] = "none"
     phase_rewarmup_steps: int = Field(default=0, ge=0)
