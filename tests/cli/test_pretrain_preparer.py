@@ -62,10 +62,10 @@ def test_collect_equal_domain_val_splits_budget_equally(
     assert counts == {"english": 100, "code": 100, "math": 100}
 
 
-def test_wsd_pretrain_yaml_configures_25m_equal_domain_val() -> None:
-    """wsd_pretrain.yaml requests 25M tokens split equally across english/code/math."""
+def test_wsd_pretrain_yaml_configures_12_5m_equal_domain_val() -> None:
+    """wsd_pretrain.yaml requests 12.5M tokens split equally across english/code/math."""
     mix = yaml.safe_load(Path("configs/data/mixes/wsd_pretrain.yaml").read_text(encoding="utf-8"))
     val_cfg = mix["validation"]
-    assert val_cfg["total_tokens"] == 25_000_000
+    assert val_cfg["total_tokens"] == 12_500_000
     assert val_cfg["equal_domain_split"] is True
     assert set(val_cfg["domains"]) == {"english", "code", "math"}
