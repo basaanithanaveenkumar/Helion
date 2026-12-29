@@ -5,10 +5,12 @@ import random
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 
 import torch
 import torch.nn as nn
+from loguru import logger
 from torch import Tensor
 from torch.optim import Optimizer
 
@@ -51,13 +53,26 @@ class StepRunner:
         self._last_weight_norm = 1.0
         self._loop_rng, self.loop_probe = random.Random(config.seed), LoopHealthProbe()
         self._diag_modules = [m for m in model.modules() if hasattr(m, "collect_diagnostics")]
+        self._phase2_started = False
 
     def _select_num_loops(self, step: int) -> int | None:
         """Return active loop depth for mixed-depth training, or None when disabled."""
         if not self.config.use_mixed_depth_loops or not hasattr(self.model, "max_loops"):
             return None
         warmup_end: float = 0.0
-        if self.config.mixed_depth_mode == "uniform":
+        if self.config.mixed_depth_mode == "phase_marker":
+            if not self._phase2_started:
+                marker = Path(self.config.train_cache_dir) / "phase1.done"
+                if not marker.is_file():
+                    return 1
+                self._phase2_started = True
+                logger.info(
+                    "Detected '{}' at step {}; switching loop schedule from k=1 to k=1..{}.",
+                    marker,
+                    step,
+                    int(self.model.max_loops),
+                )
+        elif self.config.mixed_depth_mode == "uniform":
             pass  # Always sample k uniformly from step 1 (no separate k=1 phase).
         elif self.config.mixed_depth_mode == "alternating":
             phase = ((step - 1) // self.config.mixed_depth_phase_steps) % 2

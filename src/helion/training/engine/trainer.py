@@ -22,10 +22,12 @@ from helion.logging_utils.metric_suite import MetricSuite
 from helion.logging_utils.model_summary_logger import ModelSummaryLogger
 from helion.logging_utils.tensor_board_logger import TensorBoardLogger
 from helion.training.checkpointing.checkpoint_manager import CheckpointManager
+from helion.training.checkpointing.partial_checkpoint_loader import PartialCheckpointLoader
 from helion.training.checkpointing.rng_state import RngState
 from helion.training.engine.hf_run_syncer import HfRunSyncer
 from helion.training.engine.histogram_watcher import HistogramWatcher
 from helion.training.engine.model_preparer import ModelPreparer
+from helion.training.engine.new_param_warmup_scheduler import NewParamWarmupScheduler
 from helion.training.engine.progressive_layer_scheduler import ProgressiveLayerScheduler
 from helion.training.engine.step_runner import StepRunner
 from helion.training.engine.torch_titan_fp8_preparer import TorchTitanFp8Preparer
@@ -108,6 +110,7 @@ class Trainer:
             if config.progressive_layer_training.enabled
             else None
         )
+        self.new_param_warmup: NewParamWarmupScheduler | None = None
         n_params = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
         self.histogram_watcher: HistogramWatcher | None = (
             HistogramWatcher(self.model, every_n_steps=config.histogram_every_steps)
@@ -169,7 +172,31 @@ class Trainer:
         }
         if self.progressive_scheduler is not None:
             state["progressive_scheduler"] = self.progressive_scheduler.state_dict()
+        if self.new_param_warmup is not None:
+            state["new_param_warmup"] = self.new_param_warmup.state_dict()
         return state
+
+    def _init_from_checkpoint(self, init_path: str | Path) -> None:
+        """Partially load matching weights from ``init_path`` and arm new-param warmup."""
+        report = PartialCheckpointLoader.load_from_file(
+            self.model, init_path, map_location=str(self.device)
+        )
+        unmatched = PartialCheckpointLoader.unmatched_parameter_names(self.model, report)
+        if unmatched and self.config.new_param_warmup_steps > 0:
+            self.new_param_warmup = NewParamWarmupScheduler(
+                self.model, unmatched, self.config.new_param_warmup_steps
+            )
+            logger.info(
+                "Armed new-param warmup for {} steps on {} unmatched parameters.",
+                self.config.new_param_warmup_steps,
+                len(unmatched),
+            )
+        elif unmatched:
+            logger.info(
+                "Found {} unmatched parameters from init_from; new_param_warmup_steps=0 "
+                "(training all parameters immediately).",
+                len(unmatched),
+            )
 
     def _restore(self, resume_path: str | Path) -> int:
         ckpt = self.ckpt_manager.load(resume_path, map_location=str(self.device))
@@ -181,6 +208,9 @@ class Trainer:
             self.train_loader.load_state_dict(ckpt["loader"])
         if self.progressive_scheduler is not None and "progressive_scheduler" in ckpt:
             self.progressive_scheduler.load_state_dict(ckpt["progressive_scheduler"])
+        if "new_param_warmup" in ckpt:
+            self.new_param_warmup = NewParamWarmupScheduler(self.model, [], 0)
+            self.new_param_warmup.load_state_dict(ckpt["new_param_warmup"])
         RngState.restore(ckpt.get("rng"))
         return int(ckpt.get("step", 0))
 
@@ -208,6 +238,9 @@ class Trainer:
         is_pure_k1 = (
             self.config.mixed_depth_mode == "warmup_then_sample"
             and self.config.mixed_depth_warmup_fraction >= 1.0
+        ) or (
+            self.config.mixed_depth_mode == "phase_marker"
+            and not (Path(self.config.train_cache_dir) / "phase1.done").is_file()
         )
         if self.config.use_mixed_depth_loops and hasattr(self.model, "max_loops"):
             val_m = self.validator.evaluate_all_loops(
@@ -303,6 +336,8 @@ class Trainer:
             ):
                 step += 1
                 self._maybe_trigger_cooldown(step)
+                if self.new_param_warmup is not None:
+                    self.new_param_warmup.apply(step)
                 if self.progressive_scheduler is not None:
                     self.progressive_scheduler.apply(step)
                 try:
@@ -376,7 +411,11 @@ class Trainer:
         configure_logging(self.output_dir, config=cfg)
         console, tb = ConsoleLogger("train"), TensorBoardLogger(self.output_dir / "tb")
         self.metric_suite.start()
-        start_step = self._restore(self.config.resume_from) if self.config.resume_from else 0
+        start_step = 0
+        if self.config.resume_from:
+            start_step = self._restore(self.config.resume_from)
+        elif self.config.init_from:
+            self._init_from_checkpoint(self.config.init_from)
         ModelSummaryLogger.log_startup(self.model, self.config)
         horizon = self.total_steps if self.total_steps is not None else "EOF"
         logger.info(
