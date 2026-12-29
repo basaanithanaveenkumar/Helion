@@ -48,6 +48,17 @@ class LoopConditioner(nn.Module):
             nn.SiLU(),
             nn.Linear(d_cond, d_cond),
         )
+        self._cond_cache: dict[tuple[int, int, int, torch.device, torch.dtype], Tensor] = {}
+
+    def clear_cache(self) -> None:
+        """Clear cached inference conditioning vectors."""
+        self._cond_cache.clear()
+
+    def train(self, mode: bool = True) -> "LoopConditioner":
+        """Clear cached vectors whenever training/eval mode changes."""
+        if mode != self.training:
+            self._cond_cache.clear()
+        return super().train(mode)
 
     def forward(
         self,
@@ -62,11 +73,20 @@ class LoopConditioner(nn.Module):
                 f"Expected 1 <= loop_idx <= total_loops <= {k_max}, "
                 f"got loop_idx={loop_idx}, total_loops={total_loops}."
             )
-        # Step 1: encode relative step (i / k) and normalized budget (k / K_max).
+        # Step 1: reuse cached conditioning vector during eval/no_grad inference.
         weight = self.net[0].weight
+        use_cache = not self.training and not torch.is_grad_enabled()
+        cache_key = (loop_idx, total_loops, k_max, weight.device, weight.dtype)
+        if use_cache and cache_key in self._cond_cache:
+            return self._cond_cache[cache_key]
+        # Step 2: encode relative step (i / k) and normalized budget (k / K_max).
         step_emb = _sinusoid(loop_idx / total_loops, self.emb_dim, weight.device)  # (emb_dim,)
         budget_emb = _sinusoid(total_loops / k_max, self.emb_dim, weight.device)  # (emb_dim,)
         features = torch.cat([step_emb, budget_emb], dim=-1).to(dtype=weight.dtype)  # (2*emb_dim,)
-        # Step 2: project sinusoidal features through the SiLU MLP.
-        cond = self.net(features)  # (d_cond,)
-        return cond.view(1, 1, self.d_cond)  # (1, 1, d_cond)
+        # Step 3: project sinusoidal features through the SiLU MLP.
+        cond = self.net(features).view(1, 1, self.d_cond)  # (1, 1, d_cond)
+        if use_cache:
+            cached = cond.detach()
+            self._cond_cache[cache_key] = cached
+            return cached
+        return cond

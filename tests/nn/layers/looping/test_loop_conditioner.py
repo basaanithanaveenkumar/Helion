@@ -42,3 +42,16 @@ def test_loop_conditioner_invalid_args_raise() -> None:
         cond_mlp(3, 2)
     with pytest.raises(ValueError, match="loop_idx"):
         cond_mlp(1, 5)
+
+
+def test_loop_conditioner_caches_in_eval_no_grad_and_invalidates_on_train() -> None:
+    cond = LoopConditioner(d_cond=16, emb_dim=8, max_loops=4)
+    cond.eval()
+    with torch.no_grad():
+        c1 = cond(1, 4)
+        c2 = cond(1, 4)
+        assert c1 is c2
+    cond.train()
+    c_train = cond(1, 4)
+    assert c_train.requires_grad
+    assert len(cond._cond_cache) == 0
