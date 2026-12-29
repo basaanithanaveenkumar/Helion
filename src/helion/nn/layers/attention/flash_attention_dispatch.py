@@ -14,6 +14,17 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 _VALID_MODES = ("auto", "fa4", "fa2", "sdpa", "off")
 
 
+_LOGGED_MESSAGES: set[str] = set()
+
+
+def _log_once(level: str, message: str) -> None:
+    """Emit ``message`` once per process so per-layer backend picks do not flood the log."""
+    if message in _LOGGED_MESSAGES:
+        return
+    _LOGGED_MESSAGES.add(message)
+    getattr(logger, level)(message)
+
+
 class FlashAttentionDispatch:
     """Selects optimal attention kernel by GPU SM capability with logged SDPA fallback."""
 
@@ -73,25 +84,29 @@ class FlashAttentionDispatch:
     ) -> str:
         """Return ``'fa4'``, ``'fa2'``, or ``'sdpa'`` and log whether FA was picked or dropped."""
         if mode in ("off", "sdpa"):
-            logger.info(f"[{layer_name}] FlashAttention disabled (mode={mode}); using SDPA.")
+            _log_once("info", f"[{layer_name}] FlashAttention disabled (mode={mode}); using SDPA.")
             return "sdpa"
         target = device if device is not None else (
             torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
         )
         if target.type != "cuda" or not torch.cuda.is_available():
-            logger.warning(f"[{layer_name}] FlashAttention dropped (no CUDA device); using SDPA.")
+            _log_once(
+                "warning", f"[{layer_name}] FlashAttention dropped (no CUDA device); using SDPA."
+            )
             return "sdpa"
         major, minor = torch.cuda.get_device_capability(target)
         has_fa4 = cls._has_module("flash_attn.cute") or cls._has_module("flash_attn_4")
         has_fa2 = cls._has_module("flash_attn")
         if mode in ("auto", "fa4") and major >= 9 and has_fa4:
-            logger.info(f"[{layer_name}] Picked FlashAttention-4 (SM{major}{minor}).")
+            _log_once("info", f"[{layer_name}] Picked FlashAttention-4 (SM{major}{minor}).")
             return "fa4"
         if mode in ("auto", "fa2", "fa4") and major >= 8 and has_fa2:
             if mode == "fa4":
-                logger.warning(f"[{layer_name}] FA4 unavailable on SM{major}{minor}; using FA2.")
+                _log_once(
+                    "warning", f"[{layer_name}] FA4 unavailable on SM{major}{minor}; using FA2."
+                )
             else:
-                logger.info(f"[{layer_name}] Picked FlashAttention-2 (SM{major}{minor}).")
+                _log_once("info", f"[{layer_name}] Picked FlashAttention-2 (SM{major}{minor}).")
             return "fa2"
         flash_sdp = bool(
             major >= 8
@@ -99,12 +114,12 @@ class FlashAttentionDispatch:
             and torch.backends.cuda.flash_sdp_enabled()
         )
         if flash_sdp:
-            logger.info(
+            _log_once("info", 
                 f"[{layer_name}] Picked PyTorch SDPA (built-in FlashAttention-2 kernels "
                 f"enabled on SM{major}{minor}; fa4={has_fa4}, fa2={has_fa2})."
             )
             return "sdpa"
-        logger.warning(
+        _log_once("warning", 
             f"[{layer_name}] FlashAttention dropped on SM{major}{minor} "
             f"(mode={mode}, fa4={has_fa4}, fa2={has_fa2}, flash_sdp={flash_sdp}); "
             f"falling back to SDPA."
@@ -149,7 +164,7 @@ class FlashAttentionDispatch:
                 return self._call_flash("flash_attn", query, key, value, is_causal, dropout_p, win)
         if window_size is not None and attn_mask is not None and not self._warned_swa_fallback:
             self._warned_swa_fallback = True
-            logger.warning(
+            _log_once("warning", 
                 f"[{self.layer_name}] SWA (window_size={window_size}) requires standalone "
                 f"flash-attn (FA2) or flash-attn-4 (FA4) for native FlashAttention; "
                 f"falling back to non-flash SDPA."

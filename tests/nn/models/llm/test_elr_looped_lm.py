@@ -149,3 +149,17 @@ def test_gradients_reach_heads_then_adapters() -> None:
             assert float(cond_layer.down.weight.grad.abs().sum().item()) > 0.0
             assert cond_layer.up.weight.grad is not None
             assert float(cond_layer.up.weight.grad.abs().sum().item()) > 0.0
+
+
+def test_elr_looped_lm_skips_loop_stats_when_diagnostics_off() -> None:
+    """collect_diagnostics=False drops loop stats (so the probe is skipped) but keeps logits."""
+    torch.manual_seed(0)
+    model = _make_tiny_elr().eval()
+    ids = torch.randint(0, 32, (1, 8))
+    with torch.no_grad():
+        on = model(ids, num_loops=2)
+        model.collect_diagnostics = False
+        off = model(ids, num_loops=2)
+    assert len(on["diagnostics"]["loop_act_rms"]) == 2
+    assert off["diagnostics"]["loop_act_rms"] == []
+    torch.testing.assert_close(off["logits"], on["logits"])

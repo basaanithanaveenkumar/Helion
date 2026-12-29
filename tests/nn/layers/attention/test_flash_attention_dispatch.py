@@ -58,3 +58,20 @@ def test_swa_masked_sdpa_warns_once() -> None:
         logger.remove(hid)
     warnings = [m for m in messages if "requires standalone flash-attn" in m and "swa_1024" in m]
     assert len(warnings) == 1
+
+
+def test_select_backend_logs_each_distinct_message_once() -> None:
+    """Repeated per-layer picks (build + ModelPreparer) emit a single log line per message."""
+    from loguru import logger
+
+    from helion.nn.layers.attention import flash_attention_dispatch as fad
+
+    fad._LOGGED_MESSAGES.clear()
+    lines: list[str] = []
+    sink_id = logger.add(lambda m: lines.append(str(m)), level="INFO")
+    try:
+        for _ in range(5):
+            FlashAttentionDispatch.select_backend(torch.device("cpu"), layer_name="gqa")
+    finally:
+        logger.remove(sink_id)
+    assert sum("[gqa]" in line for line in lines) == 1

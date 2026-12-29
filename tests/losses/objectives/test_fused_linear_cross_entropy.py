@@ -71,3 +71,68 @@ def test_fused_linear_ce_respects_custom_loss_mask() -> None:
     out = criterion(h, w, labels, loss_mask=mask, z_loss_coeff=z_coeff)
     torch.testing.assert_close(out["loss"], ce_ref, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(out["z_loss"], z_ref, atol=1e-6, rtol=1e-5)
+
+
+def _reference_per_token(h: torch.Tensor, w: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    """Full-logits masked per-token CE, shape (B, T)."""
+    b, t, _ = h.shape
+    logits = F.linear(h, w).float()
+    raw = F.cross_entropy(logits.view(-1, w.size(0)), labels.view(-1), ignore_index=-100,
+                          reduction="none").view(b, t)
+    return raw * (labels != -100).float()
+
+
+def test_fused_linear_ce_per_token_loss_is_real_not_flat_mean() -> None:
+    """per_token_loss must equal the true masked per-token CE (domain/position metrics read it)."""
+    torch.manual_seed(3)
+    b, t, d, v = 2, 11, 16, 64
+    h, w = torch.randn(b, t, d), torch.randn(v, d)
+    labels = torch.randint(0, v, (b, t))
+    labels[0, 2] = -100
+    out = FusedLinearCrossEntropy(chunk_size=4, prefer_cce=False)(h, w, labels)
+    expected = _reference_per_token(h, w, labels)
+    torch.testing.assert_close(out["per_token_loss"], expected, atol=1e-5, rtol=1e-5)
+    assert out["per_token_loss"].std() > 0  # not the old flat ce_mean * valid placeholder
+
+
+def test_fused_linear_ce_cce_path_matches_reference_and_reports_unknown_errors() -> None:
+    """CCE path returns real per-token loss, exact z-loss, and num_errors=None."""
+    torch.manual_seed(5)
+    b, t, d, v = 2, 7, 16, 32
+    h = torch.randn(b, t, d, requires_grad=True)
+    w = torch.randn(v, d, requires_grad=True)
+    labels = torch.randint(0, v, (b, t))
+    labels[1, 0] = -100
+
+    def fake_cce(e, c, y, ignore_index=-100, reduction="mean", return_lse=False):
+        logits = F.linear(e, c).float()
+        lse = torch.logsumexp(logits, dim=-1)
+        nll = F.cross_entropy(logits, y, ignore_index=ignore_index, reduction="none")
+        return nll, lse
+
+    crit = FusedLinearCrossEntropy(prefer_cce=True)
+    out = crit._forward_cce(fake_cce, h, w, labels, z_loss_coeff=1e-4)
+    assert out is not None and out["num_errors"] is None
+    valid = (labels != -100).float()
+    logits = F.linear(h, w).float()
+    z_ref = 1e-4 * (torch.logsumexp(logits, dim=-1).pow(2) * valid).sum() / valid.sum()
+    torch.testing.assert_close(out["per_token_loss"], _reference_per_token(h, w, labels).detach(),
+                               atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(out["z_loss"], z_ref, atol=1e-6, rtol=1e-5)
+    (out["loss"] + out["z_loss"]).backward()
+    assert h.grad is not None and torch.isfinite(h.grad).all()
+
+
+def test_fused_linear_ce_cce_disables_itself_when_lse_is_not_differentiable() -> None:
+    """A CCE build whose lse has no grad must fall back loudly instead of dropping z-loss grads."""
+    h = torch.randn(1, 4, 8, requires_grad=True)
+    w = torch.randn(16, 8, requires_grad=True)
+    labels = torch.randint(0, 16, (1, 4))
+
+    def detached_lse_cce(e, c, y, ignore_index=-100, reduction="mean", return_lse=False):
+        logits = F.linear(e, c).float()
+        return F.cross_entropy(logits, y, reduction="none"), torch.logsumexp(logits, -1).detach()
+
+    crit = FusedLinearCrossEntropy(prefer_cce=True)
+    assert crit._forward_cce(detached_lse_cce, h, w, labels, z_loss_coeff=1e-4) is None
+    assert crit._cce_disabled is True

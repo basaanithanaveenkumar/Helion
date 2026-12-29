@@ -248,9 +248,9 @@ def test_step_runner_mixed_depth_schedule_and_loop_probe() -> None:
             assert batch_out["active_loops"] == 1.0
         else:
             assert 1.0 <= batch_out["active_loops"] <= 4.0
-        assert "loop/dead_grad_count" in batch_out
-        assert "loop/act_rms_max" in batch_out
-        assert "loop/is_blowing_up" in batch_out
+        # Loop-health stats (fp32 state norms + per-param .item() syncs) run on diag steps only.
+        for key in ("loop/dead_grad_count", "loop/act_rms_max", "loop/is_blowing_up"):
+            assert (key in batch_out) == (step == 1)
 
 
 def test_step_runner_warmup_fraction_one_forces_k1_when_total_steps_none() -> None:

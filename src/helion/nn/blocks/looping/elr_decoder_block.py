@@ -48,6 +48,7 @@ class ElrDecoderBlock(nn.Module):
         """Initialize norms, bare attention, bare FFN, and separate sublayer conditioners."""
         super().__init__()
         self.use_moe = use_moe
+        self.collect_diagnostics = True  # StepRunner disables this on non-logged steps
         self.attn_norm = RMSNorm(model_dim)
         self.attention = GroupedQueryAttention(
             model_dim=model_dim, num_heads=num_heads, num_kv_heads=num_kv_heads,
@@ -104,9 +105,13 @@ class ElrDecoderBlock(nn.Module):
         # Step 2: conditioned bare FFN sublayer (single residual inside ffn_cond).
         output = self.ffn_cond(hidden, cond, self.ffn_norm, ffn_fn)  # (B, T, D)
         # Step 3: compute activation RMS and max/RMS diagnostics.
-        out_fp32 = output.detach().float()  # (B, T, D)
-        act_rms = torch.sqrt(out_fp32.pow(2).mean().clamp_min(1e-12))  # ()
-        act_max_over_rms = out_fp32.abs().max() / act_rms  # ()
+        if self.collect_diagnostics:
+            out_fp32 = output.detach().float()  # (B, T, D)
+            act_rms = torch.sqrt(out_fp32.pow(2).mean().clamp_min(1e-12))  # ()
+            act_max_over_rms = out_fp32.abs().max() / act_rms  # ()
+        else:
+            # Stats are only read on logged steps; skip two full-tensor fp32 passes otherwise.
+            act_rms = act_max_over_rms = output.new_zeros((), dtype=torch.float32)  # ()
         return {
             "output": output,
             "weights": attn_stats["weights"],
