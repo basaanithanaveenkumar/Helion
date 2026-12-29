@@ -41,3 +41,23 @@ helion-hf-push \
 ```
 
 *(You can also pass `--public` to create a public repo, or invoke it via `uv run helion-hf-push ...`.)*
+
+## 3. On-Demand Checkpoint Saving on Live Runs
+
+- **Preferred (runs started on current `main`, PR #85+):**
+  ```bash
+  # Save checkpoint + push to HF immediately and keep training
+  kill -USR1 <TRAINING_PID>
+
+  # Save checkpoint + push to HF immediately and stop cleanly
+  kill -TERM <TRAINING_PID>
+  ```
+- **Legacy single-GPU run already in progress (before PR #85):**
+  Use [`scripts/live_set_save_interval.sh`](../../scripts/live_set_save_interval.sh) to mutate `Trainer.config.save_every_steps` in memory via `sudo gdb` (use with caution — `gdb` injection can deadlock if attached mid-lock):
+  ```bash
+  # 1. Find the main GPU Python PID
+  nvidia-smi
+
+  # 2. Update save_every_steps to 1000
+  ./scripts/live_set_save_interval.sh <TRAINING_PID> 1000
+  ```
