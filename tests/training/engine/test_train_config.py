@@ -20,7 +20,12 @@ def test_train_config_defaults_match_spec() -> None:
     assert cfg.hf_sync.enabled is True
     assert cfg.hf_sync.repo_id == "basaanithanaveenkumar/helion"
     assert cfg.hf_sync.interval_hours == 2.0
-    assert cfg.hf_sync.allow_patterns == ["latest.pt", "best_*.pt", "tb/**"]
+    assert cfg.hf_sync.allow_patterns == [
+        "latest.pt",
+        "best_*.pt",
+        "dataloader_state.json",
+        "tb/**",
+    ]
     assert cfg.z_loss_coeff == 0.0
     assert cfg.strict_grad_flow is True
     assert cfg.num_epochs is None

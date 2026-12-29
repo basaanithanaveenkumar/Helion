@@ -86,5 +86,7 @@ training:
   auto_prepare_data: true
   seq_len: 8192
   metrics_config: configs/metrics/pretrain.yaml
+  auto_resume: true
+  auto_resume_from_hf: true
   resume_from: null
   task_evals: []

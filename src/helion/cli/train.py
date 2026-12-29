@@ -34,6 +34,7 @@ from helion.data.packing.weighted_dataset_streamer import WeightedDatasetStreame
 from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.logging_utils.exception_handler import ExceptionHandler
 from helion.logging_utils.metric_suite import MetricSuite
+from helion.training.checkpointing.hf_checkpoint_puller import HfCheckpointPuller
 from helion.training.engine.train_config import TrainConfig
 from helion.training.engine.trainer import Trainer
 
@@ -48,6 +49,22 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="helion-train", description="Run Helion LLM pretraining.")
     parser.add_argument("--config", required=True, help="Path to TrainConfig YAML file.")
     parser.add_argument("--resume", default=None, help="Optional checkpoint path to resume from.")
+    parser.add_argument(
+        "--resume-from-hf",
+        action="store_true",
+        help="Pull latest checkpoint, dataloader_state.json, and tb/ from HF before training.",
+    )
+    parser.add_argument(
+        "--init-from",
+        default=None,
+        help="Optional checkpoint path for partial weight-only initialization.",
+    )
+    parser.add_argument(
+        "--new-param-warmup-steps",
+        type=int,
+        default=None,
+        help="Steps to train only unmatched params after partial init_from load.",
+    )
     parser.add_argument("--max-steps", type=int, default=None, help="Optional max_steps override.")
     return parser
 
@@ -202,11 +219,26 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     overrides: dict[str, object] = {}
     if args.resume is not None:
         overrides["resume_from"] = args.resume
+    if args.init_from is not None:
+        overrides["init_from"] = args.init_from
+    if args.new_param_warmup_steps is not None:
+        overrides["new_param_warmup_steps"] = args.new_param_warmup_steps
+    if args.resume_from_hf:
+        overrides["auto_resume_from_hf"] = True
     if args.max_steps is not None:
         overrides["max_steps"] = args.max_steps
         overrides["num_epochs"] = None
     if overrides:
         cfg = cfg.model_copy(update=overrides)
+    if (
+        cfg.auto_resume_from_hf
+        and cfg.resume_from is None
+        and cfg.init_from is None
+    ):
+        pulled = HfCheckpointPuller(cfg.output_dir, cfg.hf_sync).pull_latest()
+        if pulled is not None:
+            key = "init_from" if cfg.new_param_warmup_steps > 0 else "resume_from"
+            cfg = cfg.model_copy(update={key: str(pulled)})
     if not cfg.model_config_path:
         raise ConfigSchemaError("TrainConfig must specify 'model_config'.")
     model = _load_model_from_yaml(cfg.model_config_path)

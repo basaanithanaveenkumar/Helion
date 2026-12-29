@@ -1,5 +1,6 @@
 """TensorBoard experiment logger wrapping ``SummaryWriter``."""
 
+from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -12,12 +13,37 @@ from helion.logging_utils.metric_direction import annotate_tb_tag
 class TensorBoardLogger:
     """Writes scalar metrics and diagnostic figures to TensorBoard event files."""
 
-    def __init__(self, log_dir: str | Path, annotate_direction: bool = True) -> None:
-        """Create ``log_dir`` and initialize a TensorBoard ``SummaryWriter``."""
+    def __init__(
+        self,
+        log_dir: str | Path,
+        annotate_direction: bool = True,
+        purge_step: int | None = None,
+        latest_tag: bool = True,
+    ) -> None:
+        """Create ``log_dir`` and initialize a timestamped TensorBoard ``SummaryWriter``."""
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.annotate_direction = annotate_direction
-        self._writer = SummaryWriter(log_dir=str(self.log_dir))
+        self.purge_step = purge_step
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        if latest_tag:
+            self._demote_previous_latest()
+            suffix = f"_latest_{stamp}"
+        else:
+            suffix = f"_{stamp}"
+        self._writer = SummaryWriter(
+            log_dir=str(self.log_dir),
+            purge_step=purge_step,
+            filename_suffix=suffix,
+        )
+
+    def _demote_previous_latest(self) -> None:
+        """Drop ``_latest`` from prior event files so only the newest run carries it."""
+        for existing in self.log_dir.iterdir():
+            if existing.is_file() and "_latest_" in existing.name:
+                target = existing.with_name(existing.name.replace("_latest_", "_", 1))
+                if not target.exists():
+                    existing.rename(target)
 
     def _format_tag(self, tag: str) -> str:
         """Optionally append metric directionality label to ``tag``."""
