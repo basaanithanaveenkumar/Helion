@@ -54,6 +54,56 @@ class StepRunner:
         self._loop_rng, self.loop_probe = random.Random(config.seed), LoopHealthProbe()
         self._diag_modules = [m for m in model.modules() if hasattr(m, "collect_diagnostics")]
         self._phase2_started = False
+        self._warn_if_k1_override_inactive()
+
+    def _warn_if_k1_override_inactive(self) -> None:
+        """Warn when within-step k=1 + k>1 gradient mixing cannot run every step."""
+        if not self.config.use_mixed_depth_loops or self.config.fixed_num_loops is not None:
+            return
+        max_loops = int(getattr(self.model, "max_loops", 0))
+        if max_loops <= 1:
+            return
+        is_pure_k1 = (
+            self.config.mixed_depth_mode == "warmup_then_sample"
+            and self.config.mixed_depth_warmup_fraction >= 1.0
+        )
+        if is_pure_k1:
+            return
+        frac = float(self.config.mixed_depth_k1_override_fraction)
+        accum = int(self.config.grad_accum_steps)
+        if frac <= 0.0:
+            logger.warning(
+                "Looped training (max_loops={}) has mixed_depth_k1_override_fraction=0.0; "
+                "k=1 and k>1 gradients will NOT be mixed within a step (risks k=1 accuracy drop).",
+                max_loops,
+            )
+            return
+        if accum <= 1 and frac < 1.0:
+            logger.warning(
+                "Looped training (max_loops={}) cannot mix k=1 and k>1 gradients within a step "
+                "because grad_accum_steps={} (batch_size={}). Increase grad_accum_steps >= {} "
+                "for per-step mixing.",
+                max_loops,
+                accum,
+                self.config.batch_size,
+                max(2, math.ceil(1.0 / frac)),
+            )
+            return
+        quota = accum * frac
+        if 0.0 < frac < 1.0 and quota < 1.0:
+            every_n = math.ceil(1.0 / quota)
+            logger.warning(
+                "Looped training (max_loops={}) has grad_accum_steps={} * "
+                "mixed_depth_k1_override_fraction={} = {:.2f} < 1.0; k=1 override will fire "
+                "roughly every {} steps instead of every step. Increase grad_accum_steps >= {} "
+                "for every-step mixing.",
+                max_loops,
+                accum,
+                frac,
+                quota,
+                every_n,
+                math.ceil(1.0 / frac),
+            )
 
     def _select_num_loops(self, step: int) -> int | None:
         """Return active loop depth for mixed-depth training, or None when disabled."""
