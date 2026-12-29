@@ -14,16 +14,16 @@ def test_entry_modulation_registered() -> None:
 
 
 def test_entry_modulation_loop_one_unchanged() -> None:
-    """On loop_idx=1, EntryModulation returns 0.5 * s_tilde to avoid the 2*h_in scale jump."""
+    """On loop_idx=1, EntryModulation defaults to 1.0 * s_tilde (paper z_1 = 2*h_in)."""
     mod = EntryModulation(model_dim=16, d_cond=8)
     s_tilde = torch.randn(2, 4, 16)
     h_in = torch.randn(2, 4, 16)
     cond = torch.randn(1, 1, 8)
     out = mod(s_tilde, h_in, cond, loop_idx=1)
-    torch.testing.assert_close(out, 0.5 * s_tilde)
+    torch.testing.assert_close(out, s_tilde)
 
-    exact_paper = EntryModulation(model_dim=16, d_cond=8, loop1_scale=1.0)
-    torch.testing.assert_close(exact_paper(s_tilde, h_in, cond, loop_idx=1), s_tilde)
+    halved = EntryModulation(model_dim=16, d_cond=8, loop1_scale=0.5)
+    torch.testing.assert_close(halved(s_tilde, h_in, cond, loop_idx=1), 0.5 * s_tilde)
     with pytest.raises(ValueError, match="loop1_scale"):
         EntryModulation(model_dim=16, d_cond=8, loop1_scale=0.0)
 

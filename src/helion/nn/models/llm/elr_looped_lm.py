@@ -38,7 +38,7 @@ class ElrLoopedLM(nn.Module):
         rope_base: float = 10000.0, use_qk_norm: bool = True, dropout: float = 0.0,
         tie_embeddings: bool = True, use_bias: bool = False,
         use_gradient_checkpointing: bool = False, checkpoint_every_n_layers: int = 1,
-        truncated_bptt_steps: int | None = None, loop1_scale: float = 0.5,
+        truncated_bptt_steps: int | None = None, loop1_scale: float = 1.0,
         entry_shift: bool = False,
     ) -> None:
         """Build embedding, prelude, ELR conditioning modules, shared core, coda, and LM head."""

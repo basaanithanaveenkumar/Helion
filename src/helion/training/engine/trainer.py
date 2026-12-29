@@ -22,6 +22,7 @@ from helion.logging_utils.metric_suite import MetricSuite
 from helion.logging_utils.model_summary_logger import ModelSummaryLogger
 from helion.logging_utils.tensor_board_logger import TensorBoardLogger
 from helion.training.checkpointing.checkpoint_manager import CheckpointManager
+from helion.training.checkpointing.dataloader_state_store import DataloaderStateStore
 from helion.training.checkpointing.partial_checkpoint_loader import PartialCheckpointLoader
 from helion.training.checkpointing.rng_state import RngState
 from helion.training.engine.hf_run_syncer import HfRunSyncer
@@ -104,6 +105,7 @@ class Trainer:
         self.optimizer, self.scheduler = self._init_opt_and_schedule(config)
         self.metric_suite = metric_suite or self._default_metric_suite(config.metrics_config)
         self.ckpt_manager = CheckpointManager(self.output_dir, best_metrics=config.best_metrics)
+        self.dataloader_state_store = DataloaderStateStore(self.output_dir)
         self.validator = Validator()
         self.progressive_scheduler: ProgressiveLayerScheduler | None = (
             ProgressiveLayerScheduler(self.model, config.progressive_layer_training)
@@ -204,7 +206,19 @@ class Trainer:
         self.optimizer.load_state_dict(ckpt["optimizer"])
         if "scheduler" in ckpt:
             self.scheduler.load_state_dict(ckpt["scheduler"])
-        if "loader" in ckpt:
+        ckpt_step = int(ckpt.get("step", 0))
+        sidecar = self.dataloader_state_store.load()
+        if sidecar is not None and int(sidecar.get("latest_step", -1)) == ckpt_step:
+            self.train_loader.load_state_dict(
+                self.dataloader_state_store.to_loader_state(sidecar)
+            )
+            logger.info(
+                "Restored dataloader state from sidecar '{}' (latest_step={}, loader_step={}).",
+                self.dataloader_state_store.path,
+                ckpt_step,
+                sidecar.get("loader_step", 0),
+            )
+        elif "loader" in ckpt:
             self.train_loader.load_state_dict(ckpt["loader"])
         if self.progressive_scheduler is not None and "progressive_scheduler" in ckpt:
             self.progressive_scheduler.load_state_dict(ckpt["progressive_scheduler"])
@@ -212,7 +226,7 @@ class Trainer:
             self.new_param_warmup = NewParamWarmupScheduler(self.model, [], 0)
             self.new_param_warmup.load_state_dict(ckpt["new_param_warmup"])
         RngState.restore(ckpt.get("rng"))
-        return int(ckpt.get("step", 0))
+        return ckpt_step
 
     def _render_plots(
         self, steps: list[int], losses: list[float], val_steps: list[int],
@@ -299,13 +313,17 @@ class Trainer:
         )
 
     def _save_step_checkpoint(self, step: int) -> None:
-        """Persist a step checkpoint and notify rolling loader eviction."""
+        """Persist a step checkpoint, dataloader sidecar state, and notify rolling eviction."""
+        state = self._build_state(step)
         if not self.config.save_only_best:
-            self.ckpt_manager.save_step(
-                step, self._build_state(step), self.config.model_dump(by_alias=True)
+            self.ckpt_manager.save_step(step, state, self.config.model_dump(by_alias=True))
+            self.dataloader_state_store.save(
+                latest_step=step,
+                loader_state=state["loader"],
+                latest_checkpoint="latest.pt",
             )
         if hasattr(self.train_loader, "on_checkpoint"):
-            cursor = self.train_loader.state_dict().get("step", step + 1)
+            cursor = state["loader"].get("step", step + 1)
             self.train_loader.on_checkpoint(int(cursor))
 
     def _run_loop(
