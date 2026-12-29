@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ELR Phase-Marker Loop Scheduling, Exact Paper Defaults &amp; Partial-Init Warmup · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/elr_phase_schedule_and_partial_init.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>ELR Phase-Marker Loop Scheduling, Exact Paper Defaults &amp; Partial-Init Warmup</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="ELR Phase-Marker Loop Scheduling, Exact Paper Defaults &amp; Partial-Init Warmup" loading="eager">
+      <h2>Why</h2>
+<p>Looped language models (models that reuse a shared middle block of layers <code>k</code> times per token) face two practical problems during pretraining:</p>
+<ol>
+<li><strong>When to turn on looping.</strong> On a streaming dataset with no fixed step count (<code>max_steps: null</code>), a step-fraction warmup cannot know when Phase 1 ends. Running <code>k ∈ {1..4}</code> uniformly from step 1 also hurts <code>k = 1</code> accuracy unless a small share of updates stay at <code>k = 1</code>.</li>
+<li><strong>How to evolve a checkpoint safely.</strong> When a model gains a new parameter — like the <code>μ_e(c)</code> entry-modulation shift head — strict checkpoint loading fails. Dropping the checkpoint wastes days of GPU compute; unfreezing everything on step 1 lets noisy new gradients disturb already-trained weights.</li>
+</ol>
+<h2>What</h2>
+<p>Across <strong>PRs #91 and #92</strong> (and <code>loop1_scale</code> in <strong>PR #93</strong>), Helion adopted four paper-aligned decisions for the 8B Elastic-Loop Recurrent (ELR) model:</p>
+<ul>
+<li><strong><code>entry_shift: true</code></strong> wired through the node-graph <code>ElrLoopRunner</code> and enabled in <code>configs/models/helion_8b_elr_looped.yaml</code>.</li>
+<li><strong><code>loop1_scale: 1.0</code> default</strong> in <code>EntryModulation</code>, <code>ElrLoopRunner</code>, and <code>ElrLoopedLM</code> — matching the paper&#x27;s <code>z₁ = 2·h_in</code> (still switchable to <code>0.5</code>).</li>
+<li><strong><code>mixed_depth_mode: phase_marker</code></strong> — stays at <code>k = 1</code> during Warmup-Stable-Decay (WSD) Phase 1 and switches to uniform <code>k ∈ {1..4}</code> with a <strong><code>10%</code> <code>k = 1</code> override</strong> the moment <code>phase1.done</code> appears.</li>
+<li><strong><code>PartialCheckpointLoader</code> + <code>NewParamWarmupScheduler</code></strong> — loads matching-name, matching-shape tensors from <code>init_from</code>, warms up <strong>only</strong> the unmatched parameters for <code>new_param_warmup_steps</code>, then unfreezes the full model.</li>
+</ul>
+<p>All unit tests pass (<code>1,084 passed</code>, <code>ruff</code> clean). <strong>These 8B changes have not yet been benchmarked on a GPU</strong>, so no loss or throughput numbers are claimed here.</p>
+<hr>
+<h2>1. Exact Paper Entry Modulation (<code>entry_shift</code> &amp; <code>loop1_scale</code>)</h2>
+<p>Think of the recurrent block as a refinement loop editing a draft essay <code>s</code>:</p>
+<ul>
+<li>At <strong>loop 1</strong>, the model adds the saved input representation <code>h_in</code> to the starting state <code>s_0 = h_in</code>, giving <code>s̃₁ = 2·h_in</code>. Previously, Helion multiplied this by <code>loop1_scale = 0.5</code> so loop 1 saw <code>h_in</code>. Changing the default to <strong><code>1.0</code></strong> passes <code>s̃₁ = 2·h_in</code> directly, matching the paper.</li>
+<li>From <strong>loop 2 onward</strong>, <code>EntryModulation</code> RMS-normalizes <code>s̃</code>, scales it by <code>1 + λ_e(c)</code>, re-injects <code>η(c)·h_in</code>, and — with <code>entry_shift: true</code> — adds a learned shift <code>μ_e(c)</code>.</li>
+</ul>
+<p>Because <code>λ_e</code>, <code>η</code>, and <code>μ_e</code> are all zero-initialized, turning on <code>entry_shift: true</code> leaves the model&#x27;s outputs unchanged at step 0.</p>
+<h2>2. Phase-Marker Loop Schedule</h2>
+<pre><code>flowchart LR
+    P1[&quot;WSD Phase 1 (8 datasets)\nphase1.done absent&quot;] --&gt;|&quot;k = 1 only&quot;| M[&quot;Producer writes\nphase1.done&quot;]
+    M --&gt; P2[&quot;WSD Phase 2 (9 disjoint datasets)\nphase1.done present&quot;]
+    P2 --&gt;|&quot;Uniform k ∈ {1,2,3,4}\n+ 10% k=1 override&quot;| DONE[&quot;Pretrain Complete&quot;]</code></pre>
+<p><em>Caption: The loop schedule tracks the actual data boundary (<code>phase1.done</code>) rather than guessing a step count. <code>wsd_pretrain.yaml</code> remains the default mix, so Phase 1 flows directly into Phase 2.</em></p>
+<p>Why a <strong>10% <code>k = 1</code> override</strong>? The ELR paper (Section 6.4) reports that pure uniform sampling across <code>k ∈ {1..4}</code> degrades <code>k = 1</code> loss (<code>+0.0225</code> vs baseline). Helion&#x27;s cumulative microbatch schedule applies the override at an exact long-run fraction <code>f = 0.1</code> even when <code>grad_accum_steps</code> is small.</p>
+<h2>3. Partial Checkpoint Loading &amp; New-Param Warmup</h2>
+<p>When loading a checkpoint with <code>init_from</code> (never with <code>resume_from</code>, which stays strictly checked):</p>
+<ol>
+<li><code>PartialCheckpointLoader</code> compares every key against <code>model.state_dict()</code>, copying only matching-name, matching-shape tensors.</li>
+<li>It logs exact counts of <code>matched</code>, <code>missing</code>, <code>shape_mismatch</code>, and <code>unexpected</code> keys.</li>
+<li>If unmatched parameters exist and <code>new_param_warmup_steps &gt; 0</code>, <code>NewParamWarmupScheduler</code> sets <code>requires_grad = False</code> on all matched parameters for steps <code>1..new_param_warmup_steps</code> — letting the new heads adapt first, just like a vision-language projector warmup.</li>
+<li>After step <code>new_param_warmup_steps</code>, it unfreezes the entire model. Warmup state is saved inside checkpoints so <code>--resume</code> picks up cleanly.</li>
+</ol>
+<h2>Limits &amp; What Is Still Open</h2>
+<ul>
+<li><strong>Unbenchmarked on GPU:</strong> neither <code>entry_shift: true</code> nor <code>loop1_scale = 1.0</code> has been measured in a full 8B training run yet.</li>
+<li><strong>No dynamic grafting:</strong> conditioning heads are instantiated at step 0 (zero-initialized) rather than physically added at the Phase 1→2 switch.</li>
+<li><strong>Single-GPU override:</strong> the <code>10%</code> <code>k = 1</code> override runs per microbatch rather than across data-parallel ranks (equivalent on 1 GPU).</li>
+<li><strong>700M config untouched:</strong> <code>helion_700m_elr_looped_gqa_bf16_muon8bit.yaml</code> was left unchanged while a 700M run was active.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../elr_mixed_depth_loop_schedule/">← Alternating Mixed-Depth Looping (`k = 1..4`) and</a><a href="../fill_in_the_middle_fim/">Fill-in-the-Middle (FIM) Code Formatting in Heli →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

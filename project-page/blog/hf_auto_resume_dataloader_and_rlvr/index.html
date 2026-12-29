@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crash-Proof Resuming, Organized Runs &amp; Dory2.0 RLVR Building Blocks · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/hf_auto_resume_dataloader_and_rlvr.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · DATA</p>
+    <h1>Crash-Proof Resuming, Organized Runs &amp; Dory2.0 RLVR Building Blocks</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Crash-Proof Resuming, Organized Runs &amp; Dory2.0 RLVR Building Blocks" loading="eager">
+      <h2>Why</h2>
+<p>Long pretraining runs on rented GPUs (Colab A100, H200, RTX PRO 6000) get interrupted constantly. Before these changes, resuming cleanly required remembering where the checkpoint lived, where the data stream had stopped, and which TensorBoard file belonged to the latest attempt. Meanwhile, the repository had no modular building blocks for Dory2.0-style Reinforcement Learning with Verifiable Rewards (RLVR) after pretraining.</p>
+<h2>What</h2>
+<p>Across <strong>PRs #93, #94, #95, and #96</strong>, Helion standardized four operational pieces and added a modular <code>src/helion/rl/</code> package:</p>
+<ol>
+<li><strong>Dataloader sidecar (<code>dataloader_state.json</code>)</strong> saved atomically next to <code>latest.pt</code> and pushed to Hugging Face (<code>HfSyncConfig.allow_patterns</code>).</li>
+<li><strong>One-flag Hugging Face auto-resume</strong> (<code>--resume-from-hf</code>, <code>--init-from</code>, <code>--new-param-warmup-steps</code>) via <code>HfCheckpointPuller</code>, enabled on all 8B looped configs.</li>
+<li><strong>Timestamped TensorBoard continuation</strong> inside a single <code>&lt;output_dir&gt;/tb/</code> folder (<code>_latest_&lt;YYYYMMDD_HHMMSS&gt;</code> + <code>purge_step=start_step</code>).</li>
+<li><strong>Stage-prefixed outputs &amp; Colab A100 setup:</strong> all 27 pretrain configs moved under <code>outputs/runs/pretrain/&lt;name&gt;</code>, root <code>colab.ipynb</code> moved to <code>notebooks/colab.ipynb</code> (A100 FlashAttention-2 + <code>k1.yaml</code>), and <code>uv.lock</code> committed.</li>
+<li><strong>Dory2.0 RLVR/GRPO package (<code>src/helion/rl/</code>):</strong> <code>GrpoConfig</code>, <code>LoopSplitSampler</code> (<code>4:1:1:1</code>), <code>DifficultyCurriculum</code>, <code>ExactMatchReward</code>, <code>GrpoLoss</code>, and <code>RlvrStep</code>.</li>
+</ol>
+<p>Verification: <code>ruff check src tests</code> clean, <strong><code>1,084 passed, 17 deselected</code></strong> on CPU pytest.</p>
+<hr>
+<h2>1. How Resuming Now Works End to End</h2>
+<pre><code>flowchart TD
+    START[&quot;helion-train --config k1.yaml --resume-from-hf&quot;] --&gt; PULL[&quot;HfCheckpointPuller\npulls latest.pt, dataloader_state.json, tb/&quot;]
+    PULL --&gt; MODE{&quot;new_param_warmup_steps &gt; 0?&quot;}
+    MODE -- &quot;Yes&quot; --&gt; INIT[&quot;PartialCheckpointLoader (init_from)\n+ NewParamWarmupScheduler&quot;]
+    MODE -- &quot;No&quot; --&gt; RESUME[&quot;Strict Trainer._restore (resume_from)\n+ DataloaderStateStore&quot;]
+    INIT --&gt; TB[&quot;TensorBoardLogger\n&lt;output_dir&gt;/tb/*_latest_&lt;timestamp&gt;\npurge_step=start_step&quot;]
+    RESUME --&gt; TB
+    TB --&gt; SAVE[&quot;Every checkpoint:\nlatest.pt + dataloader_state.json + HF sync&quot;]</code></pre>
+<p><em>Caption: A fresh pod pulls its previous state from Hugging Face, restores the exact model and dataloader cursor, and continues plotting into the same TensorBoard directory without splitting curves.</em></p>
+<h3>Why a sidecar <code>dataloader_state.json</code>?</h3>
+<p>Every checkpoint already embeds <code>loader</code> state, but inspecting a multi-gigabyte <code>.pt</code> file just to check which step and dataset phase it belongs to is slow. <code>DataloaderStateStore</code> writes a small, readable JSON file next to <code>latest.pt</code>:</p>
+<ul>
+<li><code>latest_checkpoint</code>: <code>&quot;latest.pt&quot;</code></li>
+<li><code>latest_step</code>: optimizer step pointer</li>
+<li><code>epoch</code> &amp; <code>loader_step</code>: readable cursor</li>
+<li><code>phase</code>: <code>&quot;phase1&quot;</code> or <code>&quot;phase2&quot;</code></li>
+<li><code>loader_state</code>: full raw dict (preserving both <code>PretrainLoader</code>&#x27;s <code>offset</code> and <code>RollingBatchLoader</code>&#x27;s <code>step</code> + <code>producer_state</code>)</li>
+</ul>
+<h3>TensorBoard in one folder</h3>
+<p>On each start, <code>TensorBoardLogger</code> drops <code>_latest_</code> from any previous event file in <code>&lt;output_dir&gt;/tb/</code>, writes the new run with <code>_latest_&lt;YYYYMMDD_HHMMSS&gt;</code>, and passes <code>purge_step=start_step</code> on resume. You always get one continuous curve per metric in TensorBoard, and you can tell at a glance which event file is newest.</p>
+<h2>2. Stage-Prefixed Outputs &amp; Colab A100</h2>
+<ul>
+<li>All 27 pretrain configs now write to <code>outputs/runs/pretrain/&lt;name&gt;</code>. Because <code>HfRunSyncer</code> and <code>HfCheckpointPuller</code> use <code>output_dir.name</code>, remote Hugging Face folder names stay unchanged and existing runs remain resumable.</li>
+<li><a href="../../notebooks/colab.ipynb">notebooks/colab.ipynb</a> targets <strong>Colab A100 (Ampere SM80)</strong>, installs <code>uv</code> and <strong>FlashAttention-2</strong> (<code>flash-attn&gt;=2.7</code>), optionally loads <code>HF_TOKEN</code> from Colab Secrets, and launches <code>k1.yaml --resume-from-hf</code>.</li>
+<li><code>uv.lock</code> is now tracked in git so every machine resolves the same dependency versions.</li>
+</ul>
+<h2>3. Dory2.0 RLVR / GRPO Building Blocks (<code>src/helion/rl/</code>)</h2>
+<p>Group Relative Policy Optimization (GRPO) scores a group of <code>G</code> candidate answers to the same prompt using a verifiable reward, normalizes rewards inside the group (<code>(r - mean) / (std + eps)</code>), and updates the policy with a clipped ratio objective plus an optional reference Kullback-Leibler (KL) penalty.</p>
+<p>The new package splits this into one class per file:</p>
+<table><thead><tr><th>Module</th><th>Role</th></tr></thead><tbody>
+<tr><td><code>GrpoConfig</code></td><td>Validated config with Dory2.0 default loop split <code>{4: 4, 3: 1, 2: 1, 1: 1}</code></td></tr>
+<tr><td><code>LoopSplitSampler</code></td><td>Draws loop counts in exact <code>4:1:1:1</code> proportions (<code>k=4,3,2,1</code>)</td></tr>
+<tr><td><code>DifficultyCurriculum</code></td><td>Exponential moving average (EMA) pass-rate filter keeping frontier problems</td></tr>
+<tr><td><code>ExactMatchReward</code></td><td>Whitespace-normalized verifiable reward (<code>1.0</code> / <code>0.0</code>)</td></tr>
+<tr><td><code>GrpoLoss</code></td><td>Group-normalized clipped surrogate + optional Schulman k3 KL</td></tr>
+<tr><td><code>RlvrStep</code></td><td>Single-step executor combining sampler, loss, and curriculum</td></tr>
+</tbody></table>
+<h2>Limits &amp; What Is Still Open</h2>
+<ul>
+<li><strong>No <code>helion-rl</code> CLI or online rollout loop yet:</strong> <code>src/helion/rl/</code> provides the tested building blocks, not a full distributed rollout trainer.</li>
+<li><strong>Unverified on Colab A100:</strong> the notebook JSON is validated, but an end-to-end A100 FlashAttention-2 training run has not been executed from this environment.</li>
+<li><strong>7 oversized source files</strong> remain pending a <code>docs/refactor_map.md</code> approval before splitting.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../helion_tokenizer_design/">← Designing &amp; Freezing Helion&#x27;s 64k Byte-Level Tek</a><a href="../looped_helion_lm/">Looped Transformers in Helion: Prelude, Recurren →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
