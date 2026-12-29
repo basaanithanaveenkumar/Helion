@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from loguru import logger
 from torch import Tensor
 from torch.utils.checkpoint import checkpoint
 
@@ -12,7 +16,7 @@ from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LOSSES
 
 
-def _try_import_cce() -> object | None:
+def _try_import_cce() -> Callable[..., Any] | None:
     """Return ``cut_cross_entropy.linear_cross_entropy`` if installed, else ``None``."""
     try:
         from cut_cross_entropy import linear_cross_entropy
@@ -29,6 +33,8 @@ class FusedLinearCrossEntropy(nn.Module):
     Prefers Apple's ``cut-cross-entropy`` (``Apache-2.0``) on CUDA when installed and no custom
     float ``loss_mask`` is supplied; otherwise uses a checkpoint-tiled pure PyTorch fallback that
     computes both CE and ``z_loss = z_loss_coeff * lse**2`` from the same ``logsumexp``.
+    ``per_token_loss`` is always the real masked per-token CE; ``num_errors`` is ``None`` when the
+    backend cannot know it (CCE never materialises logits).
     """
 
     input_ports = (
@@ -41,7 +47,7 @@ class FusedLinearCrossEntropy(nn.Module):
         PortSpec("loss", (), "floating"),
         PortSpec("z_loss", (), "floating"),
         PortSpec("per_token_loss", ("B", "T"), "floating"),
-        PortSpec("num_errors", (), "floating"),
+        PortSpec("num_errors", (), "floating", optional=True),
     )
 
     def __init__(
@@ -57,11 +63,12 @@ class FusedLinearCrossEntropy(nn.Module):
         self.ignore_index = ignore_index
         self.chunk_size = chunk_size
         self.prefer_cce = prefer_cce
+        self._cce_disabled = False
 
     def _tile_sums(
         self, h_chunk: Tensor, weight: Tensor, y_chunk: Tensor, w_chunk: Tensor
-    ) -> tuple[Tensor, Tensor, Tensor]:
-        """Compute exact CE sum, z-loss sum (lse^2), and error count for one token tile."""
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Return exact CE sum, z-loss sum (lse^2), error count and per-token CE for one tile."""
         # Step 1: project only this token tile (C, D) @ (D, V) -> (C, V) in fp32.
         logits_c = F.linear(h_chunk, weight).float()  # (C, V)
         # Step 2: compute logsumexp once and reuse for both CE and z-loss.
@@ -71,7 +78,7 @@ class FusedLinearCrossEntropy(nn.Module):
         ce_tok = (lse - target_logits) * w_chunk  # (C,)
         z_tok = lse.pow(2) * w_chunk  # (C,)
         errs = ((logits_c.detach().argmax(dim=-1) != y_chunk) & (w_chunk > 0)).sum().float()  # ()
-        return ce_tok.sum(), z_tok.sum(), errs
+        return ce_tok.sum(), z_tok.sum(), errs, ce_tok.detach()
 
     def _forward_chunked(
         self,
@@ -80,7 +87,7 @@ class FusedLinearCrossEntropy(nn.Module):
         labels: Tensor,
         loss_mask: Tensor | None,
         z_loss_coeff: float,
-    ) -> dict[str, Tensor]:
+    ) -> dict[str, Tensor | None]:
         """Checkpoint-tiled exact PyTorch linear CE + fused z-loss (zero full logits)."""
         batch_size, seq_len, dim = hidden_states.shape
         flat_h = hidden_states.reshape(-1, dim)  # (N, D)
@@ -94,6 +101,7 @@ class FusedLinearCrossEntropy(nn.Module):
         ce_total = hidden_states.new_zeros((), dtype=torch.float32)  # ()
         z_total = hidden_states.new_zeros((), dtype=torch.float32)  # ()
         err_total = hidden_states.new_zeros((), dtype=torch.float32)  # ()
+        tok_chunks: list[Tensor] = []
         use_ckpt = (hidden_states.requires_grad or weight.requires_grad) and torch.is_grad_enabled()
         num_tokens = flat_h.size(0)
 
@@ -101,24 +109,68 @@ class FusedLinearCrossEntropy(nn.Module):
             end = min(start + self.chunk_size, num_tokens)
             h_c, y_c, w_c = flat_h[start:end], flat_y[start:end], flat_w[start:end]
             if use_ckpt:
-                ce_s, z_s, err_s = checkpoint(
+                ce_s, z_s, err_s, tok_c = checkpoint(
                     self._tile_sums, h_c, weight, y_c, w_c, use_reentrant=False
                 )
             else:
-                ce_s, z_s, err_s = self._tile_sums(h_c, weight, y_c, w_c)
+                ce_s, z_s, err_s, tok_c = self._tile_sums(h_c, weight, y_c, w_c)
             ce_total = ce_total + ce_s  # ()
             z_total = z_total + z_s  # ()
             err_total = err_total + err_s  # ()
+            tok_chunks.append(tok_c)  # (C,)
 
         ce_mean = ce_total / denom  # ()
         z_mean = (z_loss_coeff * z_total / denom) if z_loss_coeff > 0.0 else ce_mean.new_zeros(())
-        # Per-token placeholder matches scalar mean when full (B, T) vector is not materialized.
-        per_tok = (ce_mean.detach() * valid).to(dtype=torch.float32)  # (B, T)
+        per_tok = torch.cat(tok_chunks).view(batch_size, seq_len)  # (B, T) real masked CE
         return {
             "loss": ce_mean,
             "z_loss": z_mean,
             "per_token_loss": per_tok,
             "num_errors": err_total.detach(),
+        }
+
+    def _forward_cce(
+        self,
+        cce_fn: Callable[..., Any],
+        hidden_states: Tensor,
+        weight: Tensor,
+        labels: Tensor,
+        z_loss_coeff: float,
+    ) -> dict[str, Tensor | None] | None:
+        """Run cut-cross-entropy; return ``None`` (and disable it) if z-loss grads would be lost."""
+        batch_size, seq_len, dim = hidden_states.shape
+        valid = (labels != self.ignore_index).float()  # (B, T)
+        # Step 1: per-token NLL and LSE straight from the SRAM kernel (no full logits).
+        nll, lse = cce_fn(
+            hidden_states.reshape(-1, dim),  # (N, D)
+            weight,
+            labels.long().reshape(-1),  # (N,)
+            ignore_index=self.ignore_index,
+            reduction="none",
+            return_lse=True,
+        )
+        nll = nll.float().view(batch_size, seq_len) * valid  # (B, T)
+        lse = lse.float().view(batch_size, seq_len)  # (B, T)
+        if z_loss_coeff > 0.0 and hidden_states.requires_grad and not lse.requires_grad:
+            logger.warning(
+                "cut-cross-entropy returned a non-differentiable lse; using the exact tiled "
+                "path so z-loss gradients are not silently dropped."
+            )
+            self._cce_disabled = True
+            return None
+        # Step 2: reduce with the same valid-token denominator as the reference loss.
+        denom = valid.sum().clamp_min(1.0)  # ()
+        ce_mean = nll.sum() / denom  # ()
+        z_mean = (
+            z_loss_coeff * (lse.pow(2) * valid).sum() / denom
+            if z_loss_coeff > 0.0
+            else ce_mean.new_zeros(())
+        )  # ()
+        return {
+            "loss": ce_mean,
+            "z_loss": z_mean,
+            "per_token_loss": nll.detach(),
+            "num_errors": None,  # CCE never materialises logits, so argmax errors are unknown
         }
 
     def forward(
@@ -128,32 +180,12 @@ class FusedLinearCrossEntropy(nn.Module):
         labels: Tensor,
         loss_mask: Tensor | None = None,
         z_loss_coeff: float = 0.0,
-    ) -> dict[str, Tensor]:
+    ) -> dict[str, Tensor | None]:
         """Compute exact CE and optional fused z-loss from hidden states and head weight."""
-        cce_fn = _try_import_cce() if (self.prefer_cce and hidden_states.is_cuda) else None
+        use_cce = self.prefer_cce and not self._cce_disabled and hidden_states.is_cuda
+        cce_fn = _try_import_cce() if use_cce else None
         if cce_fn is not None and loss_mask is None:
-            # Step 1: Apple cut-cross-entropy computes CE + LSE in SRAM without full logits.
-            batch_size, seq_len, dim = hidden_states.shape
-            valid = (labels != self.ignore_index).float()  # (B, T)
-            ce_mean, lse = cce_fn(  # type: ignore[operator]
-                hidden_states,
-                weight,
-                labels.long(),
-                ignore_index=self.ignore_index,
-                reduction="mean",
-                return_lse=True,
-            )
-            ce_mean = ce_mean.float()  # ()
-            if z_loss_coeff > 0.0:
-                denom = valid.sum().clamp_min(1.0)  # ()
-                z_mean = z_loss_coeff * (lse.float().pow(2) * valid).sum() / denom  # ()
-            else:
-                z_mean = ce_mean.new_zeros(())  # ()
-            per_tok = (ce_mean.detach() * valid).to(dtype=torch.float32)  # (B, T)
-            return {
-                "loss": ce_mean,
-                "z_loss": z_mean,
-                "per_token_loss": per_tok,
-                "num_errors": ce_mean.new_zeros(()),
-            }
+            result = self._forward_cce(cce_fn, hidden_states, weight, labels, z_loss_coeff)
+            if result is not None:
+                return result
         return self._forward_chunked(hidden_states, weight, labels, loss_mask, z_loss_coeff)

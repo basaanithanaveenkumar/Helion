@@ -21,7 +21,7 @@ class NextTokenErrorRate(Metric):
 
     def update(self, batch_outputs: dict[str, Any]) -> None:
         """Ingest ``logits`` + ``labels`` (+ ``loss_mask``) or ``num_errors``/``num_tokens``."""
-        if "num_errors" in batch_outputs and "num_tokens" in batch_outputs:
+        if batch_outputs.get("num_errors") is not None and "num_tokens" in batch_outputs:
             self._errors += int(batch_outputs["num_errors"])
             self._total += int(batch_outputs["num_tokens"])
             return

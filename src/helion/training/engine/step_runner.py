@@ -50,6 +50,7 @@ class StepRunner:
         self.histogram_watcher = histogram_watcher
         self._last_weight_norm = 1.0
         self._loop_rng, self.loop_probe = random.Random(config.seed), LoopHealthProbe()
+        self._diag_modules = [m for m in model.modules() if hasattr(m, "collect_diagnostics")]
 
     def _select_num_loops(self, step: int) -> int | None:
         """Return active loop depth for mixed-depth training, or None when disabled."""
@@ -142,11 +143,13 @@ class StepRunner:
                 total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
         self.scaler.scale(total_loss * micro_weight).backward()
         # Fuse all per-microbatch scalar syncs into a single device-to-host transfer.
-        n_err_t = (
-            ((logits.detach().argmax(dim=-1) != labels) & (valid > 0)).sum()
-            if logits is not None
-            else ce_out["num_errors"]
-        )
+        err_known = logits is not None or ce_out.get("num_errors") is not None
+        if logits is not None:
+            n_err_t = ((logits.detach().argmax(dim=-1) != labels) & (valid > 0)).sum()
+        elif err_known:
+            n_err_t = ce_out["num_errors"]
+        else:  # cut-cross-entropy never materialises logits, so the count is unavailable
+            n_err_t = total_loss.new_zeros(())
         z_t = z_val.detach().float() if z_val is not None else total_loss.new_zeros(())
         bytes_t = (
             batch["num_bytes"].sum().float() if "num_bytes" in batch else total_loss.new_zeros(())
@@ -163,7 +166,7 @@ class StepRunner:
         return {
             "weight": micro_weight, "total_loss": float(loss_val),
             "z_loss": float(z_val_f), "nll": float(nll_val),
-            "tokens": float(tok_val), "errors": int(err_val),
+            "tokens": float(tok_val), "errors": int(err_val), "errors_known": err_known,
             "bytes": float(bytes_val),
             "per_token_loss": ce_out["per_token_loss"].detach().cpu(),
             "loss_mask": valid.detach().cpu(), "mtp": mtp_offsets,
@@ -181,12 +184,13 @@ class StepRunner:
             for k, v in (r["mtp"] or {}).items():
                 mtp_acc.setdefault(int(k), []).append(float(v.detach().item()))
         last_d = records[-1]["diag"]
-        diag_due = step == 1 or step % 250 == 0
+        diag_due = self._is_diag_step(step)
         return {
             "loss": sum(r["total_loss"] * r["weight"] for r in records),
             "z_loss": sum(r["z_loss"] * r["weight"] for r in records),
             "main_loss": total_nll / max(total_tok, 1.0), "total_nll": total_nll,
-            "num_tokens": total_tok, "num_errors": sum(r["errors"] for r in records),
+            "num_tokens": total_tok,
+            "num_errors": sum(r["errors"] for r in records) if all(r["errors_known"] for r in records) else None,  # noqa: E501
             "num_bytes": sum(r["bytes"] for r in records),
             "per_token_loss": torch.cat([r["per_token_loss"] for r in records], dim=0),
             "loss_mask": torch.cat([r["loss_mask"] for r in records], dim=0),
@@ -209,6 +213,16 @@ class StepRunner:
             "loop_act_rms": last_d.get("loop_act_rms"),
             "loop_state_delta_norm": last_d.get("loop_state_delta_norm"),
         }
+
+    @staticmethod
+    def _is_diag_step(step: int) -> bool:
+        """Return True on steps whose per-layer diagnostics are actually read (1, then 250s)."""
+        return step == 1 or step % 250 == 0
+
+    def _set_diagnostics(self, enabled: bool) -> None:
+        """Toggle fp32 activation/loop statistics on every module that exposes the switch."""
+        for module in self._diag_modules:
+            module.collect_diagnostics = enabled
 
     def _avg_optional_scalar(self, records: list[dict[str, Any]], key: str) -> float | None:
         vals = [float(v.detach().item()) if isinstance(v, Tensor) else float(v) for r in records if (v := r["diag"].get(key)) is not None]  # noqa: E501
@@ -288,6 +302,7 @@ class StepRunner:
         if self.histogram_watcher is not None:
             self.histogram_watcher.set_active(self.histogram_watcher.should_log(step))
         self.model.train()
+        self._set_diagnostics(self._is_diag_step(step))
         self.optimizer.zero_grad(set_to_none=True)
         lr = self.scheduler.step(self.optimizer, step - 1)
         lr_mult = self._lr_multiplier(step, num_loops)

@@ -61,3 +61,12 @@ def test_error_rate_precomputed_counts_and_reset() -> None:
     assert metric.compute()["next_token_error_rate"] == pytest.approx(6.0 / 24.0, abs=1e-6)
     metric.reset()
     assert metric.compute() == {}
+
+
+def test_error_rate_ignores_unknown_error_count() -> None:
+    """num_errors=None (fused CE without logits) is skipped, not counted as zero errors."""
+    metric = NextTokenErrorRate()
+    metric.update({"num_errors": None, "num_tokens": 100})
+    assert metric.compute() == {}
+    metric.update({"num_errors": 5, "num_tokens": 100})
+    assert metric.compute() == {"next_token_error_rate": pytest.approx(0.05)}

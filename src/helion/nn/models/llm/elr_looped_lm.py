@@ -51,6 +51,7 @@ class ElrLoopedLM(nn.Module):
         self.use_gradient_checkpointing = use_gradient_checkpointing
         self.checkpoint_every_n_layers = checkpoint_every_n_layers
         self.truncated_bptt_steps = truncated_bptt_steps
+        self.collect_diagnostics = True  # StepRunner disables this on non-logged steps
         self._init_modules(**{k: v for k, v in locals().items() if k not in ("self", "__class__")})
 
     def _validate_args(
@@ -153,9 +154,10 @@ class ElrLoopedLM(nn.Module):
             c_last = c_i if loop_idx == k else c_last
             prev_state = state  # (B, T, D)
             state, aux_i, diag_i = self._step_loop(state, h_in, mask, c_i, loop_idx, is_detached)
-            s_f, p_f = state.detach().float(), prev_state.detach().float()
-            merged["loop_act_rms"].append(torch.sqrt(s_f.pow(2).mean()))  # ()
-            merged["loop_state_delta_norm"].append((s_f - p_f).norm() / p_f.norm().clamp_min(1e-8))
+            if self.collect_diagnostics:
+                s_f, p_f = state.detach().float(), prev_state.detach().float()
+                merged["loop_act_rms"].append(torch.sqrt(s_f.pow(2).mean()))  # ()
+                merged["loop_state_delta_norm"].append((s_f - p_f).norm() / p_f.norm().clamp_min(1e-8))  # noqa: E501
             total_aux = total_aux + aux_i  # ()
             for key in _LAYER_DIAG_KEYS:
                 merged[key].extend(diag_i[key])
