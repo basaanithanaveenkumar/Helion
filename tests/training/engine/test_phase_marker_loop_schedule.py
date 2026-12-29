@@ -71,3 +71,53 @@ def test_fixed_num_loops_pins_k_and_validates_configs() -> None:
         assert loaded.fixed_num_loops == 4
         assert loaded.mixed_depth_k1_override_fraction == 0.0
         assert loaded.output_dir.startswith("outputs/runs/pretrain/")
+
+
+def test_warn_if_k1_override_inactive_for_grad_accum_and_zero_frac() -> None:
+    from loguru import logger
+
+    def _capture(cfg: TrainConfig) -> list[str]:
+        msgs: list[str] = []
+        hid = logger.add(lambda m: msgs.append(str(m)), level="WARNING")
+        try:
+            model = _LoopedDummy(max_loops=4)
+            opt = torch.optim.SGD(model.parameters(), lr=0.01)
+            sched = WarmupCosine(
+                base_lr=0.01, total_steps=10, warmup_fraction=0.0, min_lr_ratio=1.0
+            )
+            StepRunner(cfg, model, opt, sched, torch.device("cpu"), {}, num_params=1)
+        finally:
+            logger.remove(hid)
+        return msgs
+
+    # 1. grad_accum_steps=1 cannot mix within a step.
+    msgs_accum1 = _capture(TrainConfig(
+        max_steps=10, batch_size=1, grad_accum_steps=1,
+        use_mixed_depth_loops=True, mixed_depth_mode="uniform",
+        mixed_depth_k1_override_fraction=0.1,
+    ))
+    assert any("grad_accum_steps=1" in m for m in msgs_accum1)
+
+    # 2. Override fraction disabled (0.0).
+    msgs_zero = _capture(TrainConfig(
+        max_steps=10, batch_size=1, grad_accum_steps=16,
+        use_mixed_depth_loops=True, mixed_depth_mode="uniform",
+        mixed_depth_k1_override_fraction=0.0,
+    ))
+    assert any("mixed_depth_k1_override_fraction=0.0" in m for m in msgs_zero)
+
+    # 3. Amortized across steps (2 * 0.1 = 0.2 < 1.0).
+    msgs_amort = _capture(TrainConfig(
+        max_steps=10, batch_size=2, grad_accum_steps=2,
+        use_mixed_depth_loops=True, mixed_depth_mode="uniform",
+        mixed_depth_k1_override_fraction=0.1,
+    ))
+    assert any("every 5 steps" in m for m in msgs_amort)
+
+    # 4. Healthy config (16 * 0.1 = 1.6 >= 1.0): no warning.
+    msgs_ok = _capture(TrainConfig(
+        max_steps=10, batch_size=1, grad_accum_steps=16,
+        use_mixed_depth_loops=True, mixed_depth_mode="uniform",
+        mixed_depth_k1_override_fraction=0.1,
+    ))
+    assert msgs_ok == []
