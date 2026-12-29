@@ -57,6 +57,8 @@ class StepRunner:
 
     def _select_num_loops(self, step: int) -> int | None:
         """Return active loop depth for mixed-depth training, or None when disabled."""
+        if self.config.fixed_num_loops is not None and hasattr(self.model, "max_loops"):
+            return int(self.config.fixed_num_loops)
         if not self.config.use_mixed_depth_loops or not hasattr(self.model, "max_loops"):
             return None
         warmup_end: float = 0.0
