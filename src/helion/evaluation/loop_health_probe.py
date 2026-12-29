@@ -18,6 +18,7 @@ _HEAD_TOKENS: tuple[str, ...] = (
     "exit_gate",
     "reinject",
     "entry_modulation.scale",
+    "entry_modulation.shift",
     "w_beta",
     "gamma",
 )

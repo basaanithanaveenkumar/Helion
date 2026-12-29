@@ -39,6 +39,7 @@ class ElrLoopedLM(nn.Module):
         tie_embeddings: bool = True, use_bias: bool = False,
         use_gradient_checkpointing: bool = False, checkpoint_every_n_layers: int = 1,
         truncated_bptt_steps: int | None = None, loop1_scale: float = 0.5,
+        entry_shift: bool = False,
     ) -> None:
         """Build embedding, prelude, ELR conditioning modules, shared core, coda, and LM head."""
         super().__init__()
@@ -78,7 +79,7 @@ class ElrLoopedLM(nn.Module):
         self.embedding = TokenEmbedding(kw["vocab_size"], d)
         self.loop_conditioner = LoopConditioner(d_cond=c, max_loops=kw["max_loops"])
         self.entry_modulation = EntryModulation(
-            model_dim=d, d_cond=c, loop1_scale=kw["loop1_scale"]
+            model_dim=d, d_cond=c, loop1_scale=kw["loop1_scale"], use_shift=kw["entry_shift"]
         )
         self.adaptive_delta = AdaptiveDeltaUpdate(model_dim=d, d_cond=c)
         self.input_block = nn.ModuleList([DecoderBlock(use_moe=kw["prelude_use_moe"], **blk_kw) for _ in range(kw["num_prelude_layers"])])  # noqa: E501

@@ -266,16 +266,23 @@ class StepRunner:
     def _microbatch_loops(
         self, step: int, micro_idx: int, num_micro: int, sampled_k: int | None
     ) -> int | None:
-        """Apply rotating within-step k=1 override (ELR Sec 3.2) across microbatches."""
+        """Apply the rotating within-step k=1 override (ELR Sec 3.2) at exactly fraction f.
+
+        The number of overridden microbatches follows a cumulative schedule, so the long-run
+        share is ``f`` even when ``f * num_micro < 1`` (e.g. f=0.1 with 2 microbatches gives
+        one override every 5 steps instead of a forced 50%).
+        """
         frac = self.config.mixed_depth_k1_override_fraction
         if sampled_k is None or sampled_k == 1 or frac <= 0.0 or num_micro < 1:
             return sampled_k
         if frac >= 1.0:
             return 1
-        if num_micro < 2:
+        quota = num_micro * frac
+        n_override = int(step * quota + 1e-9) - int((step - 1) * quota + 1e-9)
+        n_override = min(num_micro - 1, n_override)
+        if n_override <= 0:
             return sampled_k
-        n_override = min(num_micro - 1, max(1, round(num_micro * frac)))
-        offset = ((step - 1) * n_override) % num_micro
+        offset = (int((step - 1) * quota + 1e-9)) % num_micro
         slot = (micro_idx - offset) % num_micro
         return 1 if slot < n_override else sampled_k
 

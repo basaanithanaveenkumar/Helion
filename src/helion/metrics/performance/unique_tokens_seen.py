@@ -27,7 +27,10 @@ class UniqueTokensSeen(Metric):
             self._cap = float(cap)
 
     def compute(self) -> dict[str, float]:
-        """Return ``{"unique_tokens_seen": float(unique_tokens)}``."""
+        """Return ``{"unique_tokens_seen": ...}``; ``{}`` when no cap is known (it would just
+        duplicate ``tokens_seen`` for streaming/rolling runs)."""
+        if self._cap is None:
+            return {}
         unique = (
             min(self._total_tokens, self._cap)
             if self._cap is not None
