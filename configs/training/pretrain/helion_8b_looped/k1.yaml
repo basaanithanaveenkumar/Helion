@@ -6,7 +6,7 @@ pipeline:
   evaluate: {after: [pretrain]}
   visualize: {after: [evaluate]}
 logging: default
-output_root: outputs/runs/helion_8b_looped_k1
+output_root: outputs/runs/pretrain/helion_8b_looped_k1
 seed: 42
 stages:
   pretrain:
@@ -76,7 +76,7 @@ training:
     val/domain_loss/code: min
     val/domain_loss/math: min
   seed: 42
-  output_dir: outputs/runs/helion_8b_looped_k1
+  output_dir: outputs/runs/pretrain/helion_8b_looped_k1
   timestamp_output_dir: false
   model_config: configs/models/helion_8b_elr_looped.yaml
   train_cache_dir: data/cache/tokens/pretrain_train
