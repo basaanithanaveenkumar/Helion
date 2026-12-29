@@ -106,3 +106,34 @@ def test_trainer_sigusr1_saves_checkpoint_and_continues(tmp_path: Path) -> None:
     saved = list((tmp_path / "sigusr1_run").glob("step_*.pt"))
     assert len(saved) == 2  # step 2 (SIGUSR1) and step 4 (final)
     assert triggered == [1]
+
+
+def test_trainer_eof_saves_final_checkpoint_and_pushes_hf(tmp_path: Path) -> None:
+    """Streaming StopIteration saves final_step checkpoint and triggers final HF push."""
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=None,
+        num_epochs=1,
+        save_every_steps=100,
+        eval_every_steps=100,
+        batch_size=1,
+        grad_accum_steps=1,
+        seq_len=4,
+        strict_grad_flow=False,
+        output_dir=str(tmp_path / "eof_run"),
+    )
+    trainer = Trainer(cfg, _TinyLm(), _StubLoader(), device="cpu")
+    orig_run_step = trainer.step_runner.run_step
+    pushed: list[bool] = []
+    trainer.hf_syncer.stop = lambda final_push=True, join_timeout=5.0: pushed.append(final_push)  # type: ignore[method-assign]
+
+    def _run_until_eof(step: int, *args: Any, **kwargs: Any) -> Any:
+        if step == 3:
+            raise StopIteration
+        return orig_run_step(step, *args, **kwargs)
+
+    trainer.step_runner.run_step = _run_until_eof  # type: ignore[method-assign]
+    result = trainer.train()
+    assert result["final_step"] == 2
+    assert (tmp_path / "eof_run" / "latest.pt").is_file()
+    assert pushed == [True]
