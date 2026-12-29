@@ -28,6 +28,8 @@ class ElrLoopRunner(nn.Module):
         d_cond: int = 256,
         low_rank: int = 16,
         truncated_bptt_steps: int | None = None,
+        entry_shift: bool = False,
+        loop1_scale: float = 0.5,
     ) -> None:
         """Initialize ELR conditioning layers around the shared ``block`` module."""
         super().__init__()
@@ -54,7 +56,9 @@ class ElrLoopRunner(nn.Module):
         self.primary_in = self.input_ports[0].name if self.input_ports else "tokens"
         self.primary_out = self.output_ports[0].name if self.output_ports else "tokens"
         self.loop_conditioner = LoopConditioner(d_cond=d_cond, max_loops=k_max)
-        self.entry_modulation = EntryModulation(model_dim=model_dim, d_cond=d_cond)
+        self.entry_modulation = EntryModulation(
+            model_dim=model_dim, d_cond=d_cond, loop1_scale=loop1_scale, use_shift=entry_shift
+        )
         self.adaptive_delta = AdaptiveDeltaUpdate(model_dim=model_dim, d_cond=d_cond)
         ElrSublayerModulator.attach(self.block, model_dim, d_cond, low_rank)
 
@@ -73,6 +77,11 @@ class ElrLoopRunner(nn.Module):
             raise ConfigSchemaError(f"{path}: 'd_cond' must be positive int.")
         if not isinstance(lr, int) or lr <= 0:
             raise ConfigSchemaError(f"{path}: 'low_rank' must be positive int.")
+        if not isinstance(entry.get("entry_shift", False), bool):
+            raise ConfigSchemaError(f"{path}: 'entry_shift' must be a bool.")
+        scale = entry.get("loop1_scale", 0.5)
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or scale <= 0:
+            raise ConfigSchemaError(f"{path}: 'loop1_scale' must be a positive number.")
 
     @classmethod
     def from_node_cfg(
@@ -82,6 +91,8 @@ class ElrLoopRunner(nn.Module):
         return cls(
             block, int(cfg["elr_model_dim"]), int(loop_n or 1),
             cfg.get("max_loops"), int(cfg.get("d_cond", 256)), int(cfg.get("low_rank", 16)),
+            entry_shift=bool(cfg.get("entry_shift", False)),
+            loop1_scale=float(cfg.get("loop1_scale", 0.5)),
         )
 
     def _accumulate_aux(

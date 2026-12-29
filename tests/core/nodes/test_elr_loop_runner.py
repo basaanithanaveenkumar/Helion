@@ -188,3 +188,36 @@ def test_elr_loop_runner_gradient_checkpointing_matches_uncheckpointed() -> None
     assert set(grads_ckpt.keys()) == set(grads_plain.keys())
     for name in grads_plain:
         torch.testing.assert_close(grads_ckpt[name], grads_plain[name], atol=1e-5, rtol=1e-5)
+
+
+def _build_tiny(**core_overrides: object) -> torch.nn.Module:
+    raw = _tiny_elr_yaml()
+    raw["models"]["tiny_elr"]["sequence"][2].update(core_overrides)  # type: ignore[index]
+    _, spec, blocks = SequentialModelExpander().expand(raw)
+    return GraphModule(spec, level="model", block_defs=blocks)
+
+
+def test_node_graph_entry_shift_is_off_by_default_and_wired_when_on() -> None:
+    """entry_shift in the model YAML reaches EntryModulation (and is absent by default)."""
+    off = _build_tiny()
+    assert not off.core.entry_modulation.use_shift
+    assert not any("entry_modulation.shift" in k for k in off.state_dict())
+    on = _build_tiny(entry_shift=True)
+    assert on.core.entry_modulation.use_shift
+    assert "core.entry_modulation.shift.weight" in on.state_dict()
+    # zero-init: enabling it keeps k>1 identical to k=1 at initialisation, like the base model
+    tokens = torch.randint(0, 32, (2, 5))
+    on.eval()
+    with torch.no_grad():
+        torch.testing.assert_close(
+            on(token_ids=tokens, num_loops=3)["logits"], on(token_ids=tokens, num_loops=1)["logits"]
+        )
+
+
+def test_node_graph_loop1_scale_is_wired_and_validated() -> None:
+    """loop1_scale reaches EntryModulation; invalid values raise ConfigSchemaError."""
+    assert _build_tiny(loop1_scale=1.0).core.entry_modulation.loop1_scale == 1.0
+    with pytest.raises(ConfigSchemaError, match="loop1_scale"):
+        _build_tiny(loop1_scale=0.0)
+    with pytest.raises(ConfigSchemaError, match="entry_shift"):
+        _build_tiny(entry_shift="yes")
