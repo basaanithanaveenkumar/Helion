@@ -62,6 +62,7 @@ training:
   mixed_depth_mode: uniform
   mixed_depth_warmup_fraction: 0.5
   mixed_depth_k1_prob: null
+  mixed_depth_k1_override_fraction: 0.1
   mixed_depth_phase_steps: 1000
   truncated_bptt_steps: null
   use_compile: false  # Regional compile is handled by torch_titan_fp8 above.

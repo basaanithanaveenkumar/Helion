@@ -74,7 +74,9 @@ class TrainConfig(StrictModel):
     use_gradient_checkpointing: bool = False
     checkpoint_every_n_layers: int = Field(default=1, ge=1)
     use_mixed_depth_loops: bool = False  # Enable ELR mixed-depth pretraining schedule.
-    mixed_depth_mode: Literal["warmup_then_sample", "alternating", "uniform"] = "uniform"  # noqa: E501
+    mixed_depth_mode: Literal[
+        "warmup_then_sample", "alternating", "uniform", "phase_marker"
+    ] = "uniform"
     mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
     mixed_depth_warmup_steps: int | None = Field(default=None, ge=0)
     mixed_depth_stage_steps: int = Field(default=0, ge=0)
@@ -95,14 +97,18 @@ class TrainConfig(StrictModel):
     hf_sync: HfSyncConfig = Field(default_factory=HfSyncConfig)
     torch_titan_fp8: TorchTitanFp8Config = Field(default_factory=TorchTitanFp8Config)
     strict_grad_flow: bool = True
+    init_from: str | None = None
+    new_param_warmup_steps: int = Field(default=0, ge=0)
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _require_stop_criterion(self) -> "TrainConfig":
-        """Require either ``max_steps`` or ``num_epochs`` so training can terminate."""
+        """Require a stop criterion and reject simultaneous ``init_from`` and ``resume_from``."""
         if self.max_steps is None and self.num_epochs is None:
             raise ValueError("At least one of max_steps or num_epochs must be set.")
+        if self.init_from is not None and self.resume_from is not None:
+            raise ValueError("init_from and resume_from are mutually exclusive; set only one.")
         return self
 
     @classmethod

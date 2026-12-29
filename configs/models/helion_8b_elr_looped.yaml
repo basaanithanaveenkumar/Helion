@@ -97,6 +97,7 @@ models:
         loop_mode: elr
         max_loops: 4
         d_cond: 256
+        entry_shift: true
         use_gradient_checkpointing: true
       - {name: coda, type: edge_block}
       - {name: final_norm, type: output_norm, eps: 1.0e-6}
