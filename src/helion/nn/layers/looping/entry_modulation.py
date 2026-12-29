@@ -24,7 +24,7 @@ class EntryModulation(nn.Module):
     eps: float
 
     def __init__(
-        self, model_dim: int, d_cond: int = 256, eps: float = 1e-6, loop1_scale: float = 0.5,
+        self, model_dim: int, d_cond: int = 256, eps: float = 1e-6, loop1_scale: float = 1.0,
         use_shift: bool = False,
     ) -> None:
         """Initialize zero-init conditioned scale/re-injection (and optional shift) projections."""
@@ -62,7 +62,7 @@ class EntryModulation(nn.Module):
             raise ValueError(f"Shape mismatch: s_tilde={s_tilde.shape}, h_in={h_in.shape}.")
         if loop_idx < 1:
             raise ValueError(f"loop_idx must be >= 1, got {loop_idx}.")
-        # Step 1: default loop1_scale=0.5 keeps z_1=h_in; set 1.0 for exact paper z_1=2*h_in.
+        # Step 1: default loop1_scale=1.0 gives exact paper z_1=2*h_in; set 0.5 for z_1=h_in.
         if loop_idx == 1:
             return self.loop1_scale * s_tilde  # (B, T, D)
         # Step 2: compute RMS normalization of the recurrent sum.
