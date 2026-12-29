@@ -99,6 +99,8 @@ class TrainConfig(StrictModel):
     strict_grad_flow: bool = True
     init_from: str | None = None
     new_param_warmup_steps: int = Field(default=0, ge=0)
+    auto_resume: bool = False
+    auto_resume_from_hf: bool = False
     resume_from: str | None = None
     task_evals: list[str] = Field(default_factory=list)
 

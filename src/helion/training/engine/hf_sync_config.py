@@ -15,5 +15,5 @@ class HfSyncConfig(BaseModel):
     private: bool = True
     path_in_repo: str | None = None
     allow_patterns: list[str] = Field(
-        default_factory=lambda: ["latest.pt", "best_*.pt", "tb/**"]
+        default_factory=lambda: ["latest.pt", "best_*.pt", "dataloader_state.json", "tb/**"]
     )

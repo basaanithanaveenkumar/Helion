@@ -14,7 +14,7 @@ def test_defaults_enabled_with_helion_repo_and_selective_patterns() -> None:
     assert cfg.push_on_best is True
     assert cfg.private is True
     assert cfg.path_in_repo is None
-    assert cfg.allow_patterns == ["latest.pt", "best_*.pt", "tb/**"]
+    assert cfg.allow_patterns == ["latest.pt", "best_*.pt", "dataloader_state.json", "tb/**"]
 
 
 def test_rejects_non_positive_interval_and_extra_keys() -> None:

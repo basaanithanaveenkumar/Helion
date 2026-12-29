@@ -427,13 +427,22 @@ class Trainer:
         log_p = Path("configs/logging/default.yaml")
         cfg = LoggingConfig.from_yaml(log_p) if log_p.is_file() else None
         configure_logging(self.output_dir, config=cfg)
-        console, tb = ConsoleLogger("train"), TensorBoardLogger(self.output_dir / "tb")
+        console = ConsoleLogger("train")
         self.metric_suite.start()
         start_step = 0
+        latest_local = self.ckpt_manager.latest_path()
         if self.config.resume_from:
             start_step = self._restore(self.config.resume_from)
+        elif self.config.auto_resume and latest_local is not None:
+            logger.info("Auto-resuming from local checkpoint '{}'.", latest_local)
+            start_step = self._restore(latest_local)
         elif self.config.init_from:
             self._init_from_checkpoint(self.config.init_from)
+        tb = TensorBoardLogger(
+            self.output_dir / "tb",
+            purge_step=(start_step if start_step > 0 else None),
+            latest_tag=True,
+        )
         ModelSummaryLogger.log_startup(self.model, self.config)
         horizon = self.total_steps if self.total_steps is not None else "EOF"
         logger.info(
