@@ -6,7 +6,7 @@ pipeline:
   evaluate: {after: [pretrain]}
   visualize: {after: [evaluate]}
 logging: default
-output_root: outputs/runs/helion_800m_elr_looped_bf16_muon8bit
+output_root: outputs/runs/pretrain/helion_800m_elr_looped_bf16_muon8bit
 seed: 42
 stages:
   pretrain:
@@ -71,7 +71,7 @@ training:
   best_metrics:
     val/loss: min
   seed: 42
-  output_dir: outputs/runs/helion_800m_elr_looped_bf16_muon8bit
+  output_dir: outputs/runs/pretrain/helion_800m_elr_looped_bf16_muon8bit
   model_config: configs/models/helion_800m_elr_looped.yaml
   train_cache_dir: data/cache/tokens/pretrain_mini_train
   val_cache_dir: data/cache/tokens/pretrain_mini_val

@@ -6,7 +6,7 @@ pipeline:
   evaluate: {after: [pretrain]}
   visualize: {after: [evaluate]}
 logging: default
-output_root: outputs/runs/pi_co
+output_root: outputs/runs/pretrain/pi_co
 seed: 42
 stages:
   pretrain:
@@ -59,7 +59,7 @@ training:
     val/domain_loss/code: min
     val/domain_loss/math: min
   seed: 42
-  output_dir: outputs/runs/pi_co
+  output_dir: outputs/runs/pretrain/pi_co
   model_config: configs/models/helion_512m.yaml
   train_cache_dir: data/cache/tokens/pretrain_train
   val_cache_dir: data/cache/tokens/pretrain_val

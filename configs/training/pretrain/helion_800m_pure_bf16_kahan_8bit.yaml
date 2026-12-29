@@ -6,7 +6,7 @@ pipeline:
   evaluate: {after: [pretrain]}
   visualize: {after: [evaluate]}
 logging: default
-output_root: outputs/runs/helion_800m_pure_bf16_kahan_8bit
+output_root: outputs/runs/pretrain/helion_800m_pure_bf16_kahan_8bit
 seed: 42
 stages:
   pretrain:
@@ -59,7 +59,7 @@ training:
     val/domain_loss/code: min
     val/domain_loss/math: min
   seed: 42
-  output_dir: outputs/runs/helion_800m_pure_bf16_kahan_8bit
+  output_dir: outputs/runs/pretrain/helion_800m_pure_bf16_kahan_8bit
   model_config: configs/models/helion_800m.yaml
   train_cache_dir: data/cache/tokens/pretrain_train_4k
   val_cache_dir: data/cache/tokens/pretrain_val_4k
