@@ -17,9 +17,14 @@ if ! [[ "${TARGET_INTERVAL}" =~ ^[0-9]+$ ]] || [[ "${TARGET_INTERVAL}" -lt 1 ]];
   exit 1
 fi
 
+SUDO=""
+if [[ "${EUID}" -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
+  SUDO="sudo"
+fi
+
 if ! command -v gdb >/dev/null 2>&1; then
   echo "Installing gdb..."
-  sudo apt-get update && sudo apt-get install -y gdb
+  ${SUDO} apt-get update && ${SUDO} apt-get install -y gdb
 fi
 
 HOOK_SCRIPT="/tmp/helion_set_save_interval.py"
@@ -53,7 +58,7 @@ except Exception as exc:
 PYEOF
 
 echo "[helion-live] Attaching to PID=${PID} to set save_every_steps=${TARGET_INTERVAL}..."
-sudo gdb -p "${PID}" -batch \
+${SUDO} gdb -p "${PID}" -batch \
   -ex 'call ((int (*)())PyGILState_Ensure)()' \
   -ex "call ((int (*)(const char *))PyRun_SimpleString)(\"exec(open('${HOOK_SCRIPT}').read(), {})\")" \
   -ex 'call ((void (*)(int))PyGILState_Release)($1)'
