@@ -1,5 +1,6 @@
 """ELR loop-entry modulation for recurrent state stabilization."""
 
+import torch
 import torch.nn as nn
 from torch import Tensor
 
@@ -23,9 +24,10 @@ class EntryModulation(nn.Module):
     eps: float
 
     def __init__(
-        self, model_dim: int, d_cond: int = 256, eps: float = 1e-6, loop1_scale: float = 0.5
+        self, model_dim: int, d_cond: int = 256, eps: float = 1e-6, loop1_scale: float = 0.5,
+        use_shift: bool = False,
     ) -> None:
-        """Initialize zero-init conditioned scale and input re-injection projections."""
+        """Initialize zero-init conditioned scale/re-injection (and optional shift) projections."""
         super().__init__()
         if model_dim <= 0:
             raise ValueError(f"model_dim must be positive, got {model_dim}.")
@@ -39,6 +41,11 @@ class EntryModulation(nn.Module):
         self.loop1_scale = loop1_scale
         self.scale = nn.Linear(d_cond, model_dim, bias=False)
         self.reinject = nn.Linear(d_cond, model_dim, bias=False)
+        self.use_shift = use_shift
+        if use_shift:
+            # Paper mu_e(c): zero-init so enabling it leaves the function unchanged at step 0.
+            self.shift = nn.Linear(d_cond, model_dim, bias=False)
+            nn.init.zeros_(self.shift.weight)
         # Zero-init so entry modulation starts as pure RMS-normalized s_tilde.
         nn.init.zeros_(self.scale.weight)
         nn.init.zeros_(self.reinject.weight)
@@ -64,4 +71,14 @@ class EntryModulation(nn.Module):
         # Step 3: apply conditioned scaling and input anchor re-injection.
         gain = 1.0 + self.scale(cond)  # (1, 1, D)
         anchor_weight = self.reinject(cond)  # (1, 1, D)
-        return gain * normed + anchor_weight * h_in  # (B, T, D)
+        out = gain * normed + anchor_weight * h_in  # (B, T, D)
+        if self.use_shift:
+            out = out + self.shift(cond)  # (B, T, D) + (1, 1, D) loop-dependent shift mu_e(c)
+        return out
+
+    def _load_from_state_dict(self, state_dict: dict, prefix: str, *args: object, **kwargs: object) -> None:  # noqa: E501
+        """Warm-start pre-shift checkpoints: a missing zero-init ``shift`` head loads as zeros."""
+        key = f"{prefix}shift.weight"
+        if self.use_shift and key not in state_dict:
+            state_dict[key] = torch.zeros_like(self.shift.weight)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)  # type: ignore[arg-type]

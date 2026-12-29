@@ -14,16 +14,16 @@ def test_unique_tokens_seen_registry_and_cumulative_flag() -> None:
     metric = METRICS.build({"type": "unique_tokens_seen"})
     assert isinstance(metric, Metric)
     assert metric.reset_on_collect is False
-    assert metric.compute() == {"unique_tokens_seen": 0.0}
+    assert metric.compute() == {}  # no dataset cap known -> would just duplicate tokens_seen
 
 
-def test_unique_tokens_seen_uncapped_without_dataset_unique_tokens() -> None:
-    """Accumulates num_tokens uncapped when dataset_unique_tokens is absent."""
+def test_unique_tokens_seen_logs_nothing_without_dataset_unique_tokens() -> None:
+    """Without a dataset cap it would only duplicate tokens_seen, so nothing is emitted."""
     metric = UniqueTokensSeen()
     metric.update({"num_tokens": 128})
     metric.update({"num_tokens": torch.tensor(256)})
     metric.update({"irrelevant": 10})
-    assert metric.compute()["unique_tokens_seen"] == pytest.approx(384.0, abs=1e-6)
+    assert metric.compute() == {}
 
 
 def test_unique_tokens_seen_caps_at_dataset_unique_tokens() -> None:
@@ -46,8 +46,6 @@ def test_unique_tokens_seen_reset_clears_total_and_cap() -> None:
     assert metric.compute()["unique_tokens_seen"] == pytest.approx(200.0, abs=1e-6)
 
     metric.reset()
-    assert metric.compute()["unique_tokens_seen"] == pytest.approx(0.0, abs=1e-6)
-
-    # After reset, previous cap must not apply when dataset_unique_tokens is absent.
+    # After reset, the previous cap must not linger: with no cap known nothing is emitted.
     metric.update({"num_tokens": 350})
-    assert metric.compute()["unique_tokens_seen"] == pytest.approx(350.0, abs=1e-6)
+    assert metric.compute() == {}

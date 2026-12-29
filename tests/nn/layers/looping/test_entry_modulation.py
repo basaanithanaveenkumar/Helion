@@ -65,3 +65,40 @@ def test_entry_modulation_invalid_args_raise() -> None:
         mod(torch.randn(2, 4, 16), torch.randn(2, 3, 16), torch.randn(1, 1, 8), loop_idx=2)
     with pytest.raises(ValueError, match="loop_idx"):
         mod(torch.randn(2, 4, 16), torch.randn(2, 4, 16), torch.randn(1, 1, 8), loop_idx=0)
+
+
+def test_entry_modulation_shift_is_opt_in_and_keeps_keys_by_default() -> None:
+    """Default has no shift head (checkpoint keys unchanged); use_shift adds a zero-init head."""
+    default = EntryModulation(model_dim=16, d_cond=8)
+    assert not any(k.startswith("shift") for k in default.state_dict())
+    shifted = EntryModulation(model_dim=16, d_cond=8, use_shift=True)
+    assert "shift.weight" in shifted.state_dict()
+    assert torch.count_nonzero(shifted.shift.weight) == 0
+
+
+def test_entry_modulation_shift_is_identity_at_init_then_applies_mu_e() -> None:
+    """Zero-init shift leaves loop>=2 output unchanged; a non-zero head adds mu_e(c)."""
+    torch.manual_seed(0)
+    base = EntryModulation(model_dim=16, d_cond=8)
+    shifted = EntryModulation(model_dim=16, d_cond=8, use_shift=True)
+    shifted.load_state_dict(base.state_dict(), strict=False)
+    s_tilde, h_in, cond = torch.randn(2, 4, 16), torch.randn(2, 4, 16), torch.randn(1, 1, 8)
+    torch.testing.assert_close(
+        shifted(s_tilde, h_in, cond, loop_idx=2), base(s_tilde, h_in, cond, loop_idx=2)
+    )
+    with torch.no_grad():
+        shifted.shift.weight.normal_(0.0, 0.5)
+    expected = base(s_tilde, h_in, cond, loop_idx=2) + shifted.shift(cond)
+    torch.testing.assert_close(shifted(s_tilde, h_in, cond, loop_idx=2), expected)
+    # loop 1 is untouched by the shift (z_1 stays the one-loop checkpoint input).
+    torch.testing.assert_close(
+        shifted(s_tilde, h_in, cond, loop_idx=1), base(s_tilde, h_in, cond, loop_idx=1)
+    )
+
+
+def test_entry_modulation_shift_warm_starts_from_checkpoint_without_it() -> None:
+    """A checkpoint saved before the shift head existed still loads (strict) as zeros."""
+    old = EntryModulation(model_dim=16, d_cond=8)
+    new = EntryModulation(model_dim=16, d_cond=8, use_shift=True)
+    new.load_state_dict(old.state_dict())  # strict=True must not raise
+    assert torch.count_nonzero(new.shift.weight) == 0

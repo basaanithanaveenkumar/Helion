@@ -403,3 +403,26 @@ def test_step_runner_depth_lr_scaling_and_phase_rewarmup() -> None:
         0.5 * (0.1 + 0.9 / 200.0)
     )
     assert runner._lr_multiplier(step=1201, num_loops=4) == pytest.approx(0.5)
+
+
+def test_step_runner_k1_override_matches_fraction_even_below_one_microbatch() -> None:
+    """f=0.1 with 2 microbatches overrides ~10% of microbatches long-run, not a forced 50%."""
+    model = ElrLoopedLM(
+        vocab_size=128, model_dim=16, num_heads=2, num_kv_heads=2, ffn_hidden_dim=32,
+        num_prelude_layers=1, num_core_layers=1, num_coda_layers=1, num_loops=2, max_loops=4,
+        d_cond=8, low_rank=4, prelude_use_moe=False, core_use_moe=False, coda_use_moe=False,
+        max_seq_len=16,
+    )
+    cfg = TrainConfig(
+        precision="fp32", max_steps=100, grad_accum_steps=2, strict_grad_flow=False,
+        use_mixed_depth_loops=True, mixed_depth_k1_override_fraction=0.1,
+    )
+    runner = _make_runner(model, cfg)
+    overridden = sum(
+        runner._microbatch_loops(step, i, 2, 4) == 1 for step in range(1, 101) for i in range(2)
+    )
+    assert overridden == 20  # 10% of 200 microbatches, exactly
+    # and never both microbatches in one step (the k>1 gradient must stay in the update)
+    assert all(
+        sum(runner._microbatch_loops(s, i, 2, 4) == 1 for i in range(2)) <= 1 for s in range(1, 101)
+    )

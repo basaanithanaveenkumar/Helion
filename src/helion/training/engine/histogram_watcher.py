@@ -116,7 +116,8 @@ class HistogramWatcher:
             grad_flat = param.grad.detach().float().flatten()
             is_fin = grad_flat.isfinite()
             bad_count = float((~is_fin).sum().item())
-            self._scalars[f"grad_nonfinite/{name}"] = bad_count
+            if bad_count > 0:  # all-zero series are noise; global non_finite_count remains
+                self._scalars[f"grad_nonfinite/{name}"] = bad_count
             self._scalars[f"grad_norm/{name}"] = float(param.grad.detach().float().norm().item())
             finite = grad_flat[is_fin]
             if finite.numel() > 0:
