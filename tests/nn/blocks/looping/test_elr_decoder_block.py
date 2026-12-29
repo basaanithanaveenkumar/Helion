@@ -67,3 +67,17 @@ def test_elr_decoder_block_moe_diagnostics_and_backward() -> None:
     assert tokens.grad is not None and tokens.grad.abs().sum() > 0
     assert block.attn_cond.out.weight.grad is not None
     assert block.ffn_cond.out.weight.grad is not None
+
+
+def test_elr_decoder_block_skips_activation_stats_when_diagnostics_off() -> None:
+    """collect_diagnostics=False returns zero scalars and leaves the output unchanged."""
+    torch.manual_seed(0)
+    block = ElrDecoderBlock(model_dim=16, num_heads=2, num_kv_heads=2, ffn_hidden_dim=32,
+                            d_cond=8, low_rank=4, use_moe=False, max_seq_len=16)
+    tokens, cond = torch.randn(2, 5, 16), torch.randn(1, 1, 8)
+    on = block(tokens, cond)
+    assert on["act_rms"] > 0
+    block.collect_diagnostics = False
+    off = block(tokens, cond)
+    assert off["act_rms"] == 0 and off["act_max_over_rms"] == 0
+    torch.testing.assert_close(off["output"], on["output"])
