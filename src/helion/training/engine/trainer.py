@@ -281,7 +281,7 @@ class Trainer:
         steps, losses, val_steps, val_losses, val_history = [], [], [], [], []
         loader_state: dict[str, Any] = {"iter": None}
         last_grads: dict[str, float] = {}
-        last_attn, final_step = None, start_step
+        last_attn, final_step, last_saved_step = None, start_step, start_step
         save_requested, stop_requested = False, False
         prev_handlers: dict[int, Any] = {}
 
@@ -347,6 +347,7 @@ class Trainer:
                     on_demand = save_requested
                     save_requested = False
                     self._save_step_checkpoint(step)
+                    last_saved_step = step
                     if on_demand and not stop_requested:
                         logger.info(f"Saved on-demand checkpoint at step {step}; triggering HF push.")  # noqa: E501
                         self.hf_syncer.trigger_push()
@@ -356,6 +357,12 @@ class Trainer:
         finally:
             for sig, handler in prev_handlers.items():
                 signal.signal(sig, handler)
+            if final_step > last_saved_step:
+                try:
+                    logger.info(f"Saving final checkpoint at step {final_step} before exit.")
+                    self._save_step_checkpoint(final_step)
+                except Exception as exc:
+                    logger.warning(f"Final checkpoint save failed at step {final_step}: {exc}")
         self._render_plots(steps, losses, val_steps, val_losses, last_grads, last_attn)
         return {
             "final_step": final_step, "loss_history": losses,
