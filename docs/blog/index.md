@@ -62,3 +62,7 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
     Explains **Why / What / How / Design Principles** behind Helion's default `45/40/15` Phase 1 (8 sets) → `38/32/30` disjoint Phase 2 annealing (9 sets), cumulative token-deficit scheduling, committed resume snapshots, and honest limits.
 26. **[Tiled Linear Cross-Entropy & Fused z-loss: Saving ~16–24 GiB VRAM Without Losing Math](tiled_linear_cross_entropy.md)**
     Explains `FusedLinearCrossEntropy` (Apple `cut-cross-entropy` `Apache-2.0` CUDA fast path + pure-PyTorch checkpoint-tiled fallback), exact `CE + z_loss` from one `logsumexp`, worked example, comparison against `liger-kernel` (`BSD-2-Clause`), and honest limits.
+27. **[ELR Phase-Marker Loop Scheduling, Exact Paper Defaults & Partial-Init Warmup](elr_phase_schedule_and_partial_init.md)**
+    Documents enabling `entry_shift: true`, switching `loop1_scale` default to `1.0` (`z₁ = 2·h_in`), `mixed_depth_mode: phase_marker` (`k=1` in Phase 1 → `k=1..4` with `10%` `k=1` override after `phase1.done`), and `PartialCheckpointLoader` + `NewParamWarmupScheduler`.
+28. **[Crash-Proof Resuming, Organized Runs & Dory2.0 RLVR Building Blocks](hf_auto_resume_dataloader_and_rlvr.md)**
+    Covers `dataloader_state.json` sidecar persistence, `--resume-from-hf` auto-pulling, timestamped single-folder TensorBoard continuation (`_latest_<timestamp>` + `purge_step`), `outputs/runs/pretrain/` layout, Colab A100 FA2 notebook + `uv.lock`, and the new `src/helion/rl/` GRPO package.
