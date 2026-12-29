@@ -1,6 +1,8 @@
 """Lean mixed-precision pretraining Trainer for HelionLM."""
 
 import re
+import signal
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -263,6 +265,16 @@ class Trainer:
             f"(remaining={remaining:,} tokens <= threshold={threshold:,})."
         )
 
+    def _save_step_checkpoint(self, step: int) -> None:
+        """Persist a step checkpoint and notify rolling loader eviction."""
+        if not self.config.save_only_best:
+            self.ckpt_manager.save_step(
+                step, self._build_state(step), self.config.model_dump(by_alias=True)
+            )
+        if hasattr(self.train_loader, "on_checkpoint"):
+            cursor = self.train_loader.state_dict().get("step", step + 1)
+            self.train_loader.on_checkpoint(int(cursor))
+
     def _run_loop(
         self, start_step: int, console: ConsoleLogger, tb: TensorBoardLogger
     ) -> dict[str, Any]:
@@ -270,59 +282,80 @@ class Trainer:
         loader_state: dict[str, Any] = {"iter": None}
         last_grads: dict[str, float] = {}
         last_attn, final_step = None, start_step
+        save_requested, stop_requested = False, False
+        prev_handlers: dict[int, Any] = {}
+
+        def _on_signal(signum: int, _frame: Any) -> None:
+            nonlocal save_requested, stop_requested
+            save_requested = True
+            if signum in (signal.SIGTERM, signal.SIGINT):
+                stop_requested = True
+
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGUSR1, signal.SIGTERM, signal.SIGINT):
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _on_signal)
+
         step = start_step
-        while self._stop_on_stream_eof or (
-            self.total_steps is not None and step < self.total_steps
-        ):
-            step += 1
-            self._maybe_trigger_cooldown(step)
-            if self.progressive_scheduler is not None:
-                self.progressive_scheduler.apply(step)
-            try:
-                loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
-                    step, lambda: self._next_batch(loader_state),
-                    lambda: self.train_loader.last_wait_seconds, step == start_step + 1,
-                )
-            except StopIteration:
-                logger.info(
-                    f"Streaming epoch complete after {step - 1} steps "
-                    f"(epochs_done={self._stream_epochs_done})."
-                )
-                break
-            final_step = step
-            steps.append(step)
-            losses.append(loss_val)
-            last_grads = probe_res.get("param_norms") or last_grads
-            last_attn = attn.detach().cpu() if attn is not None else last_attn
-            if self.dataset_unique_tokens is not None:
-                batch_out["dataset_unique_tokens"] = self.dataset_unique_tokens
-            self.metric_suite.update(batch_out)
-            con_s, tb_s = self.metric_suite.collect(step)
-            if (
-                self.config.z_loss_coeff > 0.0
-                and "z_loss" in batch_out
-                and (step % 100 == 0 or step == 1 or step == self.total_steps)
+        try:
+            while self._stop_on_stream_eof or (
+                self.total_steps is not None and step < self.total_steps
             ):
-                tb_s["train/loss/z_loss"] = float(batch_out["z_loss"])
-                con_s["train/loss/z_loss"] = float(batch_out["z_loss"])
-            if con_s:
-                console.log_scalars(step, con_s)
-            if tb_s:
-                tb.log_scalars(step, tb_s)
-            if self.histogram_watcher is not None and self.histogram_watcher.should_log(step):
-                self.histogram_watcher.flush(tb, step)
-            if (val_m := self._maybe_validate(step, console, tb)) is not None:
-                val_history.append(val_m)
-                val_steps.append(step)
-                val_losses.append(val_m["val/loss"])
-            if step % self.config.save_every_steps == 0 or step == self.total_steps:
-                if not self.config.save_only_best:
-                    self.ckpt_manager.save_step(
-                        step, self._build_state(step), self.config.model_dump(by_alias=True)
+                step += 1
+                self._maybe_trigger_cooldown(step)
+                if self.progressive_scheduler is not None:
+                    self.progressive_scheduler.apply(step)
+                try:
+                    loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
+                        step, lambda: self._next_batch(loader_state),
+                        lambda: self.train_loader.last_wait_seconds, step == start_step + 1,
                     )
-                if hasattr(self.train_loader, "on_checkpoint"):
-                    cursor = self.train_loader.state_dict().get("step", step + 1)
-                    self.train_loader.on_checkpoint(int(cursor))
+                except StopIteration:
+                    logger.info(
+                        f"Streaming epoch complete after {step - 1} steps "
+                        f"(epochs_done={self._stream_epochs_done})."
+                    )
+                    break
+                final_step = step
+                steps.append(step)
+                losses.append(loss_val)
+                last_grads = probe_res.get("param_norms") or last_grads
+                last_attn = attn.detach().cpu() if attn is not None else last_attn
+                if self.dataset_unique_tokens is not None:
+                    batch_out["dataset_unique_tokens"] = self.dataset_unique_tokens
+                self.metric_suite.update(batch_out)
+                con_s, tb_s = self.metric_suite.collect(step)
+                if (
+                    self.config.z_loss_coeff > 0.0
+                    and "z_loss" in batch_out
+                    and (step % 100 == 0 or step == 1 or step == self.total_steps)
+                ):
+                    tb_s["train/loss/z_loss"] = float(batch_out["z_loss"])
+                    con_s["train/loss/z_loss"] = float(batch_out["z_loss"])
+                if con_s:
+                    console.log_scalars(step, con_s)
+                if tb_s:
+                    tb.log_scalars(step, tb_s)
+                if self.histogram_watcher is not None and self.histogram_watcher.should_log(step):
+                    self.histogram_watcher.flush(tb, step)
+                if (val_m := self._maybe_validate(step, console, tb)) is not None:
+                    val_history.append(val_m)
+                    val_steps.append(step)
+                    val_losses.append(val_m["val/loss"])
+                is_scheduled = step % self.config.save_every_steps == 0 or step == self.total_steps
+                if save_requested or is_scheduled:
+                    on_demand = save_requested
+                    save_requested = False
+                    self._save_step_checkpoint(step)
+                    if on_demand and not stop_requested:
+                        logger.info(f"Saved on-demand checkpoint at step {step}; triggering HF push.")  # noqa: E501
+                        self.hf_syncer.trigger_push()
+                    if stop_requested:
+                        logger.warning(f"Saved checkpoint at step {step} before graceful shutdown.")
+                        break
+        finally:
+            for sig, handler in prev_handlers.items():
+                signal.signal(sig, handler)
         self._render_plots(steps, losses, val_steps, val_losses, last_grads, last_attn)
         return {
             "final_step": final_step, "loss_history": losses,
