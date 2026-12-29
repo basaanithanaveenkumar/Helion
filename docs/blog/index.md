@@ -58,6 +58,8 @@ Plain-language posts explaining every major Helion subsystem from scratch, with 
     Covers `RaceConfig`, `RaceCliRunner`, `RaceLauncher` (`@LAUNCHERS.register("race")`), dynamic SSH port parsing, sync-before-pause safety, and the full step-by-step `helion-race` guide.
 24. **[WSD Curriculum, `batch=1` Interleaving, Stability Safeguards & ABF vs YaRN](wsd_curriculum_and_stability.md)**
     Adds `WsdSchedule` (`minus_sqrt`/`linear`/`cosine`) + `pre_decay.pt`, `batch=1`-safe interleaved streaming mixes (`wsd_phase1_stable`, `wsd_phase2_cooldown`), `RepeatedNgramFilter`, `DocumentMask`, `wsd_micro_anneal.yaml`, and explicit `RopeScaling` (ABF vs YaRN).
+25. **[Guaranteeing `k = 1` in Every Optimizer Step for Looped Pretraining](guaranteed_k1_per_optimizer_step.md)**
+    Explains the rotating microbatch `k = 1` override quota (`grad_accum_steps × mixed_depth_k1_override_fraction >= 1.0`), updates 29 mixed-depth pretrain configs while leaving `k1`/`k4` untouched, lowers default checkpointing to `2000` steps, and adds `third_party/mixture_of_recursions`.
 25. **[Stratified WSD Data Mixing in Helion: Pure Sequences, Token-Deficit Scheduling & Zero-Overlap Annealing](stratified_wsd_data_mixing.md)**
     Explains **Why / What / How / Design Principles** behind Helion's default `45/40/15` Phase 1 (8 sets) → `38/32/30` disjoint Phase 2 annealing (9 sets), cumulative token-deficit scheduling, committed resume snapshots, and honest limits.
 26. **[Tiled Linear Cross-Entropy & Fused z-loss: Saving ~16–24 GiB VRAM Without Losing Math](tiled_linear_cross_entropy.md)**

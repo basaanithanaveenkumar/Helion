@@ -1,0 +1,97 @@
+# Helion 700M MoE 17E (1+16) ELR Looped — uniform k=1..6 (4K, bf16, muon_8bit).
+pipeline:
+  generate: {enabled: false}
+  preprocess: {after: [generate]}
+  pretrain: {after: [preprocess]}
+  evaluate: {after: [pretrain]}
+  visualize: {after: [evaluate]}
+logging: default
+output_root: outputs/runs/pretrain/helion_700m_moe_e17_looped_k1_6
+seed: 42
+stages:
+  pretrain:
+    model: helion_700m/moe_e17_looped_k1_6
+    data: pretrain
+    processing: pretrain
+    losses: [pretrain]
+    metrics: [pretrain]
+    training: pretrain
+    init_from: null
+evaluation:
+  checkpoint: pretrain
+  data: pretrain
+  processing: pretrain
+  metrics: [pretrain]
+visualization: [pretrain]
+training:
+  precision: bf16
+  pure_bf16: false
+  use_fp8: false
+  flash_attention: auto
+  optimizer:
+    type: muon_8bit
+    lr: 0.005
+    momentum: 0.95
+    nesterov: true
+    ns_steps: 5
+    weight_decay: 0.01
+    adamw_lr: 0.0002
+    block_size: 256
+    use_kahan: false
+  schedule:
+    type: warmup_cosine
+    warmup_fraction: 0.05
+    warmup_steps: 500
+    min_lr_ratio: 0.1
+  max_steps: 20000
+  num_epochs: null
+  batch_size: 1
+  grad_accum_steps: 2
+  grad_clip_norm: 1.0
+  router_bias_rate: 0.001
+  moe_aux_coeff: 0.001
+  z_loss_coeff: 0.0
+  fused_linear_ce: true
+  use_gradient_checkpointing: true
+  checkpoint_every_n_layers: 1
+  # Uniformly sample k in {1..6} from step 1.
+  use_mixed_depth_loops: true
+  fixed_num_loops: null
+  mixed_depth_mode: uniform
+  mixed_depth_warmup_fraction: 0.0
+  mixed_depth_warmup_steps: null
+  mixed_depth_stage_steps: 0
+  mixed_depth_k1_prob: null
+  mixed_depth_k1_override_fraction: 0.5
+  mixed_depth_phase_steps: 2500
+  depth_lr_scaling: inv_sqrt_k
+  phase_rewarmup_steps: 0
+  phase_rewarmup_start_scale: 0.1
+  cooldown_steps: 5000
+  truncated_bptt_steps: null
+  use_compile: false
+  strict_grad_flow: false
+  eval_every_steps: 10000
+  save_every_steps: 2000
+  save_only_best: false
+  best_metrics:
+    val/loss: min
+  seed: 42
+  output_dir: outputs/runs/pretrain/helion_700m_moe_e17_looped_k1_6
+  timestamp_output_dir: false
+  model_config: configs/models/helion_700m/moe_e17_looped_k1_6.yaml
+  train_cache_dir: data/cache/tokens/smoke_pretrain_train
+  val_cache_dir: data/cache/tokens/smoke_pretrain_val
+  tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
+  dataset_mode: null
+  data_mix_config: configs/data/mixes/wsd_pretrain.yaml
+  use_rolling_cache: true
+  rolling_budget_gb: 50.0
+  rolling_shard_tokens: 4000000
+  auto_prepare_data: true
+  seq_len: 4096
+  metrics_config: configs/metrics/pretrain.yaml
+  auto_resume: true
+  auto_resume_from_hf: true
+  resume_from: null
+  task_evals: []

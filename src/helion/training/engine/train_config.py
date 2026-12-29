@@ -47,7 +47,7 @@ class TrainConfig(StrictModel):
     ponder_loss_coeff: float = Field(default=0.0, ge=0.0)
     ponder_prior_p: float = Field(default=0.2, gt=0.0, lt=1.0)
     eval_every_steps: int = Field(default=10000, ge=1)
-    save_every_steps: int = Field(default=5000, ge=1)
+    save_every_steps: int = Field(default=2000, ge=1)
     save_only_best: bool = False
     best_metrics: dict[str, Literal["min", "max"]] = Field(
         default_factory=_default_best_metrics

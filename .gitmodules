@@ -1,0 +1,3 @@
+[submodule "third_party/mixture_of_recursions"]
+	path = third_party/mixture_of_recursions
+	url = https://github.com/raymin0223/mixture_of_recursions.git
