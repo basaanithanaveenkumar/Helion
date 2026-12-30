@@ -309,3 +309,58 @@ def test_7b_pretrain_and_model_configs_mirror_8b() -> None:
         assert ffn["num_shared_experts"] == 1, str(model_path)
         assert ffn["num_routed_experts"] == 16, str(model_path)
         assert ffn["top_k"] == 2, str(model_path)
+
+
+def _stage_gwl_pattern(module: object) -> str:
+    """Return the G/W/L attention sequence string for a stage module."""
+    from helion.nn.layers.attention.grouped_query_attention import GroupedQueryAttention
+    from helion.nn.layers.attention.sliding_window_attention import SlidingWindowAttention
+
+    chars: list[str] = []
+    for sub in module.modules():  # type: ignore[attr-defined]
+        if isinstance(sub, SlidingWindowAttention):
+            if sub.window_size == 1024:
+                chars.append("L")
+            elif sub.window_size == 2048:
+                chars.append("W")
+            else:
+                raise AssertionError(f"Unexpected window_size={sub.window_size}")
+        elif isinstance(sub, GroupedQueryAttention):
+            chars.append("G")
+    return "".join(chars)
+
+
+def test_7b_and_8b_dense_models_match_symmetric_gwl_60l_pattern() -> None:
+    """All 10 7B and 5 8B dense models match 15+30+15 symmetric G/W/L and ELR counts."""
+    import torch
+    import yaml
+
+    from helion.core.nodes.elr_loop_runner import ElrLoopRunner
+    from helion.core.nodes.elr_sublayer_modulator import ElrSublayerModulator
+    from helion.core.nodes.graph_module import GraphModule
+    from helion.core.nodes.sequential_model_expander import SequentialModelExpander
+
+    model_paths = sorted(Path("configs/models/helion_7b").glob("*.yaml")) + sorted(
+        Path("configs/models/helion_8b").glob("dense*.yaml")
+    )
+    assert len(model_paths) == 15
+
+    expander = SequentialModelExpander()
+    for path in model_paths:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        _, spec, blocks = expander.expand(raw)
+        with torch.device("meta"):
+            model = GraphModule(spec, level="model", block_defs=blocks)
+
+        is_looped = isinstance(model.core, ElrLoopRunner)
+        core_stage = model.core.block if is_looped else model.core
+        assert _stage_gwl_pattern(model.prelude) == "GGWLLLLWGWLLLWG", str(path)
+        assert _stage_gwl_pattern(core_stage) == "GWLLLLWGWLLLLWGWLLLLWGWLLLLLWG", str(path)
+        assert _stage_gwl_pattern(model.coda) == "GWLLLWGWLLLLWGG", str(path)
+
+        counts = tuple(
+            sum(1 for m in stage.modules() if isinstance(m, ElrSublayerModulator))
+            for stage in (model.prelude, core_stage, model.coda)
+        )
+        expected_counts = (0, 30, 15) if is_looped else (0, 0, 0)
+        assert counts == expected_counts, f"{path}: got {counts}, expected {expected_counts}"

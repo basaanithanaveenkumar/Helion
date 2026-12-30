@@ -151,3 +151,105 @@ def test_run_triple_preserves_mapping_aux_outputs() -> None:
     assert isinstance(raw, dict)
     assert raw["seq_aux_loss"] is aux
     torch.testing.assert_close(out, x + norm(x) * 2.0)
+
+
+def _assert_finite_nonzero_param(param: torch.nn.Parameter, name: str) -> None:
+    grad = param.grad
+    assert grad is not None, f"{name} had None grad"
+    assert torch.isfinite(grad).all(), f"{name} had non-finite grad"
+    assert grad.abs().sum().item() > 0.0, f"{name} had zero grad"
+
+
+def _has_finite_nonzero_grad(module: nn.Module) -> bool:
+    return any(
+        p.grad is not None and torch.isfinite(p.grad).all() and p.grad.abs().sum().item() > 0.0
+        for p in module.parameters()
+    )
+
+
+def test_symmetric_gwl_elr_conditioning_and_adaptive_delta_end_to_end() -> None:
+    """Tiny CPU 15+30+15 symmetric G/W/L ELR model: counts, step-0 id, grads, k-distinction."""
+    from pathlib import Path
+
+    import yaml
+
+    raw = yaml.safe_load(
+        Path("configs/models/helion_7b/dense_looped_k1_8.yaml").read_text(encoding="utf-8")
+    )
+    raw["defaults"]["model_dim"] = 32
+    raw["defaults"]["vocab_size"] = 64
+    raw["defaults"]["max_seq_len"] = 32
+    swa_1024 = raw["blocks"]["swa_1024_dense"]["ops"]
+    swa_1024["self_attn"]["num_heads"] = 4
+    swa_1024["self_attn"]["num_kv_heads"] = 2
+    swa_1024["self_attn"]["window_size"] = 16
+    swa_1024["ffn"]["hidden_dim"] = 64
+    raw["blocks"]["swa_2048_dense"]["overrides"]["ops.self_attn.window_size"] = 32
+    gqa_attn = raw["blocks"]["gqa_dense"]["overrides"]["ops.self_attn"]
+    gqa_attn["num_heads"] = 4
+    gqa_attn["num_kv_heads"] = 2
+    for step in raw["models"]["helion_7b_dense_looped_k1_8"]["sequence"]:
+        if step["name"] == "core":
+            step["d_cond"] = 16
+            step["low_rank"] = 4
+            step["max_loops"] = 8
+            step["entry_shift"] = True
+            step["use_gradient_checkpointing"] = False
+
+    torch.manual_seed(0)
+    _, spec, blocks = SequentialModelExpander().expand(raw)
+    model = GraphModule(spec, level="model", block_defs=blocks)
+
+    # (a) Exact ElrSublayerModulator counts: 0 / 30 / 15.
+    assert isinstance(model.core, ElrLoopRunner)
+    counts = tuple(
+        sum(1 for m in stage.modules() if isinstance(m, ElrSublayerModulator))
+        for stage in (model.prelude, model.core.block, model.coda)
+    )
+    assert counts == (0, 30, 15)
+
+    # (b) Step-0 zero-init identity across k=1, 4, 8.
+    tokens = torch.randint(0, 64, (2, 8))
+    model.eval()
+    with torch.no_grad():
+        logits_k1 = model(token_ids=tokens, num_loops=1)["logits"]
+        logits_k4 = model(token_ids=tokens, num_loops=4)["logits"]
+        logits_k8 = model(token_ids=tokens, num_loops=8)["logits"]
+    torch.testing.assert_close(logits_k1, logits_k4, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(logits_k1, logits_k8, atol=1e-5, rtol=1e-5)
+
+    # (c) Perturb zero-init gates so all downstream grads flow cleanly at k=4.
+    core_mods = [m for m in model.core.block.modules() if isinstance(m, ElrSublayerModulator)]
+    coda_mods = [m for m in model.coda.modules() if isinstance(m, ElrSublayerModulator)]
+    with torch.no_grad():
+        model.core.adaptive_delta.exit_gate.weight.fill_(0.1)
+        model.core.entry_modulation.scale.weight.fill_(0.1)
+        model.core.entry_modulation.shift.weight.fill_(0.1)
+        model.core.entry_modulation.reinject.weight.fill_(0.1)
+        next(iter(core_mods[0].sublayers.values())).scale.weight.fill_(0.1)
+
+    model.train()
+    model.zero_grad()
+    loss = model(token_ids=tokens, num_loops=4)["logits"].pow(2).mean()
+    loss.backward()
+
+    assert _has_finite_nonzero_grad(model.core.loop_conditioner)
+    _assert_finite_nonzero_param(model.core.entry_modulation.scale.weight, "entry.scale")
+    _assert_finite_nonzero_param(model.core.entry_modulation.shift.weight, "entry.shift")
+    _assert_finite_nonzero_param(model.core.entry_modulation.reinject.weight, "entry.reinject")
+    _assert_finite_nonzero_param(model.core.adaptive_delta.w_beta.weight, "adaptive.w_beta")
+    _assert_finite_nonzero_param(model.core.adaptive_delta.gamma, "adaptive.gamma")
+    _assert_finite_nonzero_param(model.core.adaptive_delta.exit_gate.weight, "adaptive.exit_gate")
+    assert any(_has_finite_nonzero_grad(m) for m in core_mods)
+    assert any(_has_finite_nonzero_grad(m) for m in coda_mods)
+
+    # (d) Perturbed model produces pairwise distinct logits for k in (1, 2, 4, 8).
+    model.eval()
+    with torch.no_grad():
+        outputs = {k: model(token_ids=tokens, num_loops=k)["logits"] for k in (1, 2, 4, 8)}
+    ks = (1, 2, 4, 8)
+    for i, k_a in enumerate(ks):
+        for k_b in ks[i + 1 :]:
+            assert not torch.allclose(outputs[k_a], outputs[k_b], atol=1e-5, rtol=1e-5), (
+                f"Expected distinct logits for k={k_a} vs k={k_b}"
+            )
