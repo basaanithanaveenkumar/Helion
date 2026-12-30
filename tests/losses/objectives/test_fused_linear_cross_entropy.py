@@ -199,7 +199,7 @@ def test_fused_linear_ce_cce_receives_bf16_inputs_and_grads_reach_fp32_weight() 
 
     def strict_cce(e, c, y, ignore_index=-100, reduction="mean"):
         assert e.dtype in (torch.bfloat16, torch.float16), "Backwards requires bf16/fp16"
-        assert c.dtype == e.dtype
+        assert c.dtype == e.dtype and e.is_contiguous()
         seen.append(e.dtype)
         logits = F.linear(e, c).float()
         return F.cross_entropy(logits, y, ignore_index=ignore_index, reduction=reduction)

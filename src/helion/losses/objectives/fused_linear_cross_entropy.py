@@ -153,7 +153,8 @@ class FusedLinearCrossEntropy(nn.Module):
     ) -> tuple[Tensor, Tensor | None]:
         """Call CCE for per-token NLL; request ``return_lse`` only when supported and needed."""
         dim = hidden_states.shape[-1]
-        args = (hidden_states.reshape(-1, dim), weight, labels.long().reshape(-1))  # (N, D)
+        # CCE asserts a contiguous (N, D) embedding matrix.
+        args = (hidden_states.reshape(-1, dim).contiguous(), weight, labels.long().reshape(-1))
         kwargs: dict[str, Any] = {"ignore_index": self.ignore_index, "reduction": "none"}
         if want_lse and self._cce_has_lse is not False:
             try:
