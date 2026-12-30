@@ -140,18 +140,35 @@ class FusedLinearCrossEntropy(nn.Module):
         """Run cut-cross-entropy; return ``None`` (and disable it) if z-loss grads would be lost."""
         batch_size, seq_len, dim = hidden_states.shape
         valid = (labels != self.ignore_index).float()  # (B, T)
-        # Step 1: per-token NLL and LSE straight from the SRAM kernel (no full logits).
-        nll, lse = cce_fn(
-            hidden_states.reshape(-1, dim),  # (N, D)
-            weight,
-            labels.long().reshape(-1),  # (N,)
-            ignore_index=self.ignore_index,
-            reduction="none",
-            return_lse=True,
-        )
+        # Step 1: per-token NLL (and LSE when z-loss needs it) from the SRAM kernel.
+        cce_args = (hidden_states.reshape(-1, dim), weight, labels.long().reshape(-1))  # (N, D)
+        cce_kwargs: dict[str, Any] = {"ignore_index": self.ignore_index, "reduction": "none"}
+        lse: Tensor | None = None
+        try:
+            if z_loss_coeff > 0.0:
+                nll, lse = cce_fn(*cce_args, **cce_kwargs, return_lse=True)
+            else:
+                nll = cce_fn(*cce_args, **cce_kwargs)
+        except TypeError as exc:
+            # Older cut-cross-entropy releases do not accept ``return_lse``; use the exact
+            # tiled path instead of crashing so z-loss stays correct.
+            if "return_lse" not in str(exc):
+                raise
+            logger.warning(
+                "Installed cut-cross-entropy does not support return_lse; using the exact "
+                "tiled linear CE path for z-loss."
+            )
+            self._cce_disabled = True
+            return None
         nll = nll.float().view(batch_size, seq_len) * valid  # (B, T)
-        lse = lse.float().view(batch_size, seq_len)  # (B, T)
-        if z_loss_coeff > 0.0 and hidden_states.requires_grad and not lse.requires_grad:
+        if lse is not None:
+            lse = lse.float().view(batch_size, seq_len)  # (B, T)
+        if (
+            lse is not None
+            and z_loss_coeff > 0.0
+            and hidden_states.requires_grad
+            and not lse.requires_grad
+        ):
             logger.warning(
                 "cut-cross-entropy returned a non-differentiable lse; using the exact tiled "
                 "path so z-loss gradients are not silently dropped."
@@ -163,7 +180,7 @@ class FusedLinearCrossEntropy(nn.Module):
         ce_mean = nll.sum() / denom  # ()
         z_mean = (
             z_loss_coeff * (lse.pow(2) * valid).sum() / denom
-            if z_loss_coeff > 0.0
+            if z_loss_coeff > 0.0 and lse is not None
             else ce_mean.new_zeros(())
         )  # ()
         return {

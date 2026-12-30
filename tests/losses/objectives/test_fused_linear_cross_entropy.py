@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -136,3 +137,42 @@ def test_fused_linear_ce_cce_disables_itself_when_lse_is_not_differentiable() ->
     crit = FusedLinearCrossEntropy(prefer_cce=True)
     assert crit._forward_cce(detached_lse_cce, h, w, labels, z_loss_coeff=1e-4) is None
     assert crit._cce_disabled is True
+
+
+def test_fused_linear_ce_falls_back_when_cce_lacks_return_lse() -> None:
+    """Older CCE builds without ``return_lse`` fall back to the exact tiled path, not crash."""
+    torch.manual_seed(7)
+    h = torch.randn(2, 5, 8, requires_grad=True)
+    w = torch.randn(16, 8, requires_grad=True)
+    labels = torch.randint(0, 16, (2, 5))
+
+    def old_cce(e, c, y, ignore_index=-100, reduction="mean"):
+        logits = F.linear(e, c).float()
+        return F.cross_entropy(logits, y, ignore_index=ignore_index, reduction=reduction)
+
+    crit = FusedLinearCrossEntropy(prefer_cce=True)
+    assert crit._forward_cce(old_cce, h, w, labels, z_loss_coeff=1e-5) is None
+    assert crit._cce_disabled is True
+
+    # Without z-loss, the same old build is used directly (no return_lse requested).
+    crit_no_z = FusedLinearCrossEntropy(prefer_cce=True)
+    out = crit_no_z._forward_cce(old_cce, h, w, labels, z_loss_coeff=0.0)
+    assert out is not None and crit_no_z._cce_disabled is False
+    torch.testing.assert_close(
+        out["per_token_loss"], _reference_per_token(h, w, labels).detach(), atol=1e-5, rtol=1e-5
+    )
+    assert float(out["z_loss"]) == 0.0
+
+
+def test_fused_linear_ce_cce_reraises_unrelated_type_errors() -> None:
+    """Only the missing ``return_lse`` signature triggers fallback; other TypeErrors surface."""
+    h = torch.randn(1, 3, 8)
+    w = torch.randn(16, 8)
+    labels = torch.randint(0, 16, (1, 3))
+
+    def broken_cce(e, c, y, ignore_index=-100, reduction="mean", return_lse=False):
+        raise TypeError("bad tensor dtype")
+
+    crit = FusedLinearCrossEntropy(prefer_cce=True)
+    with pytest.raises(TypeError, match="bad tensor dtype"):
+        crit._forward_cce(broken_cce, h, w, labels, z_loss_coeff=1e-5)
