@@ -17,8 +17,8 @@ _VAR_EMBED = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _FORBIDDEN_DEFAULTS = {"dropout", "bias", "eps"}
 _ENTRY_META = {
     "name", "type", "stack", "loop", "loop_mode", "max_loops", "d_cond", "low_rank", "repeat",
-    "entry_shift", "loop1_scale", "share_weights", "use_gradient_checkpointing", "inputs",
-    "collect",
+    "entry_shift", "loop1_scale", "route_replay", "share_weights", "use_gradient_checkpointing",
+    "inputs", "collect",
 }
 
 
@@ -136,7 +136,7 @@ class SequentialModelExpander:
                     raise ConfigSchemaError(f"Model '{m_name}': mixed RoPE/ALiBi and absolute PE.")
             self.layer_expander.inject_defaults(node, n_type, defs)
             node.update({"type": n_type, "inputs": raw_in})
-            for k in ("stack", "loop", "loop_mode", "max_loops", "d_cond", "low_rank", "collect", "use_gradient_checkpointing", "entry_shift", "loop1_scale"):  # noqa: E501
+            for k in ("stack", "loop", "loop_mode", "max_loops", "d_cond", "low_rank", "collect", "use_gradient_checkpointing", "entry_shift", "loop1_scale", "route_replay"):  # noqa: E501
                 if k in entry:
                     node[k] = entry[k]
             if entry.get("loop_mode") == "elr" and "model_dim" in defs:

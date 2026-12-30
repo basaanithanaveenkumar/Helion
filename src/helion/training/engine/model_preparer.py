@@ -1,13 +1,39 @@
-"""Moves a model to its target device, precision, attention, checkpointing, and TBPTT mode."""
+"""Moves a model to its target device, precision, attention, checkpointing, TBPTT, and compile."""
 
 import torch
 import torch.nn as nn
+from loguru import logger
 
 from helion.training.engine.train_config import TrainConfig
 
 
 class ModelPreparer:
-    """Applies runtime precision, FlashAttention, gradient checkpointing, and TBPTT settings."""
+    """Applies precision, FlashAttention, checkpointing, TBPTT, replay, and ``torch.compile``."""
+
+    @staticmethod
+    def _apply_compile(moved: nn.Module) -> None:
+        """Compile model stages in-place (preserving state_dict keys and dynamic loop counts)."""
+        targets: list[tuple[str, nn.Module]] = []
+        if hasattr(moved, "core"):
+            for name in ("prelude", "core", "coda"):
+                sub = getattr(moved, name, None)
+                if not isinstance(sub, nn.Module):
+                    continue
+                inner = getattr(sub, "block", None)
+                if name == "core" and isinstance(inner, nn.Module):
+                    targets.append(("core.block", inner))
+                else:
+                    targets.append((name, sub))
+        if not targets:
+            moved.compile()
+            logger.info("Compiled model root with torch.compile (in-place).")
+            return
+        for _, sub in targets:
+            sub.compile()
+        logger.info(
+            "Compiled model targets {} with torch.compile (in-place).",
+            [name for name, _ in targets],
+        )
 
     @staticmethod
     def prepare(model: nn.Module, config: TrainConfig, device: torch.device) -> nn.Module:
@@ -40,4 +66,8 @@ class ModelPreparer:
         for mod in moved.modules():
             if hasattr(mod, "truncated_bptt_steps"):
                 mod.truncated_bptt_steps = config.truncated_bptt_steps  # type: ignore[assignment]
+            if config.route_replay is not None and hasattr(mod, "route_replay"):
+                mod.route_replay = config.route_replay  # type: ignore[assignment]
+        if config.use_compile:
+            ModelPreparer._apply_compile(moved)
         return moved

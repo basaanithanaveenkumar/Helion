@@ -17,7 +17,7 @@ class ElrSublayerModulator(nn.Module):
         triples: Mapping[str, tuple[str, str]],
         model_dim: int,
         d_cond: int,
-        low_rank: int = 16,
+        low_rank: int = 256,
     ) -> None:
         """Create one ``LoopConditionedSublayer`` per ``(norm, op, res)`` triple."""
         super().__init__()
@@ -56,7 +56,7 @@ class ElrSublayerModulator(nn.Module):
 
     @classmethod
     def attach(
-        cls, module: nn.Module, model_dim: int, d_cond: int, low_rank: int = 16
+        cls, module: nn.Module, model_dim: int, d_cond: int, low_rank: int = 256
     ) -> int:
         """Recursively attach modulators to pre-norm ``transformer_layer`` GraphModules."""
         if isinstance(module, nn.ModuleList):

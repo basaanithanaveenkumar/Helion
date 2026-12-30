@@ -176,6 +176,7 @@ models:
       loop_mode: elr
       max_loops: 4
       d_cond: 256
+      low_rank: 256
       use_gradient_checkpointing: true
       entry_shift: true
     - name: coda

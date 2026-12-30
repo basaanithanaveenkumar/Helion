@@ -37,7 +37,7 @@ class ElrDecoderBlock(nn.Module):
 
     def __init__(
         self, model_dim: int, num_heads: int, num_kv_heads: int, ffn_hidden_dim: int,
-        d_cond: int = 256, low_rank: int = 16, use_moe: bool = False,
+        d_cond: int = 256, low_rank: int = 256, use_moe: bool = False,
         num_routed_experts: int = 16, num_shared_experts: int = 1, top_k: int = 2,
         expert_hidden_dim: int | None = None, use_qk_norm: bool = True,
         use_rope: bool = True, max_seq_len: int = 2048, rope_base: float = 10000.0,

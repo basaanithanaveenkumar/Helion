@@ -95,6 +95,8 @@ class TrainConfig(StrictModel):
     cooldown_steps: int = Field(default=0, ge=0)
     save_pre_decay_checkpoint: bool = True
     truncated_bptt_steps: StrictInt | None = Field(default=None, ge=1)
+    # Optional runtime override for ElrLoopRunner cross-loop MoE route replay (None = model YAML).
+    route_replay: bool | None = None
     progressive_layer_training: ProgressiveLayerConfig = Field(
         default_factory=ProgressiveLayerConfig
     )

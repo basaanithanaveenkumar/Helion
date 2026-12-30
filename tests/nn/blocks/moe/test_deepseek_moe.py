@@ -120,3 +120,53 @@ def test_invalid_moe_arguments_raise_value_error(
             top_k=top_k,
             num_shared_experts=num_shared,
         )
+
+
+def test_deepseek_moe_route_replay_record_replay_and_validation() -> None:
+    """Route replay records loop-1 routing (scaled aux), skips router on replay, and validates."""
+    torch.manual_seed(454)
+    moe = DeepSeekMoE(
+        model_dim=16,
+        expert_hidden_dim=20,
+        num_routed_experts=4,
+        top_k=2,
+        num_shared_experts=1,
+    )
+    with pytest.raises(ValueError, match="route replay mode"):
+        moe.set_route_replay("invalid")
+
+    router_calls = 0
+    orig_router_fwd = moe.router.forward
+
+    def _counting_router(*args: object, **kwargs: object) -> dict[str, torch.Tensor]:
+        nonlocal router_calls
+        router_calls += 1
+        return orig_router_fwd(*args, **kwargs)
+
+    moe.router.forward = _counting_router  # type: ignore[method-assign]
+    x1 = torch.randn(2, 5, 16)
+    x2 = torch.randn(2, 5, 16)
+
+    # Baseline unscaled aux loss on x1.
+    moe.set_route_replay("off")
+    base_aux = moe(x1)["seq_aux_loss"].detach()
+
+    # Record on loop 1 with scale=4.0.
+    router_calls = 0
+    moe.set_route_replay("record", scale=4.0)
+    rec_out = moe(x1)
+    assert router_calls == 1
+    assert moe.get_cached_route() is not None
+    torch.testing.assert_close(rec_out["seq_aux_loss"], base_aux * 4.0, atol=1e-6, rtol=1e-6)
+
+    # Replay on loop 2 with different activations: router is skipped, aux is 0, experts run on x2.
+    moe.set_route_replay("replay", scale=1.0)
+    rep_out = moe(x2)
+    assert router_calls == 1
+    assert rep_out["seq_aux_loss"].item() == 0.0
+    assert not torch.allclose(rep_out["output"], rec_out["output"])
+
+    # Resetting to off clears cached route.
+    moe.set_route_replay("off")
+    assert moe._replay_mode == "off"
+    assert moe.get_cached_route() is None

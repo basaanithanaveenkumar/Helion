@@ -4,8 +4,10 @@ import math
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch import Tensor
 
+from helion.core.kv_cache_context import get_active_kv_cache
 from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
 from helion.nn.layers.attention.attention_base import AttentionBase
@@ -101,8 +103,10 @@ class SlidingWindowAttention(AttentionBase):
         mask = torch.zeros(seq_len, seq_len, device=device, dtype=dtype)  # (T, T)
         return mask.masked_fill(~allowed, float("-inf"))[None, None, :, :]  # (1, 1, T, T)
 
-    def _project_qkv(self, tokens: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-        """Project tokens to query and repeated key/value heads."""
+    def _project_qkv_raw(
+        self, tokens: Tensor, position_offset: int = 0
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Project tokens to query and un-repeated key/value heads."""
         q_raw = self.query_projection(tokens)  # (B, T, D)
         k_raw = self.key_projection(tokens)  # (B, T, H_kv * d)
         v_raw = self.value_projection(tokens)  # (B, T, H_kv * d)
@@ -113,8 +117,15 @@ class SlidingWindowAttention(AttentionBase):
             query = self.q_norm(query)  # (B, H_q, T, d) QK-Norm
             key = self.k_norm(key)  # (B, H_kv, T, d) QK-Norm
         if self.rope is not None:
-            query = self.rope(query)  # (B, H_q, T, d) RoPE
-            key = self.rope(key)  # (B, H_kv, T, d) RoPE
+            query = self.rope(query, position_offset=position_offset)  # (B, H_q, T, d) RoPE
+            key = self.rope(key, position_offset=position_offset)  # (B, H_kv, T, d) RoPE
+        return query, key, value
+
+    def _project_qkv(
+        self, tokens: Tensor, position_offset: int = 0
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Project tokens to query and repeated key/value heads."""
+        query, key, value = self._project_qkv_raw(tokens, position_offset=position_offset)
         key = key.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
         value = value.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
         return query, key, value
@@ -128,13 +139,40 @@ class SlidingWindowAttention(AttentionBase):
         # Step 1: validate input tokens and extract dimensions.
         self._validate_tokens(tokens)
         batch_size, seq_len, _ = tokens.shape
-        # Step 2: project tokens into query and repeated key/value heads.
-        query, key, value = self._project_qkv(tokens)  # (B, H_q, T, d)
-        # Step 3: run fused FA4/FA2/SDPA on CUDA when no external mask is requested.
-        use_fast = (
-            query.is_cuda and attention_mask is None and self.fa_dispatch.mode != "off"
-        )
-        if use_fast:
+        kv_cache = get_active_kv_cache()
+        pos_offset = kv_cache.seq_len if kv_cache is not None else 0
+        # Step 2: project tokens into query and key/value heads (compact H_kv when cached).
+        query, key_kv, value_kv = self._project_qkv_raw(tokens, position_offset=pos_offset)
+        key = key_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_q, d)
+        value = value_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_q, d)
+        # Step 3: attend over cached or current K/V.
+        if kv_cache is not None:
+            full_k_kv, full_v_kv = kv_cache.update(
+                id(self), key_kv, value_kv, window_size=self.window_size
+            )
+            attn_k = full_k_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
+            attn_v = full_v_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
+            if seq_len == 1 and attention_mask is None:
+                attended = F.scaled_dot_product_attention(
+                    query, attn_k, attn_v, attn_mask=None, dropout_p=0.0, is_causal=False
+                )  # (B, H_q, 1, d)
+                weights = query.new_empty(0)
+            else:
+                off_mask = self._build_offset_mask(
+                    seq_len, attn_k.shape[2], tokens.device, tokens.dtype,
+                    window_size=self.window_size,
+                )
+                user_mask = self._prepare_mask(
+                    attention_mask, batch_size, attn_k.shape[2], tokens.device, tokens.dtype
+                )
+                combined = self._combine_masks(off_mask, user_mask)
+                scale = 1.0 / math.sqrt(self.head_dim)
+                attended, weights = self._compute_attention(
+                    query, attn_k, attn_v, scale, mask=combined
+                )
+                if attn_k.shape[2] != seq_len:
+                    weights = query.new_empty(0)
+        elif query.is_cuda and attention_mask is None and self.fa_dispatch.mode != "off":
             drop_p = self.dropout if self.training else 0.0
             attn_mask = (
                 self._build_bool_window_mask(seq_len, tokens.device)

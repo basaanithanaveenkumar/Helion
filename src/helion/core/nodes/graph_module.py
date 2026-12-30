@@ -20,8 +20,8 @@ from helion.core.registry import BLOCKS, LAYERS, MODELS
 from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
 _RESERVED = {"type", "inputs", "stack", "loop", "loop_mode", "max_loops", "d_cond", "low_rank",
-             "elr_model_dim", "entry_shift", "loop1_scale", "repeat", "share_weights",
-             "use_gradient_checkpointing", "collect"}
+             "elr_model_dim", "entry_shift", "loop1_scale", "route_replay", "repeat",
+             "share_weights", "use_gradient_checkpointing", "collect"}
 _ROPE_CACHE_T = dict[tuple[int, int, float], RotaryEmbedding]
 
 

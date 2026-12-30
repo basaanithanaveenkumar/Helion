@@ -320,6 +320,8 @@ models:
       loop_mode: elr
       max_loops: 8
       d_cond: 256
+      low_rank: 256
+      route_replay: true
       entry_shift: true
       use_gradient_checkpointing: true
     - name: coda
