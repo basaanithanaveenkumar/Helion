@@ -58,3 +58,15 @@ def test_perplexity_reset_clears_accumulators() -> None:
     assert metric.compute() == {}
     metric.update({"loss": 0.5, "num_tokens": 8})
     assert metric.compute()["perplexity"] == pytest.approx(math.exp(0.5), rel=1e-6)
+
+
+def test_perplexity_prefers_main_loss_and_falls_back_to_loss() -> None:
+    """Perplexity prefers main_loss over total loss so auxiliary losses do not skew PPL."""
+    metric = Perplexity()
+    metric.update({"main_loss": 2.0, "loss": 3.5, "num_tokens": 16})
+    assert metric.compute()["perplexity"] == pytest.approx(math.exp(2.0), rel=1e-6)
+
+    metric.reset()
+    metric.update({"main_loss": None, "loss": 1.5, "num_tokens": 10})
+    metric.update({"loss": 2.5, "num_tokens": 10})
+    assert metric.compute()["perplexity"] == pytest.approx(math.exp(2.0), rel=1e-6)

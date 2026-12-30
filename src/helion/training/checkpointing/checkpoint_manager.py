@@ -90,7 +90,7 @@ class CheckpointManager:
         state: dict[str, Any],
     ) -> list[Path]:
         """Save ``best_<sanitized_metric>.pt`` for every tracked metric that improved."""
-        saved: list[Path] = []
+        improved_items: list[tuple[str, float]] = []
         for name, mode in self.best_metrics.items():
             if name not in metrics:
                 continue
@@ -101,9 +101,14 @@ class CheckpointManager:
                 or (mode == "min" and val < prev)
                 or (mode == "max" and val > prev)
             )
-            if not improved:
-                continue
-            self.best_values[name] = val
+            if improved:
+                self.best_values[name] = val
+                improved_items.append((name, val))
+        if not improved_items:
+            return []
+        saved: list[Path] = []
+        first_path: Path | None = None
+        for name, val in improved_items:
             payload = {
                 **state,
                 "step": step,
@@ -112,7 +117,12 @@ class CheckpointManager:
                 "best_values": dict(self.best_values),
             }
             best_path = self.ckpt_dir / f"best_{_sanitize_name(name)}.pt"
-            self._atomic_save(payload, best_path)
+            if first_path is None:
+                self._atomic_save(payload, best_path)
+                first_path = best_path
+            else:
+                # Hardlink multiple metrics improving on the same step to avoid N× disk writes.
+                self._atomic_hardlink_or_save(first_path, best_path, payload)
             saved.append(best_path)
         return saved
 

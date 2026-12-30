@@ -34,8 +34,10 @@ def test_train_config_defaults_match_spec() -> None:
     assert cfg.mixed_depth_phase_steps == 1000
     assert cfg.mixed_depth_loop_choices is None
     assert cfg.ensure_these_k_everystep is None
-    assert cfg.best_metrics["val/next_token_error_rate"] == "min"
     assert cfg.best_metrics["val/loss"] == "min"
+    assert cfg.best_metrics["val/perplexity"] == "min"
+    assert cfg.best_metrics["val/bits_per_byte"] == "min"
+    assert "val/next_token_error_rate" not in cfg.best_metrics
 
 
 def test_train_config_loads_elr_looped_alternating_yaml() -> None:
@@ -612,3 +614,33 @@ def test_rolling_cache_wsd_pretrain_configs_have_explicit_warmup_steps() -> None
             assert cfg.schedule.get("warmup_steps") == 2000, str(path)
 
     assert len(matched_paths) == 55
+
+
+def test_pretrain_metrics_yaml_tier1_and_7b_rtx6000_best_metrics() -> None:
+    """Validates Tier 1 metrics in configs/metrics/pretrain.yaml and 7B RTX6000 best_metrics."""
+    import yaml
+
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    metrics_raw = yaml.safe_load(Path("configs/metrics/pretrain.yaml").read_text(encoding="utf-8"))
+    by_type = {entry["type"]: entry for entry in metrics_raw["metrics"]}
+
+    for metric_name in ("loss_ce", "perplexity", "perplexity_by_loop", "bits_per_byte"):
+        assert metric_name in by_type, f"Missing {metric_name} in configs/metrics/pretrain.yaml"
+        entry = by_type[metric_name]
+        assert entry["every_n_steps"] == 25, metric_name
+        assert entry["log_console"] is True, metric_name
+        assert entry["log_tensorboard"] is True, metric_name
+
+    assert "next_token_error_rate" not in by_type
+
+    runner = RecipeRunner()
+    for cfg_path in (
+        "configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml",
+        "configs/training/pretrain/helion_7b/dense_fp8_rtx6000.yaml",
+    ):
+        raw = runner.load_recipe(cfg_path)
+        cfg = TrainConfig(**raw["training"])
+        for key in ("val/loss", "val/perplexity", "val/bits_per_byte"):
+            assert key in cfg.best_metrics, f"{cfg_path} missing {key} in best_metrics"
+        assert "val/next_token_error_rate" not in cfg.best_metrics

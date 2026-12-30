@@ -210,10 +210,22 @@ def _build_rolling_train_loader(
         budget_gb=cfg.rolling_budget_gb,
         poll_seconds=cfg.rolling_poll_seconds,
     )
+    tok_path = Path(cfg.tokenizer_path)
+    if tok_path.is_file():
+        token_byte_lengths: list[int] | None = (
+            HelionTokenizer.load(tok_path).token_byte_lengths()
+        )
+    else:
+        logger.warning(
+            "Tokenizer file '{}' not found; rolling BitsPerByte (num_bytes) disabled.",
+            tok_path,
+        )
+        token_byte_lengths = None
     loader = RollingBatchLoader(
         rolling_ds,
         prefetch_batches=cfg.rolling_prefetch_batches,
         pin_memory=torch.cuda.is_available(),
+        token_byte_lengths=token_byte_lengths,
     )
     return loader, stop_event, proc
 

@@ -69,8 +69,9 @@ training:
     push_on_best: true
     private: true
   best_metrics:
-    val/next_token_error_rate: min
     val/loss: min
+    val/perplexity: min
+    val/bits_per_byte: min
     val/domain_loss/english: min
     val/domain_loss/code: min
     val/domain_loss/math: min

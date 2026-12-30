@@ -15,7 +15,7 @@ from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
 
 
 def _default_best_metrics() -> dict[str, Literal["min", "max"]]:
-    return {"val/next_token_error_rate": "min", "val/loss": "min"}
+    return {"val/loss": "min", "val/perplexity": "min", "val/bits_per_byte": "min"}
 
 
 class TrainConfig(StrictModel):

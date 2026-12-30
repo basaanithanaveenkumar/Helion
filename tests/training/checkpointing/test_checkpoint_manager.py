@@ -126,3 +126,39 @@ def test_checkpoint_manager_save_step_falls_back_when_os_link_raises(
     loaded = manager.load(latest_path)
     assert loaded["step"] == 7
     assert torch.allclose(loaded["v"], torch.tensor([9.0]))
+
+
+def test_checkpoint_manager_update_best_single_save_and_hardlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multiple metrics improving on the same step serialize once and hardlink siblings."""
+    import os
+
+    save_calls = 0
+    orig_save = torch.save
+
+    def _counting_save(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal save_calls
+        save_calls += 1
+        return orig_save(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "save", _counting_save)
+
+    manager = CheckpointManager(
+        tmp_path / "best_link",
+        best_metrics={"val/loss": "min", "val/perplexity": "min", "val/bits_per_byte": "min"},
+    )
+    saved = manager.update_best(
+        {"val/loss": 2.0, "val/perplexity": 7.389, "val/bits_per_byte": 0.9},
+        step=100,
+        state={"step": 100, "v": torch.tensor([1.0])},
+    )
+    assert len(saved) == 3
+    assert save_calls == 1
+    inodes = {os.stat(p).st_ino for p in saved}
+    assert len(inodes) == 1
+    assert manager.load(saved[0])["best_values"] == {
+        "val/loss": 2.0,
+        "val/perplexity": 7.389,
+        "val/bits_per_byte": 0.9,
+    }

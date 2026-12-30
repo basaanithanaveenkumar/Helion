@@ -14,7 +14,6 @@ from helion.losses.objectives.cross_entropy import CrossEntropyLoss
 from helion.metrics.quality.bits_per_byte import BitsPerByte
 from helion.metrics.quality.context_position_loss import ContextPositionLoss
 from helion.metrics.quality.domain_loss import DomainLoss
-from helion.metrics.quality.next_token_error_rate import NextTokenErrorRate
 from helion.metrics.quality.perplexity import Perplexity
 
 
@@ -71,7 +70,6 @@ class Validator:
         """Construct fresh validation metric accumulators."""
         return (
             Perplexity(),
-            NextTokenErrorRate(ignore_index=self.ignore_index),
             BitsPerByte(),
             DomainLoss(domain_names=domain_names),
             ContextPositionLoss(),
@@ -86,8 +84,8 @@ class Validator:
         domain_names: dict[int, str] | None = None,
         num_loops: int | None = None,
     ) -> dict[str, float]:
-        """Return ``val/loss``, ``val/perplexity``, ``val/next_token_error_rate``,
-        ``val/bits_per_byte``, per-domain loss/perplexity, and context-position loss.
+        """Return ``val/loss``, ``val/perplexity``, ``val/bits_per_byte``, per-domain
+        loss/perplexity, and context-position loss.
         """
         dev = torch.device(device)
         was_training = model.training
