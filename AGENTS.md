@@ -1026,3 +1026,18 @@ When delegating work to subagents:
 - **One branch & one PR per new task:** Always create a new git branch (e.g., `feat/<topic>`, `fix/<topic>`, `docs/<topic>`) and open a new Pull Request against `main` (or the explicitly named base branch). Never keep reusing or appending unrelated tasks onto an already-open branch/PR unless the user explicitly asks to.
 - **Stay on the new branch:** After creating a branch (or merging its PR), stay on that branch — do not automatically switch back to `main` unless the user explicitly asks.
 - Never push directly to `main` or merge a PR without explicit user approval.
+
+## README Style Guide
+
+Follow the clean, developer-first README structure modeled on [ahmedtaha100/MoR](https://github.com/ahmedtaha100/MoR/blob/main/README.md) whenever creating or updating `README.md`:
+1. **Title & concise summary:** `# <Name>` + 1-sentence description (+ badges / hero visual if available).
+2. **Overview:** 3 crisp bold bullet points summarizing what the system enables.
+3. **Architecture:** Clean box-drawing ASCII diagram (`┌─┐ │ └─┘`) so it renders identically in GitHub, editors, and terminals.
+4. **Features:** Grouped bold bullet lists (variants, core mechanisms, components, infrastructure).
+5. **Installation:** Minimal reproducible setup commands.
+6. **Quick Start:** Separate concise subsections (`Training`, `Recipes / CLI`, `Loading a Model in Python`).
+7. **Project Structure:** Annotated ASCII directory tree (`├──`, `└──` with inline `# comments`).
+8. **Configuration:** Compact Markdown table of model configs + `Key Hyperparameters` bullet list.
+9. **Testing:** Exact lint, type-check, and pytest commands.
+10. **References & Related Work** and **License**.
+
