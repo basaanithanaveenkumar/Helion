@@ -71,6 +71,8 @@ class StepRunner:
             return
         frac = float(self.config.mixed_depth_k1_override_fraction)
         accum = int(self.config.grad_accum_steps)
+        if self.config.ensure_k1_every_step and accum >= 2:
+            return
         if frac <= 0.0:
             logger.warning(
                 "Looped training (max_loops={}) has mixed_depth_k1_override_fraction=0.0; "
@@ -145,6 +147,17 @@ class StepRunner:
         if self.config.mixed_depth_stage_steps > 0 and self.config.mixed_depth_mode == "warmup_then_sample":  # noqa: E501
             stage_idx = max(0, int(step - warmup_end - 1) // self.config.mixed_depth_stage_steps)
             k_max = min(k_max, 2 + stage_idx)
+        if self.config.mixed_depth_loop_choices is not None:
+            choices = [int(c) for c in self.config.mixed_depth_loop_choices if int(c) <= k_max]
+            if not choices:
+                raise ValueError(
+                    f"No mixed_depth_loop_choices={self.config.mixed_depth_loop_choices} "
+                    f"fit within model max_loops={k_max}."
+                )
+            non_one = [c for c in choices if c != 1]
+            if p1 is not None and 1 in choices and non_one:
+                return 1 if self._loop_rng.random() < p1 else self._loop_rng.choice(non_one)
+            return self._loop_rng.choice(choices)
         if p1 is not None and k_max > 1:
             return 1 if self._loop_rng.random() < p1 else self._loop_rng.randint(2, k_max)
         return self._loop_rng.randint(1, k_max)
@@ -354,16 +367,25 @@ class StepRunner:
         one override every 5 steps instead of a forced 50%).
         """
         frac = self.config.mixed_depth_k1_override_fraction
-        if sampled_k is None or sampled_k == 1 or frac <= 0.0 or num_micro < 1:
+        if self.config.fixed_num_loops is not None:
+            return sampled_k
+        force_one = self.config.ensure_k1_every_step and num_micro >= 2
+        if sampled_k is None or sampled_k == 1 or num_micro < 1:
+            return sampled_k
+        if not force_one and frac <= 0.0:
             return sampled_k
         if frac >= 1.0:
             return 1
         quota = num_micro * frac
-        n_override = int(step * quota + 1e-9) - int((step - 1) * quota + 1e-9)
+        raw_override = int(step * quota + 1e-9) - int((step - 1) * quota + 1e-9)
+        promoted = force_one and raw_override <= 0
+        n_override = max(1, raw_override) if force_one else raw_override
         n_override = min(num_micro - 1, n_override)
         if n_override <= 0:
             return sampled_k
-        offset = (int((step - 1) * quota + 1e-9)) % num_micro
+        offset = (
+            (step - 1) if (promoted or frac <= 0.0) else int((step - 1) * quota + 1e-9)
+        ) % num_micro
         slot = (micro_idx - offset) % num_micro
         return 1 if slot < n_override else sampled_k
 

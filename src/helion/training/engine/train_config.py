@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import ConfigDict, Field, ValidationError, model_validator
+from pydantic import ConfigDict, Field, StrictInt, ValidationError, model_validator
 
 from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
@@ -47,7 +47,7 @@ class TrainConfig(StrictModel):
     ponder_loss_coeff: float = Field(default=0.0, ge=0.0)
     ponder_prior_p: float = Field(default=0.2, gt=0.0, lt=1.0)
     eval_every_steps: int = Field(default=10000, ge=1)
-    save_every_steps: int = Field(default=2000, ge=1)
+    save_every_steps: int = Field(default=500, ge=1)
     save_only_best: bool = False
     best_metrics: dict[str, Literal["min", "max"]] = Field(
         default_factory=_default_best_metrics
@@ -84,6 +84,10 @@ class TrainConfig(StrictModel):
     mixed_depth_k1_prob: float | None = Field(default=None, gt=0.0, lt=1.0)
     # Sec 3.2 rotating within-step fraction of microbatches forced to k=1 (0.0 disables).
     mixed_depth_k1_override_fraction: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Explicit loop counts to sample uniformly (e.g., [1, 2, 4, 8]); None uses 1..max_loops.
+    mixed_depth_loop_choices: list[StrictInt] | None = None
+    # Guarantee >= 1 microbatch runs k=1 per optimizer step (requires grad_accum_steps >= 2).
+    ensure_k1_every_step: bool = False
     mixed_depth_phase_steps: int = Field(default=1000, ge=1)
     depth_lr_scaling: Literal["none", "inv_sqrt_k", "inv_k"] = "none"
     phase_rewarmup_steps: int = Field(default=0, ge=0)
@@ -112,6 +116,23 @@ class TrainConfig(StrictModel):
             raise ValueError("At least one of max_steps or num_epochs must be set.")
         if self.init_from is not None and self.resume_from is not None:
             raise ValueError("init_from and resume_from are mutually exclusive; set only one.")
+        if self.mixed_depth_loop_choices is not None:
+            if not self.mixed_depth_loop_choices:
+                raise ValueError("mixed_depth_loop_choices must not be empty when set.")
+            if any(c < 1 for c in self.mixed_depth_loop_choices):
+                raise ValueError(
+                    f"mixed_depth_loop_choices must contain integers >= 1, "
+                    f"got {self.mixed_depth_loop_choices}."
+                )
+            if len(set(self.mixed_depth_loop_choices)) != len(self.mixed_depth_loop_choices):
+                raise ValueError(
+                    f"mixed_depth_loop_choices must not contain duplicates, "
+                    f"got {self.mixed_depth_loop_choices}."
+                )
+        if self.ensure_k1_every_step and self.fixed_num_loops is not None:
+            raise ValueError(
+                "ensure_k1_every_step=True cannot be combined with fixed_num_loops."
+            )
         return self
 
     @classmethod
