@@ -850,3 +850,159 @@ def test_step_runner_micro_step_defers_host_sync_and_merge_computes_exact_stats(
         merged["loss_mask"],
         torch.cat([rec1["loss_mask"], rec2["loss_mask"]], dim=0).cpu(),
     )
+
+
+def test_step_runner_skips_non_finite_grads_and_tracks_totals() -> None:
+    """Non-finite grads (NaN/Inf) skip optimizer.step, clear grads, skip MoE bias, track totals."""
+    torch.manual_seed(42)
+    model = _build_tiny_model(use_moe=True, num_layers=2, first_k_dense_layers=1)
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=10,
+        grad_accum_steps=1,
+        lr=1e-3,
+        router_bias_rate=0.05,
+        strict_grad_flow=False,
+    )
+    runner = _make_runner(model, cfg)
+    before_params = {n: p.detach().clone() for n, p in model.named_parameters()}
+    before_biases = {
+        k: v.detach().clone() for k, v in model.named_buffers() if "expert_bias" in k
+    }
+    assert len(before_biases) == 1
+
+    target_param = next(p for p in model.parameters() if p.requires_grad)
+
+    for step, bad_val in ((1, float("nan")), (2, float("inf"))):
+        handle = target_param.register_hook(
+            lambda grad, v=bad_val: torch.full_like(grad, v)
+        )
+        try:
+            _, batch_out, _, _ = runner.run_step(
+                step=step,
+                next_batch_fn=lambda: _make_distinct_microbatch(1),
+                data_wait_seconds=0.0,
+            )
+        finally:
+            handle.remove()
+
+        for name, param in model.named_parameters():
+            assert torch.equal(before_params[name], param), f"param {name} mutated on step {step}"
+            assert param.grad is None or torch.count_nonzero(param.grad) == 0
+        for key, prev_bias in before_biases.items():
+            assert torch.equal(prev_bias, dict(model.named_buffers())[key])
+        assert batch_out["skipped_step"] == 1.0
+        assert batch_out["skipped_steps_total"] == float(step)
+
+    _, finite_out, _, _ = runner.run_step(
+        step=3,
+        next_batch_fn=lambda: _make_distinct_microbatch(1),
+        data_wait_seconds=0.0,
+    )
+    assert finite_out["skipped_step"] == 0.0
+    assert finite_out["skipped_steps_total"] == 2.0
+    assert any(not torch.equal(before_params[n], p) for n, p in model.named_parameters())
+
+
+def test_step_runner_skips_non_finite_loss_and_preserves_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-finite loss (NaN/Inf) skips optimizer.step, clears grads, skips MoE bias update."""
+    torch.manual_seed(42)
+    model = _build_tiny_model(use_moe=True, num_layers=2, first_k_dense_layers=1)
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=10,
+        grad_accum_steps=1,
+        lr=1e-3,
+        router_bias_rate=0.05,
+        strict_grad_flow=False,
+    )
+    runner = _make_runner(model, cfg)
+    before_params = {n: p.detach().clone() for n, p in model.named_parameters()}
+    before_biases = {
+        k: v.detach().clone() for k, v in model.named_buffers() if "expert_bias" in k
+    }
+    orig_forward = model.forward
+
+    for step, bad_val in ((1, float("nan")), (2, float("inf"))):
+        def _bad_forward(*args: Any, _v: float = bad_val, **kwargs: Any) -> dict[str, Any]:
+            out = orig_forward(*args, **kwargs)
+            out["logits"] = out["logits"] * 0.0 + _v
+            return out
+
+        monkeypatch.setattr(model, "forward", _bad_forward)
+        _, batch_out, _, _ = runner.run_step(
+            step=step,
+            next_batch_fn=lambda: _make_distinct_microbatch(1),
+            data_wait_seconds=0.0,
+        )
+        for name, param in model.named_parameters():
+            assert torch.equal(before_params[name], param), f"param {name} mutated on step {step}"
+            assert param.grad is None or torch.count_nonzero(param.grad) == 0
+        for key, prev_bias in before_biases.items():
+            assert torch.equal(prev_bias, dict(model.named_buffers())[key])
+        assert batch_out["skipped_step"] == 1.0
+        assert batch_out["skipped_steps_total"] == float(step)
+
+    monkeypatch.setattr(model, "forward", orig_forward)
+    _, finite_out, _, _ = runner.run_step(
+        step=3,
+        next_batch_fn=lambda: _make_distinct_microbatch(1),
+        data_wait_seconds=0.0,
+    )
+    assert finite_out["skipped_step"] == 0.0
+    assert finite_out["skipped_steps_total"] == 2.0
+    assert any(not torch.equal(before_params[n], p) for n, p in model.named_parameters())
+
+
+def test_step_runner_scaler_enabled_skips_non_finite_loss_with_finite_grads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With GradScaler enabled, non-finite loss + finite grads skips step and backs off scale."""
+    torch.manual_seed(7)
+    model = _build_tiny_model(use_moe=False, num_layers=2, first_k_dense_layers=2)
+    cfg = TrainConfig(
+        precision="fp32", max_steps=4, grad_accum_steps=1, lr=1e-3, strict_grad_flow=False
+    )
+    runner = _make_runner(model, cfg)
+    before = {n: p.detach().clone() for n, p in model.named_parameters()}
+    step_calls: list[int] = []
+    update_scales: list[float | None] = []
+
+    class _FakeScaler:
+        def __init__(self) -> None:
+            self._scale = 1024.0
+
+        def is_enabled(self) -> bool:
+            return True
+
+        def unscale_(self, _opt: Any) -> None:
+            pass
+
+        def get_scale(self) -> float:
+            return self._scale
+
+        def get_backoff_factor(self) -> float:
+            return 0.5
+
+        def step(self, _opt: Any) -> None:
+            step_calls.append(1)
+
+        def update(self, new_scale: float | None = None) -> None:
+            update_scales.append(new_scale)
+            if new_scale is not None:
+                self._scale = float(new_scale)
+
+    runner.scaler = _FakeScaler()  # type: ignore[assignment]
+    for p in model.parameters():
+        p.grad = torch.ones_like(p)
+    _, _, _, _, skipped = runner._optimizer_step(
+        step=1, inspect_grads=False, loss_tensors=[torch.tensor(float("nan"))]
+    )
+    assert skipped is True
+    assert step_calls == []
+    assert update_scales == [512.0]
+    for n, p in model.named_parameters():
+        assert torch.equal(before[n], p)
+        assert p.grad is None

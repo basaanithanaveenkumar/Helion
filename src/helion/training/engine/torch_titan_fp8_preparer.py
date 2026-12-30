@@ -39,36 +39,43 @@ class TorchTitanFp8Preparer:
             raise RuntimeError(
                 "torch_titan_fp8.enabled=true requires 'torchao' (pip install torchao)."
             ) from exc
-        if recipe == "rowwise":
-            return Float8LinearConfig.from_recipe_name("rowwise")
+        if recipe in ("rowwise", "rowwise_with_gw_hp"):
+            return Float8LinearConfig.from_recipe_name(recipe)
         return Float8LinearConfig.from_recipe_name("tensorwise")
 
     @classmethod
+    def _resolve_float8_config(cls, recipe: str) -> tuple[str, Any, str]:
+        """Resolve ``Float8LinearConfig`` before mutating model; fallback ``gw_hp`` -> rowwise."""
+        if recipe == "rowwise_with_gw_hp":
+            try:
+                return recipe, cls._build_fp8_config(recipe), recipe
+            except (ValueError, KeyError, AttributeError) as exc:
+                logger.warning(
+                    "rowwise_with_gw_hp unavailable ({}); falling back to dynamic rowwise FP8.",
+                    exc,
+                )
+                return "rowwise", cls._build_fp8_config("rowwise"), "rowwise fallback"
+        return recipe, cls._build_fp8_config(recipe), recipe
+
+    @classmethod
     def _apply_float8_training(
-        cls,
-        model: nn.Module,
-        recipe: str,
-        filter_fn: Callable[[nn.Module, str], bool],
-        label: str,
+        cls, model: nn.Module, recipe: str, filter_fn: Callable[[nn.Module, str], bool],
         skip_patterns: list[str],
     ) -> nn.Module:
-        fp8_cfg = cls._build_fp8_config(recipe)
+        eff_recipe, fp8_cfg, label = cls._resolve_float8_config(recipe)
         from torchao.float8 import convert_to_float8_training
 
         converted = convert_to_float8_training(model, config=fp8_cfg, module_filter_fn=filter_fn)
-        setattr(converted, "_helion_fp8_recipe", recipe)  # noqa: B010
+        setattr(converted, "_helion_fp8_recipe", eff_recipe)  # noqa: B010
         logger.info("Applied TorchTitan dynamic FP8 (recipe={}) skipping {}", label, skip_patterns)
         return converted
 
     @classmethod
     def _apply_mxfp8(
-        cls,
-        model: nn.Module,
-        filter_fn: Callable[[nn.Module, str], bool],
+        cls, model: nn.Module, filter_fn: Callable[[nn.Module, str], bool],
     ) -> nn.Module:
         """Validate all CUDA devices and ``torchao`` MXFP8 before mutating ``model``."""
-        cuda_devs = {p.device for p in model.parameters() if p.is_cuda}
-        for dev in cuda_devs:
+        for dev in {p.device for p in model.parameters() if p.is_cuda}:
             cc = torch.cuda.get_device_capability(dev)
             if cc < (10, 0):
                 raise RuntimeError(
@@ -84,9 +91,7 @@ class TorchTitanFp8Preparer:
 
     @classmethod
     def _apply_fp8(
-        cls,
-        model: nn.Module,
-        config: TorchTitanFp8Config,
+        cls, model: nn.Module, config: TorchTitanFp8Config,
         convert_fn: Callable[..., nn.Module] | None = None,
     ) -> nn.Module:
         """Step 1: Convert eligible ``nn.Linear`` layers using stateless dynamic FP8 scaling."""
@@ -98,21 +103,12 @@ class TorchTitanFp8Preparer:
         if config.fp8_recipe == "mxfp8":
             try:
                 converted = cls._apply_mxfp8(model, _filter)
-                logger.info(
-                    "Applied TorchTitan MXFP8 (recipe=mxfp8_rceil) skipping {}",
-                    config.skip_module_patterns,
-                )
+                logger.info("Applied TorchTitan MXFP8 (recipe=mxfp8_rceil) skipping {}", config.skip_module_patterns)  # noqa: E501
                 return converted
             except (ImportError, AttributeError, ValueError, RuntimeError, TypeError) as exc:
-                logger.warning(
-                    "MXFP8 unavailable ({}); falling back to dynamic rowwise FP8.", exc
-                )
-                return cls._apply_float8_training(
-                    model, "rowwise", _filter, "rowwise fallback", config.skip_module_patterns
-                )
-        return cls._apply_float8_training(
-            model, config.fp8_recipe, _filter, config.fp8_recipe, config.skip_module_patterns
-        )
+                logger.warning("MXFP8 unavailable ({}); falling back to dynamic rowwise FP8.", exc)
+                return cls._apply_float8_training(model, "rowwise", _filter, config.skip_module_patterns)  # noqa: E501
+        return cls._apply_float8_training(model, config.fp8_recipe, _filter, config.skip_module_patterns)  # noqa: E501
 
     @staticmethod
     def _find_block_containers(model: nn.Module) -> list[tuple[str, nn.Module, bool]]:

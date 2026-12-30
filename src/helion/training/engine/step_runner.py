@@ -65,6 +65,7 @@ class StepRunner:
         self._loop_rng, self.loop_probe = random.Random(config.seed), LoopHealthProbe()
         self._diag_modules = [m for m in model.modules() if hasattr(m, "collect_diagnostics")]
         self._phase2_started = False
+        self._skipped_non_finite_steps = 0
         self._warn_if_k1_override_inactive()
 
     def _warn_k1_accum_one(self, max_loops: int, accum: int, frac: float) -> None:
@@ -395,9 +396,37 @@ class StepRunner:
         seqs = [r["diag"].get("expert_load") for r in records if r["diag"].get("expert_load")]
         return [torch.stack([s[i].detach().float() for s in seqs]).mean(dim=0) for i in range(len(seqs[0]))] if seqs else []  # noqa: E501
 
+    def _handle_non_finite_step(
+        self, step: int, g_norm: float, loss_is_finite: bool
+    ) -> None:
+        """Record, clear pending watchers, and skip optimizer step safely on non-finite updates."""
+        self._skipped_non_finite_steps += 1
+        logger.warning(
+            "Step {}: non-finite update (grad_norm={}, loss_finite={}); "
+            "skipping optimizer step (total_skipped={}).",
+            step, g_norm, loss_is_finite, self._skipped_non_finite_steps,
+        )
+        if self.histogram_watcher is not None:
+            self.histogram_watcher._before.clear()
+            self.histogram_watcher.set_active(False)
+        if not self.scaler.is_enabled():
+            self.optimizer.zero_grad(set_to_none=True)
+            return
+        if not math.isfinite(g_norm):
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
+            return
+        # Finite grads + non-finite loss: scaler.step() would still apply updates.
+        self.optimizer.zero_grad(set_to_none=True)
+        self.scaler.update(new_scale=self.scaler.get_scale() * self.scaler.get_backoff_factor())
+
     def _optimizer_step(
-        self, step: int, inspect_grads: bool | None, active_loops: int | None = None
-    ) -> tuple[dict[str, Any], float, float, float]:
+        self,
+        step: int,
+        inspect_grads: bool | None,
+        active_loops: int | None = None,
+        loss_tensors: list[Tensor] | None = None,
+    ) -> tuple[dict[str, Any], float, float, float, bool]:
         if self.scaler.is_enabled():
             self.scaler.unscale_(self.optimizer)
         probe = (step == 1) if inspect_grads is None else inspect_grads
@@ -405,16 +434,26 @@ class StepRunner:
         if self.histogram_watcher is not None and self.histogram_watcher.should_log(step):
             self.histogram_watcher.capture_pre_clip(self.model)
         clip = self.config.grad_clip_norm if self.config.grad_clip_norm > 0 else float("inf")
-        g_norm = float(torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip).item())
+        norm_t = torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip)
+        if loss_tensors:
+            loss_fin_t = torch.isfinite(torch.stack(loss_tensors)).all().to(dtype=torch.float32)
+            g_norm, loss_fin_val = torch.stack((norm_t.float(), loss_fin_t)).tolist()
+            loss_is_finite = loss_fin_val >= 0.5
+        else:
+            g_norm, loss_is_finite = float(norm_t.item()), True
+        if (not math.isfinite(g_norm)) or (not loss_is_finite):
+            self._handle_non_finite_step(step, g_norm, loss_is_finite)
+            return probe_res, g_norm, 0.0, self._last_weight_norm, True
         if step == 1 or step % 250 == 0:
             params = [p.detach() for p in self.model.parameters()]
             norms = torch._foreach_norm(params, 2.0) if params else []
             w_norm = float(torch.stack([n.float() for n in norms]).norm().item()) if norms else 0.0
             self._last_weight_norm = max(w_norm, 1e-12)
-        self.scaler.step(self.optimizer), self.scaler.update()
+        self.scaler.step(self.optimizer)
+        self.scaler.update()
         if self.histogram_watcher is not None and self.histogram_watcher.should_log(step):
             self.histogram_watcher.capture_post_step(self.model)
-        return probe_res, g_norm, min(g_norm, clip), self._last_weight_norm
+        return probe_res, g_norm, min(g_norm, clip), self._last_weight_norm, False
 
     def _lr_multiplier(self, step: int, num_loops: int | None) -> float:
         """Return depth-based and phase-rewarmup LR scaling factor for ``step``."""
@@ -550,8 +589,9 @@ class StepRunner:
             for b, w, k in zip(batches, weights, micro_loops, strict=True)
         ]
         wait_total = wait_total if callable(data_wait_seconds) else float(data_wait_seconds)
-        probe_res, grad_norm, eff_norm, weight_norm = self._optimizer_step(
-            step, inspect_grads, active_loops=num_loops
+        loss_tensors = [r["total_loss"] for r in records]
+        probe_res, grad_norm, eff_norm, weight_norm, step_skipped = self._optimizer_step(
+            step, inspect_grads, active_loops=num_loops, loss_tensors=loss_tensors
         )
         merged = self._merge_micro_records(records, step=step)
         loop_stats = self.loop_probe.inspect(self.model, merged) if merged.get("loop_act_rms") else {}  # noqa: E501
@@ -559,11 +599,18 @@ class StepRunner:
             executed = [float(k) for k in micro_loops if k is not None]
             loop_stats["active_loops"] = sum(executed) / len(executed) if executed else float(num_loops)  # noqa: E501
         update_fn = getattr(self.model, "update_router_biases", None)
-        if merged["expert_load"] and self.config.router_bias_rate > 0.0 and callable(update_fn):
+        if (
+            not step_skipped
+            and merged["expert_load"]
+            and self.config.router_bias_rate > 0.0
+            and callable(update_fn)
+        ):
             update_fn(merged["expert_load"], self.config.router_bias_rate)
         batch_outputs: dict[str, Any] = {
             **merged, **loop_stats, "domain_names": self.domain_names,
             "grad_norm": grad_norm, "update_norm": lr * eff_norm, "weight_norm": weight_norm,
+            "skipped_step": 1.0 if step_skipped else 0.0,
+            "skipped_steps_total": float(self._skipped_non_finite_steps),
             "lr": lr, "step_time_seconds": max(1e-9, time.perf_counter() - t0),
             "data_wait_seconds": wait_total, "num_active_params": self.num_params,
             "num_samples": int(merged["loss_mask"].shape[0]),

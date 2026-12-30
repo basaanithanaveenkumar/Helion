@@ -388,6 +388,12 @@ class Trainer:
                     )
                     if fp8_s:
                         tb.log_scalars(step, fp8_s)
+                elif fp8_diag is not None:
+                    watch_s = fp8_diag.watch_step(
+                        step, loss_val, batch_out, self.config.grad_clip_norm
+                    )
+                    if watch_s:
+                        tb.log_scalars(step, watch_s)
                 final_step = step
                 steps.append(step)
                 losses.append(loss_val)

@@ -299,3 +299,121 @@ def test_mx_linear_recognized_in_startup_audit_and_inspect_step() -> None:
         bad_audit = bad_diag.log_startup_audit()
     assert "adaptive_delta" in bad_audit["bad_skipped_converted"]
     assert any(lvl == "ERROR" and "converted to FP8" in msg for lvl, msg in bad_logs)
+
+
+def test_watch_step_noop_within_debug_window() -> None:
+    model = _ToyModel()
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=5, watchdog_weight_interval=1)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=10)
+    batch_out = {"grad_norm": 1.0, "skipped_step": 1.0, "skipped_steps_total": 1.0}
+
+    assert diag.watch_step(10, float("nan"), batch_out, grad_clip_norm=1.0) == {}
+    assert diag.watch_step(15, float("nan"), batch_out, grad_clip_norm=1.0) == {}
+
+
+def test_watch_step_errors_warnings_and_skips_weight_scan_off_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = _ToyModel()
+    cfg = TorchTitanFp8Config(
+        enabled=True, debug_steps=2, watchdog_weight_interval=10, fail_on_non_finite=False
+    )
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0)
+
+    measure_calls = 0
+    orig_measure = diag._measure_group
+
+    def _spy_measure(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal measure_calls
+        measure_calls += 1
+        return orig_measure(*args, **kwargs)
+
+    monkeypatch.setattr(diag, "_measure_group", _spy_measure)
+
+    with _capture_logs() as logs:
+        s3 = diag.watch_step(
+            3, 2.0, {"grad_norm": 1.0, "skipped_step": 1.0, "skipped_steps_total": 1.0}, 1.0
+        )
+        diag.watch_step(4, float("nan"), {"grad_norm": 1.0, "skipped_steps_total": 1.0}, 1.0)
+        diag.watch_step(5, 2.0, {"grad_norm": float("inf"), "skipped_steps_total": 1.0}, 1.0)
+        diag.watch_step(6, 25.0, {"grad_norm": 30.0, "skipped_steps_total": 1.0}, 1.0)
+
+    assert measure_calls == 0
+    assert s3["fp8_watchdog/skipped_steps_total"] == pytest.approx(1.0)
+    err_msgs = [msg for lvl, msg in logs if lvl == "ERROR"]
+    warn_msgs = [msg for lvl, msg in logs if lvl == "WARNING"]
+    assert len(err_msgs) >= 3
+    assert len(warn_msgs) >= 2
+
+
+def test_watch_step_scans_weights_on_interval_and_warns_or_errors() -> None:
+    model = _ToyModel()
+    cfg = TorchTitanFp8Config(
+        enabled=True, debug_steps=2, watchdog_weight_interval=5, fail_on_non_finite=False
+    )
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0)
+
+    with torch.no_grad():
+        model.proj.weight.fill_(1.5)
+    with _capture_logs() as logs_ok:
+        s5 = diag.watch_step(5, 2.0, {"grad_norm": 1.0, "skipped_steps_total": 0.0}, 1.0)
+    assert s5["fp8_watchdog/fp8_max_abs_w"] == pytest.approx(1.5)
+    assert s5["fp8_watchdog/skipped_steps_total"] == pytest.approx(0.0)
+    assert not any(lvl in ("WARNING", "ERROR") for lvl, _ in logs_ok)
+
+    with torch.no_grad():
+        model.proj.weight.fill_(250.0)
+    with _capture_logs() as logs_warn:
+        s10 = diag.watch_step(10, 2.0, {"grad_norm": 1.0, "skipped_steps_total": 0.0}, 1.0)
+    assert s10["fp8_watchdog/fp8_max_abs_w"] == pytest.approx(250.0)
+    assert any(lvl == "WARNING" for lvl, _ in logs_warn)
+
+    with torch.no_grad():
+        model.proj.weight.fill_(float("nan"))
+    with _capture_logs() as logs_err:
+        diag.watch_step(15, 2.0, {"grad_norm": 1.0, "skipped_steps_total": 0.0}, 1.0)
+    assert any(lvl == "ERROR" for lvl, _ in logs_err)
+
+
+def test_watch_step_raises_when_fail_on_non_finite_enabled() -> None:
+    model = _ToyModel()
+    cfg = TorchTitanFp8Config(
+        enabled=True, debug_steps=2, watchdog_weight_interval=5, fail_on_non_finite=True
+    )
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0)
+
+    with pytest.raises(RuntimeError):
+        diag.watch_step(3, float("nan"), {"grad_norm": 1.0}, 1.0)
+
+    with pytest.raises(RuntimeError):
+        diag.watch_step(4, 2.0, {"grad_norm": float("inf")}, 1.0)
+
+    with torch.no_grad():
+        model.proj.weight.fill_(float("nan"))
+    with pytest.raises(RuntimeError):
+        diag.watch_step(5, 2.0, {"grad_norm": 1.0}, 1.0)
+
+
+def test_inspect_step_handles_zeroed_grads_on_skipped_non_finite_grad_norm() -> None:
+    """inspect_step raises on non-finite grad_norm and suppresses spurious dead-layer warnings."""
+    model = _ToyModel()
+    model.proj.weight.grad = None
+    batch_out = {"grad_norm": float("nan"), "weight_norm": 1.0, "skipped_step": 1.0}
+
+    diag_warn = Fp8Diagnostics(
+        model,
+        TorchTitanFp8Config(enabled=True, debug_steps=5, fail_on_non_finite=False),
+        torch.device("cpu"),
+    )
+    with _capture_logs() as logs:
+        diag_warn.inspect_step(2, 2.0, batch_out, grad_clip_norm=1.0)
+    assert any(lvl == "ERROR" and "non-finite" in msg for lvl, msg in logs)
+    assert not any("fp8_zero_grad_frac=" in msg for _, msg in logs)
+
+    diag_fail = Fp8Diagnostics(
+        model,
+        TorchTitanFp8Config(enabled=True, debug_steps=5, fail_on_non_finite=True),
+        torch.device("cpu"),
+    )
+    with pytest.raises(RuntimeError, match="fail_on_non_finite"):
+        diag_fail.inspect_step(2, 2.0, batch_out, grad_clip_norm=1.0)

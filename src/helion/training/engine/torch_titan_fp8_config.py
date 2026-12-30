@@ -11,7 +11,7 @@ class TorchTitanFp8Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
-    fp8_recipe: Literal["rowwise", "mxfp8", "tensorwise"] = "rowwise"
+    fp8_recipe: Literal["rowwise", "rowwise_with_gw_hp", "mxfp8", "tensorwise"] = "rowwise"
     regional_compile: bool = True
     use_fsdp2: bool = False
     core_reshard_after_forward: bool = False
@@ -28,8 +28,10 @@ class TorchTitanFp8Config(BaseModel):
             "attn_cond",
             "ffn_cond",
             "router",
+            "output_gate",
         ]
     )
     pipeline_parallel_degree: int = Field(default=1, ge=1, le=1)
     debug_steps: int = Field(default=20, ge=0)
+    watchdog_weight_interval: int = Field(default=500, ge=0)
     fail_on_non_finite: bool = False

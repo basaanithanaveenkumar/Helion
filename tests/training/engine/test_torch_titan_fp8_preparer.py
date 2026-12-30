@@ -277,3 +277,135 @@ def test_should_convert_module_skips_already_converted_and_diagnostics_uses_effe
         toy, TorchTitanFp8Config(enabled=True, fp8_recipe="mxfp8"), torch.device("cpu")
     ).log_startup_audit()
     assert audit["fp8_recipe"] == "rowwise"
+
+
+def test_rowwise_with_gw_hp_calls_float8_config_and_convert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fp8_recipe='rowwise_with_gw_hp' calls Float8LinearConfig.from_recipe_name and convert."""
+    import sys
+    import types
+
+    calls: dict[str, object] = {}
+
+    class _FakeFloat8Config:
+        @classmethod
+        def from_recipe_name(cls, name: str) -> object:
+            calls["recipe_name"] = name
+            return ("float8_cfg", name)
+
+    def _fake_convert_to_float8_training(
+        model: nn.Module, *, config: object = None, module_filter_fn=None  # type: ignore[no-untyped-def]
+    ) -> nn.Module:
+        calls["convert_cfg"] = config
+        calls["filter_fn"] = module_filter_fn
+        return model
+
+    fake_float8_mod = types.ModuleType("torchao.float8")
+    fake_float8_mod.Float8LinearConfig = _FakeFloat8Config  # type: ignore[attr-defined]
+    fake_float8_mod.convert_to_float8_training = _fake_convert_to_float8_training  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torchao.float8", fake_float8_mod)
+
+    model = _TinyLooped()
+    cfg = TorchTitanFp8Config(
+        enabled=True,
+        fp8_recipe="rowwise_with_gw_hp",
+        regional_compile=False,
+        use_fsdp2=False,
+    )
+    TorchTitanFp8Preparer.prepare(model, cfg)
+
+    assert calls["recipe_name"] == "rowwise_with_gw_hp"
+    assert calls["convert_cfg"] == ("float8_cfg", "rowwise_with_gw_hp")
+    assert calls["filter_fn"] is not None
+    assert getattr(model, "_helion_fp8_recipe", None) == "rowwise_with_gw_hp"
+
+
+@pytest.mark.parametrize("exc_cls", [ValueError, KeyError, AttributeError])
+def test_rowwise_with_gw_hp_falls_back_to_rowwise_with_warning(
+    monkeypatch: pytest.MonkeyPatch, exc_cls: type[Exception]
+) -> None:
+    """Falls back to 'rowwise' with WARNING when from_recipe_name('rowwise_with_gw_hp') fails."""
+    import sys
+    import types
+
+    from loguru import logger
+
+    warnings: list[str] = []
+    sink_id = logger.add(
+        lambda msg: warnings.append(msg.record["message"])
+        if msg.record["level"].name == "WARNING"
+        else None,
+        level="WARNING",
+    )
+    convert_cfgs: list[object] = []
+
+    class _FakeFloat8Config:
+        @classmethod
+        def from_recipe_name(cls, name: str) -> object:
+            if name == "rowwise_with_gw_hp":
+                raise exc_cls("unsupported recipe")
+            return ("float8_cfg", name)
+
+    def _fake_convert_to_float8_training(
+        model: nn.Module, *, config: object = None, module_filter_fn=None  # type: ignore[no-untyped-def]
+    ) -> nn.Module:
+        convert_cfgs.append(config)
+        return model
+
+    fake_float8_mod = types.ModuleType("torchao.float8")
+    fake_float8_mod.Float8LinearConfig = _FakeFloat8Config  # type: ignore[attr-defined]
+    fake_float8_mod.convert_to_float8_training = _fake_convert_to_float8_training  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torchao.float8", fake_float8_mod)
+
+    try:
+        model = _TinyLooped()
+        cfg = TorchTitanFp8Config(
+            enabled=True,
+            fp8_recipe="rowwise_with_gw_hp",
+            regional_compile=False,
+            use_fsdp2=False,
+        )
+        TorchTitanFp8Preparer.prepare(model, cfg)
+    finally:
+        logger.remove(sink_id)
+
+    assert convert_cfgs == [("float8_cfg", "rowwise")]
+    assert len(warnings) >= 1
+    assert getattr(model, "_helion_fp8_recipe", None) == "rowwise"
+
+
+def test_rowwise_with_gw_hp_raises_runtime_error_when_torchao_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Still raises RuntimeError when torchao itself cannot be imported."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "torchao", None)
+    monkeypatch.setitem(sys.modules, "torchao.float8", None)
+
+    model = _TinyLooped()
+    cfg = TorchTitanFp8Config(
+        enabled=True,
+        fp8_recipe="rowwise_with_gw_hp",
+        regional_compile=False,
+        use_fsdp2=False,
+    )
+    with pytest.raises(RuntimeError):
+        TorchTitanFp8Preparer.prepare(model, cfg)
+
+
+def test_should_convert_module_skips_output_gate_and_rtx_pro_6000_patterns() -> None:
+    """Default patterns skip output_gate; RTX PRO 6000 patterns skip prelude.g0.0 and coda.g2.1."""
+    lin = nn.Linear(8, 8)
+    check = TorchTitanFp8Preparer.should_convert_module
+    default_patterns = TorchTitanFp8Config(enabled=True).skip_module_patterns
+
+    assert check("core.block.0.attn.output_gate", lin, default_patterns) is False
+    assert check("output_gate", lin, default_patterns) is False
+
+    rtx_patterns = [*default_patterns, "prelude.g0", "coda.g2"]
+    assert check("core.block.0.attn.output_gate", lin, rtx_patterns) is False
+    assert check("prelude.g0.0", lin, rtx_patterns) is False
+    assert check("coda.g2.1", lin, rtx_patterns) is False
+    assert check("core.block.0.attn.qkv_projection", lin, rtx_patterns) is True
