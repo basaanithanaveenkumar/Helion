@@ -78,9 +78,12 @@ def test_muon_builder_partitions_hidden_heads_and_1d_params() -> None:
     muon_group, decay_group, nodecay_group = opt.param_groups
     assert muon_group["use_muon"] is True
     assert muon_group["lr"] == 0.02
+    assert muon_group["lr_scale"] == pytest.approx(1.0)
     assert decay_group["use_muon"] is False
+    assert decay_group["lr_scale"] == pytest.approx(3e-4 / 0.02)
     assert decay_group["weight_decay"] == 0.05
     assert nodecay_group["use_muon"] is False
+    assert nodecay_group["lr_scale"] == pytest.approx(3e-4 / 0.02)
     assert nodecay_group["weight_decay"] == 0.0
 
     muon_ids = {id(p) for p in muon_group["params"]}

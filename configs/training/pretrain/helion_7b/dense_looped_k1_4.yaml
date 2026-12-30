@@ -38,6 +38,7 @@ training:
   schedule:
     type: wsd
     warmup_fraction: 0.01
+    warmup_steps: 2000
     decay_type: minus_sqrt
     decay_fraction: 0.15
     min_lr_ratio: 0.01

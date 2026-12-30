@@ -578,3 +578,33 @@ def test_7b_fp8_non_looped_config_and_launch_scripts() -> None:
         assert "torchao" in text, str(script_path)
         assert "helion-train" in text, str(script_path)
         assert "SKIP_DEPS" in text, str(script_path)
+
+
+def test_rolling_cache_wsd_pretrain_configs_have_explicit_warmup_steps() -> None:
+    """All 55 open-ended rolling-cache WSD pretrain configs set warmup_steps=2000."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    runner = RecipeRunner()
+    scales = (
+        "helion_1b",
+        "helion_2b",
+        "helion_5b",
+        "helion_7b",
+        "helion_8b",
+        "helion_8b_looped",
+    )
+    matched_paths: list[Path] = []
+    for scale in scales:
+        for path in sorted(Path(f"configs/training/pretrain/{scale}").glob("*.yaml")):
+            if path.name == "wsd_micro_anneal.yaml":
+                continue
+            raw = runner.load_recipe(str(path))
+            cfg = TrainConfig(**raw["training"])
+            if cfg.max_steps is not None:
+                continue
+            if cfg.schedule is None or cfg.schedule.get("type") != "wsd":
+                continue
+            matched_paths.append(path)
+            assert cfg.schedule.get("warmup_steps") == 2000, str(path)
+
+    assert len(matched_paths) == 55

@@ -67,21 +67,24 @@ class MuonBuilder:
                 decay_params.append(param)
             else:
                 nodecay_params.append(param)
+        adamw_scale = self.adamw_lr / self.lr
         groups = []
         if muon_params:
             groups.append({
-                "params": muon_params, "use_muon": True, "lr": self.lr,
+                "params": muon_params, "use_muon": True, "lr": self.lr, "lr_scale": 1.0,
                 "momentum": self.momentum, "nesterov": self.nesterov,
                 "ns_steps": self.ns_steps, "weight_decay": self.weight_decay,
             })
         if decay_params:
             groups.append({
                 "params": decay_params, "use_muon": False, "lr": self.adamw_lr,
+                "lr_scale": adamw_scale,
                 "weight_decay": self.weight_decay, "betas": self.betas, "eps": self.eps,
             })
         if nodecay_params:
             groups.append({
                 "params": nodecay_params, "use_muon": False, "lr": self.adamw_lr,
+                "lr_scale": adamw_scale,
                 "weight_decay": 0.0, "betas": self.betas, "eps": self.eps,
             })
         if not groups:
