@@ -491,7 +491,7 @@ def test_step_runner_ensure_these_k_everystep_single_guarantees_and_rotates(
 
 
 def test_step_runner_ensure_these_k_everystep_multi_guarantees_rotates_and_caps() -> None:
-    """ensure_these_k_everystep=[1, 2] guarantees both at accum=4 and caps at accum-1."""
+    """ensure_these_k_everystep=[1, 2] guarantees both at accum=4 and fills all slots at accum=2."""
     model = _build_tiny_model()
     model.max_loops = 8  # type: ignore[assignment]
     cfg4 = TrainConfig(
@@ -522,10 +522,138 @@ def test_step_runner_ensure_these_k_everystep_multi_guarantees_rotates_and_caps(
         ensure_these_k_everystep=[1, 2],
     )
     runner2 = _make_runner(model, cfg2)
+    perms: set[tuple[int, ...]] = set()
     for step in range(1, 21):
         loops = [runner2._microbatch_loops(step, idx, 2, 8) for idx in range(2)]
-        assert loops.count(8) == 1
+        assert sorted(loops) == [1, 2]
+        perms.add(tuple(loops))
+    assert perms == {(1, 2), (2, 1)}
+
+
+@pytest.mark.parametrize("grad_accum", [2, 4, 8])
+def test_step_runner_full_set_shuffled_uncorrelated_with_domains(grad_accum: int) -> None:
+    """Full-set ensure_these_k_everystep shuffles equally and decorrelates domains for any accum."""
+    model = _build_tiny_model()
+    model.max_loops = 8  # type: ignore[assignment]
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=200,
+        grad_accum_steps=grad_accum,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        mixed_depth_loop_choices=[1, 2, 4, 8],
+        mixed_depth_k1_override_fraction=0.0,
+        ensure_these_k_everystep=[1, 2, 4, 8],
+        seed=42,
+    )
+    warnings = _capture_init_warnings(cfg)
+    if grad_accum == 2:
+        assert len(warnings) == 1 and "shuffled bag" in warnings[0]
+    else:
+        assert warnings == []
+
+    runner = _make_runner(model, cfg)
+    runner_repeat = _make_runner(model, cfg)
+    domains = ("english", "code", "math")
+    depths = (1, 2, 4, 8)
+    perms: set[tuple[int, ...]] = set()
+    k_counts: dict[int, int] = {k: 0 for k in depths}
+    domain_counts: dict[int, dict[str, int]] = {k: {d: 0 for d in domains} for k in depths}
+    slot_counts: dict[int, dict[int, int]] = {k: {s: 0 for s in range(grad_accum)} for k in depths}
+    step_plans: list[list[int]] = []
+
+    for step in range(1, 201):
+        loops = [runner._microbatch_loops(step, idx, grad_accum, 8) for idx in range(grad_accum)]
+        repeat = [
+            runner_repeat._microbatch_loops(step, idx, grad_accum, 8) for idx in range(grad_accum)
+        ]
+        assert loops == repeat
+        step_plans.append(loops)
+        perms.add(tuple(loops))
+        if grad_accum == 2:
+            assert len(set(loops)) == 2
+        elif grad_accum == 4:
+            assert sorted(loops) == [1, 2, 4, 8]
+        else:
+            assert sorted(loops) == [1, 1, 2, 2, 4, 4, 8, 8]
+        for idx, k in enumerate(loops):
+            k_counts[k] += 1
+            domain_counts[k][domains[(step * grad_accum + idx) % 3]] += 1
+            slot_counts[k][idx] += 1
+
+    if grad_accum == 2:
+        for i in range(0, 200, 2):
+            assert sorted(step_plans[i] + step_plans[i + 1]) == [1, 2, 4, 8]
+    elif grad_accum == 8:
+        assert any(sorted(p[:4]) != [1, 2, 4, 8] for p in step_plans)
+
+    assert len(perms) >= (8 if grad_accum == 2 else 10)
+    expected_per_k = (200 * grad_accum) // 4
+    min_domain = int(0.6 * (expected_per_k / 3.0))
+    for k in depths:
+        assert k_counts[k] == expected_per_k
+        for d in domains:
+            assert domain_counts[k][d] >= min_domain, (
+                f"accum={grad_accum} k={k} domain={d} count={domain_counts[k][d]}"
+            )
+        for slot in range(grad_accum):
+            assert slot_counts[k][slot] > 0, f"accum={grad_accum} k={k} missed slot={slot}"
+
+
+@pytest.mark.parametrize("grad_accum", [2, 4, 8])
+def test_step_runner_anchor_k1_with_choice_bag_across_accum(grad_accum: int) -> None:
+    """Anchor k=1 + shuffled choice bag [2, 4, 8] balances depths, domains, and slots."""
+    model = _build_tiny_model()
+    model.max_loops = 8  # type: ignore[assignment]
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=180,
+        grad_accum_steps=grad_accum,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        mixed_depth_loop_choices=[2, 4, 8],
+        mixed_depth_k1_override_fraction=0.0,
+        ensure_these_k_everystep=[1],
+        seed=42,
+    )
+    runner = _make_runner(model, cfg)
+    runner_repeat = _make_runner(model, cfg)
+    domains = ("english", "code", "math")
+    depths = (1, 2, 4, 8)
+    k_counts: dict[int, int] = {k: 0 for k in depths}
+    domain_counts: dict[int, dict[str, int]] = {k: {d: 0 for d in domains} for k in depths}
+    slot_counts: dict[int, dict[int, int]] = {k: {s: 0 for s in range(grad_accum)} for k in depths}
+
+    for step in range(1, 181):
+        loops = [runner._microbatch_loops(step, idx, grad_accum, 8) for idx in range(grad_accum)]
+        repeat = [
+            runner_repeat._microbatch_loops(step, idx, grad_accum, 8) for idx in range(grad_accum)
+        ]
+        assert loops == repeat
         assert loops.count(1) == 1
+        if grad_accum == 4:
+            assert sorted(loops) == [1, 2, 4, 8]
+        elif grad_accum == 8:
+            for choice in (2, 4, 8):
+                assert loops.count(choice) in (1, 2, 3)
+        for idx, k in enumerate(loops):
+            k_counts[k] += 1
+            domain_counts[k][domains[(step * grad_accum + idx) % 3]] += 1
+            slot_counts[k][idx] += 1
+
+    assert k_counts[1] == 180
+    expected_choice = (180 * (grad_accum - 1)) // 3
+    for choice in (2, 4, 8):
+        assert k_counts[choice] == expected_choice
+
+    for k in depths:
+        min_domain = int(0.6 * (k_counts[k] / 3.0))
+        for d in domains:
+            assert domain_counts[k][d] >= min_domain, (
+                f"accum={grad_accum} k={k} domain={d} count={domain_counts[k][d]}"
+            )
+        for slot in range(grad_accum):
+            assert slot_counts[k][slot] > 0, f"accum={grad_accum} k={k} missed slot={slot}"
 
 
 def _capture_init_warnings(cfg: TrainConfig) -> list[str]:
