@@ -37,7 +37,7 @@
 <li><strong>Selective FP8 conversion:</strong> Only the <strong><code>266</code> large fused token-mixing <code>nn.Linear</code> GEMMs</strong> (<code>6.034B</code> params — matching Muon&#x27;s parameter group 1-to-1) use dynamic <strong><code>rowwise</code></strong> FP8 scaling (<code>mxfp8</code> also selectable on SM120).</li>
 <li><strong>512 sensitive <code>nn.Linear</code> layers stay in high precision:</strong> <code>embed</code>, <code>lm_head</code>, <code>norm</code>, <code>loop_conditioner</code>, <code>entry_modulation</code>, <code>adaptive_delta</code>, <code>elr_modulator</code>, <code>attn_cond</code>, <code>ffn_cond</code>, and <code>router</code> are automatically skipped.</li>
 <li><strong>FP32 master weights + <code>muon_8bit</code>:</strong> Keeps static VRAM at <strong><code>~61.8 GB</code></strong> with <strong><code>~34.2 GB</code> activation headroom</strong> on a 96 GB RTX PRO 6000 (vs <code>~84.4 GB</code> static / only <code>~11.6 GB</code> headroom with full FP32 <code>muon</code>).</li>
-<li><strong>Safe compile order:</strong> <code>torchao</code> FP8 conversion runs <em>first</em>, then regional <code>torch.compile</code> compiles <code>prelude</code>, <code>core.block</code> (not <code>ElrLoopRunner</code>), and <code>coda</code> once across all <code>k = 1..8</code>.</li>
+<li><strong>Safe compile order:</strong> <code>torchao</code> FP8 conversion runs <em>first</em>, then <code>torch.compile</code> compiles every attention and SwiGLU leaf in place. Compiling whole <code>prelude</code> / <code>core.block</code> / <code>coda</code> stages hit <code>torch._dynamo</code> <code>recompile_limit (8)</code> because gradient checkpointing breaks the graph at every layer; leaf compile needs only one recompile (SWA-1024 vs SWA-2048) on a checkpointed <code>k = 1, 2, 4</code> CPU run instead of 8.</li>
 <li><strong>Zero-overhead <code>Fp8Diagnostics</code>:</strong> Audits every converted/skipped module at startup and monitors weights, gradients, <code>elr_max_abs_w</code>, <code>grad_to_weight_ratio</code>, <code>zero_grad_frac</code>, and peak VRAM for the first <strong><code>20</code> steps</strong>, then disables itself completely.</li>
 <li><strong>One-command launchers:</strong> <code>./scripts/fp8_7B_looped.sh</code> and <code>./scripts/fp8_7B_non_looped.sh</code> auto-install <code>torchao</code>, <code>flash-attn-4</code> (CUDA 12/13 aware), and <code>cut-cross-entropy</code> using <code>export UV_NO_SYNC=1</code> + <code>--no-sync</code>.</li>
 </ul>
@@ -55,10 +55,10 @@
 <h2 id="pipeline-order-96-gb-vram-budget">Pipeline Order &amp; 96 GB VRAM Budget</h2>
 <div class="mermaid">flowchart LR
     A[&quot;1. Build 56L Option C model (fused QKV + gate_up)&quot;] --&gt; B[&quot;2. torchao dynamic FP8 (rowwise) on 266 GEMMs&quot;]
-    B --&gt; C[&quot;3. Regional compile: prelude, core.block, coda&quot;]
+    B --&gt; C[&quot;3. Leaf compile: attention + SwiGLU modules&quot;]
     C --&gt; D[&quot;4. Fp8Diagnostics audit + steps 1..20 checks&quot;]
     D --&gt; E[&quot;5. StepRunner: k=1 (1..20k) -&gt; [1] + [2,4,6,8]&quot;]</div>
-<p><em>Caption: Strict initialization order guarantees FP8 scaling kernels are fused inside TorchInductor graphs, <code>core.block</code> compiles once across <code>k = 1..8</code>, and <code>Fp8Diagnostics</code> catches any silent conversion bug before step 21.</em></p>
+<p><em>Caption: Strict initialization order guarantees FP8 scaling kernels are fused inside TorchInductor graphs, compiled leaves are reused across all <code>k = 1..8</code> loops, and <code>Fp8Diagnostics</code> catches any silent conversion bug before step 21.</em></p>
 <table><thead><tr><th>Component (<code>6.785B</code> Dense Looped)</th><th>Dynamic FP8 + <code>muon_8bit</code></th><th>Dynamic FP8 + full FP32 <code>muon</code></th></tr></thead><tbody>
 <tr><td>FP32 master weights (<code>pure_bf16: false</code>)</td><td><code>27.14 GB</code></td><td><code>27.14 GB</code></td></tr>
 <tr><td>FP32 gradients</td><td><code>27.14 GB</code></td><td><code>27.14 GB</code></td></tr>
@@ -104,6 +104,7 @@ SKIP_DEPS=1 ./scripts/fp8_7B_looped.sh</code></pre>
 <ul>
 <li><strong>No measured SM120 tok/s speedup yet:</strong> The structural audit, <code>Float8Linear</code> skip invariants, <code>muon_8bit</code> routing, and SM120 Triton TTIR compilation are verified; steady-state RTX PRO 6000 Blackwell throughput vs BF16 will be added once the live run completes its initial window.</li>
 <li><strong>No static VRAM savings:</strong> Dynamic <code>torchao</code> FP8 accelerates GEMMs while preserving FP32 master weights/grads for stability.</li>
+<li><strong><code>cut-cross-entropy</code> 25.1.1 has no <code>return_lse</code>:</strong> for z-loss, Helion rebuilds the exact log-sum-exp as <code>nll + h·W[y]</code> so the fast CCE kernel stays in use (gradients verified against the exact tiled path on CPU; not yet timed on SM120).</li>
 <li><strong>MoE experts remain BF16:</strong> Expert FFNs inside <code>DeepSeekMoE</code> are not yet fused; the current RTX PRO 6000 FP8 configs target 7B Dense (looped and non-looped).</li>
 </ul>
       <nav class="post-nav" aria-label="Post navigation"><a href="../fp8_training_standard/">← FP8 Standard Training with Transformer Engine De</a><a href="../fused_projections_fp8_and_delayed_elr/">Fused `gate_up` SwiGLU, Fused `QKV`, RTX PRO 600 →</a></nav>

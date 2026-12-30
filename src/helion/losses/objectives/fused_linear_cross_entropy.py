@@ -64,6 +64,7 @@ class FusedLinearCrossEntropy(nn.Module):
         self.chunk_size = chunk_size
         self.prefer_cce = prefer_cce
         self._cce_disabled = False
+        self._cce_has_lse: bool | None = None  # None = untested, False = rebuild lse from nll
 
     def _tile_sums(
         self, h_chunk: Tensor, weight: Tensor, y_chunk: Tensor, w_chunk: Tensor
@@ -129,6 +130,38 @@ class FusedLinearCrossEntropy(nn.Module):
             "num_errors": err_total.detach(),
         }
 
+    def _target_logits(self, hidden_states: Tensor, weight: Tensor, labels: Tensor) -> Tensor:
+        """Return the exact target logit ``h_t . W[y_t]`` per token in float32 (no full logits)."""
+        dim = hidden_states.shape[-1]
+        flat_h = hidden_states.reshape(-1, dim).float()  # (N, D)
+        safe_y = labels.long().reshape(-1).clamp(min=0)  # (N,)
+        w_rows = weight[safe_y].float()  # (N, D) gathered head rows
+        return (flat_h * w_rows).sum(dim=-1).view(labels.shape)  # (B, T)
+
+    def _call_cce(
+        self, cce_fn: Callable[..., Any], hidden_states: Tensor, weight: Tensor, labels: Tensor,
+        want_lse: bool,
+    ) -> tuple[Tensor, Tensor | None]:
+        """Call CCE for per-token NLL; request ``return_lse`` only when supported and needed."""
+        dim = hidden_states.shape[-1]
+        args = (hidden_states.reshape(-1, dim), weight, labels.long().reshape(-1))  # (N, D)
+        kwargs: dict[str, Any] = {"ignore_index": self.ignore_index, "reduction": "none"}
+        if want_lse and self._cce_has_lse is not False:
+            try:
+                nll, lse = cce_fn(*args, **kwargs, return_lse=True)
+                self._cce_has_lse = True
+                return nll, lse
+            except TypeError as exc:
+                if "return_lse" not in str(exc):
+                    raise
+                # cut-cross-entropy <= 25.1.1 has no return_lse; rebuild lse = nll + target logit.
+                logger.info(
+                    "cut-cross-entropy has no return_lse; reconstructing lse = nll + target "
+                    "logit so z-loss keeps the fast CCE kernel."
+                )
+                self._cce_has_lse = False
+        return cce_fn(*args, **kwargs), None
+
     def _forward_cce(
         self,
         cce_fn: Callable[..., Any],
@@ -138,29 +171,16 @@ class FusedLinearCrossEntropy(nn.Module):
         z_loss_coeff: float,
     ) -> dict[str, Tensor | None] | None:
         """Run cut-cross-entropy; return ``None`` (and disable it) if z-loss grads would be lost."""
-        batch_size, seq_len, dim = hidden_states.shape
+        batch_size, seq_len, _ = hidden_states.shape
         valid = (labels != self.ignore_index).float()  # (B, T)
         # Step 1: per-token NLL (and LSE when z-loss needs it) from the SRAM kernel.
-        cce_args = (hidden_states.reshape(-1, dim), weight, labels.long().reshape(-1))  # (N, D)
-        cce_kwargs: dict[str, Any] = {"ignore_index": self.ignore_index, "reduction": "none"}
-        lse: Tensor | None = None
-        try:
-            if z_loss_coeff > 0.0:
-                nll, lse = cce_fn(*cce_args, **cce_kwargs, return_lse=True)
-            else:
-                nll = cce_fn(*cce_args, **cce_kwargs)
-        except TypeError as exc:
-            # Older cut-cross-entropy releases do not accept ``return_lse``; use the exact
-            # tiled path instead of crashing so z-loss stays correct.
-            if "return_lse" not in str(exc):
-                raise
-            logger.warning(
-                "Installed cut-cross-entropy does not support return_lse; using the exact "
-                "tiled linear CE path for z-loss."
-            )
-            self._cce_disabled = True
-            return None
-        nll = nll.float().view(batch_size, seq_len) * valid  # (B, T)
+        want_lse = z_loss_coeff > 0.0
+        raw_nll, lse = self._call_cce(cce_fn, hidden_states, weight, labels, want_lse)
+        raw_nll = raw_nll.float().view(batch_size, seq_len)  # (B, T)
+        if want_lse and lse is None:
+            # Exact identity: nll = lse - z_y  =>  lse = nll + z_y (gradients flow through both).
+            lse = raw_nll + self._target_logits(hidden_states, weight, labels)  # (B, T)
+        nll = raw_nll * valid  # (B, T)
         if lse is not None:
             lse = lse.float().view(batch_size, seq_len)  # (B, T)
         if (

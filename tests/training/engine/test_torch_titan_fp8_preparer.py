@@ -1,5 +1,6 @@
 """Unit tests for ``TorchTitanFp8Preparer``."""
 
+import pytest
 import torch.nn as nn
 
 from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
@@ -112,3 +113,20 @@ def test_model_preparer_defers_compile_when_torch_titan_fp8_regional_compile_ena
     )
     ModelPreparer.prepare(_TinyLooped(), cfg, torch.device("cpu"))
     assert called is False
+
+
+def test_regional_compile_uses_leaves_and_falls_back_to_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regional compile prefers attention/SwiGLU leaves; block compile only when none exist."""
+    from helion.training.engine import torch_titan_fp8_preparer as prep_mod
+
+    cfg = TorchTitanFp8Config(enabled=True, regional_compile=True)
+    monkeypatch.setattr(prep_mod.CompileTargets, "compile_leaves", staticmethod(lambda _m: 5))
+    assert TorchTitanFp8Preparer._apply_regional_compile(_TinyLooped(), cfg) == 5
+
+    compiled: list[str] = []
+    monkeypatch.setattr(prep_mod.CompileTargets, "compile_leaves", staticmethod(lambda _m: 0))
+    monkeypatch.setattr(nn.Module, "compile", lambda self, *a, **k: compiled.append("x"))
+    assert TorchTitanFp8Preparer._apply_regional_compile(_TinyLooped(), cfg) == 3
+    assert len(compiled) == 3
