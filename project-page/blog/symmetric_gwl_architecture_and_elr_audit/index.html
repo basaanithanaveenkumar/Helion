@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Symmetric 15+30+15 `G/W/L` Architecture &amp; Honest ELR/Koi-4B Audit · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/symmetric_gwl_architecture_and_elr_audit.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · TRAIN</p>
+    <h1>Symmetric 15+30+15 `G/W/L` Architecture &amp; Honest ELR/Koi-4B Audit</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Symmetric 15+30+15 `G/W/L` Architecture &amp; Honest ELR/Koi-4B Audit" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-design-principles">How &amp; Design Principles</a></li><li><a href="#honest-elr-koi-4b-audit-700m-vs-7b-vs-8b">Honest ELR / Koi-4B Audit (700m vs 7b vs 8b)</a></li><li><a href="#limits-open-questions">Limits &amp; Open Questions</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>A language model needs two different kinds of attention: <strong>local attention</strong> (fast, cheap, great at syntax and nearby words) and <strong>global attention</strong> (reads the whole 8,192-token context so distant facts and definitions connect). When those layers are stacked naively, long sequences either lose global context between local blocks or pay too much memory for full attention everywhere.</p>
+<p>In Elastic-Loop Recurrent (ELR) models, we also want <strong>one checkpoint</strong> that runs cleanly at <code>k = 1</code> loop (matching a standard 60-layer model) and improves steadily at <code>k = 2, 4, 8</code> loops — without breaking the 1-loop baseline.</p>
+<h2 id="what">What</h2>
+<p>Helion&#x27;s <strong>7B family</strong> (all 10 dense + MoE 17E models) and <strong>8B dense family</strong> (all 5 models) now use a symmetric <strong>60-layer (<code>15 + 30 + 15</code>)</strong> hybrid attention stack:</p>
+<ul>
+<li><strong><code>PRELUDE (15)</code>:</strong> <code>G G | W L L L L W | G | W L L L W | G</code></li>
+<li><strong><code>CORE (30)</code>:</strong> <code>G | W L L L L W | G | W L L L L W | G | W L L L L W | G | W L L L L L W | G</code></li>
+<li><strong><code>CODA (15)</code>:</strong> <code>G | W L L L W | G | W L L L L W | G G</code></li>
+</ul>
+<p>where <strong><code>G</code></strong> = full Grouped-Query Attention (GQA, full 8K context), <strong><code>W</code></strong> = Sliding Window Attention with window <code>2048</code> (SWA-2048), and <strong><code>L</code></strong> = Sliding Window Attention with window <code>1024</code> (SWA-1024).</p>
+<p>All <strong>15</strong> models validated on <code>meta</code> device with exact <code>G/W/L</code> sequences and exact <code>ElrSublayerModulator</code> counts (<strong><code>0</code> in Prelude, <code>30</code> in Core, <code>15</code> in Coda</strong> on looped variants):</p>
+<table><thead><tr><th>Model Family</th><th>Non-Looped Unique Params</th><th>ELR Looped Unique Params</th><th>FFN / Experts</th></tr></thead><tbody>
+<tr><td><code>helion_7b/dense*</code></td><td><code>6.886B</code></td><td><code>7.121B</code></td><td>SwiGLU <code>8192</code></td></tr>
+<tr><td><code>helion_7b/moe_e17*</code></td><td><code>6.764B</code></td><td><code>6.998B</code></td><td>Edge <code>6144</code> + Core <code>1+16</code> (<code>top_k=2</code>, <code>d_exp=576</code>)</td></tr>
+<tr><td><code>helion_8b/dense*</code></td><td><code>7.453B</code></td><td><code>7.687B</code></td><td>SwiGLU <code>9216</code></td></tr>
+</tbody></table>
+<p><em>(The 80-layer <code>helion_8b/moe_e17</em></code> family was intentionally left unchanged at <code>20 + 40 + 20</code>.)*</p>
+<p>A tiny CPU end-to-end test (<code>model_dim=32</code>, full <code>15 + 30 + 15</code> topology, <code>entry_shift=True</code>) verified <strong>step-0 zero-init identity</strong> across <code>k = 1, 4, 8</code> (<code>atol=1e-5</code>), <strong>pairwise distinct logits</strong> across <code>k = 1, 2, 4, 8</code> once perturbed, and <strong>finite non-zero gradients</strong> across <code>loop_conditioner</code>, <code>entry_modulation</code> (<code>scale</code>, <code>shift</code>, <code>reinject</code>), <code>adaptive_delta</code> (<code>w_beta</code>, <code>gamma</code>, <code>exit_gate</code>), <code>core</code> modulators, and <code>coda</code> modulators (<code>16 passed in 5.63s</code>).</p>
+<hr>
+<h2 id="how-design-principles">How &amp; Design Principles</h2>
+<p>Think of each <code>| W L L L L W |</code> group as a <strong>local funnel</strong> bounded by <strong>global anchors (<code>G</code>)</strong>:</p>
+<ol>
+<li><strong>Global bookends (<code>G G</code> at start and end).</strong> Tokens first mix across the full sequence immediately after embedding (<code>G G</code> in Prelude) and do a final full-context synthesis right before predicting logits (<code>G G</code> in Coda).</li>
+<li><strong>Exact Prelude/Coda mirror symmetry.</strong> Prelude (<code>2 + 6 + 1 + 5 + 1 = 15L</code>) and Coda (<code>1 + 5 + 1 + 6 + 2 = 15L</code>) are palindromes of each other, giving balanced capacity for feature extraction before looping and decoding after looping.</li>
+<li><strong>SWA-2048 brackets around SWA-1024 cores.</strong> Each window transition steps smoothly from global (<code>G</code>) → medium (<code>W</code>, 2048) → tight local (<code>L</code>, 1024) → medium (<code>W</code>, 2048) → global (<code>G</code>), so local layers refine high-frequency syntax while global anchors propagate distant facts.</li>
+<li><strong>50% looped Core (<code>15 + 30 + 15</code>).</strong> Half the unique layers sit inside the shared recurrent block (<code>core_block</code>). At <code>k = 1</code>, every unique layer executes once (<code>60L</code>). At <code>k = 2 / 4 / 8</code>, total executed depth scales to <strong><code>90L / 150L / 270L</code></strong> with zero extra parameters.</li>
+<li><strong>Unconditioned Prelude, conditioned Core &amp; Coda.</strong> <code>prelude</code> produces the clean anchor <code>h_in</code>. Each loop pass <code>i</code> in <code>core</code> receives <code>c_i</code> from <code>(i/k, k/K)</code>. <code>coda</code> receives the final loop&#x27;s conditioning vector <code>c_last = (1, k/K)</code> so decoding knows how much refinement occurred.</li>
+<li><strong>Zero-initialized ELR &amp; Adaptive-Delta.</strong> <code>scale</code>, <code>shift</code>, <code>out</code>, <code>gate</code>, <code>reinject</code>, and <code>exit_gate</code> all start at zero — guaranteeing loops <code>2..k</code> are exact no-ops at step 0 and never shock a 1-loop checkpoint.</li>
+</ol>
+<div class="mermaid">flowchart TD
+    EMB[&quot;Token Embedding (65,536 x 3072)&quot;] --&gt; PRE[&quot;PRELUDE (15L, unconditioned): G G | W L L L L W | G | W L L L W | G&quot;]
+    PRE --&gt;|&quot;anchor h_in&quot;| ENTRY[&quot;EntryModulation (loop 1: 2*h_in; loop i&gt;=2: RMSNorm + scale + shift + reinject)&quot;]
+    ENTRY --&gt; CORE[&quot;CORE (30L, AdaLN c_i): G | W L L L L W | G | W L L L L W | G | W L L L L W | G | W L L L L L W | G&quot;]
+    CORE --&gt; DELTA[&quot;AdaptiveDeltaUpdate: s_i = s_{i-1} + (pi_i + exit_gate(c_i)) * beta_i * (r_i - s_{i-1})&quot;]
+    DELTA --&gt;|&quot;repeat k times&quot;| ENTRY
+    DELTA --&gt;|&quot;c_last = (1, k/K)&quot;| CODA[&quot;CODA (15L, conditioned): G | W L L L W | G | W L L L L W | G G&quot;]
+    CODA --&gt; HEAD[&quot;Final RMSNorm + Untied LM Head (3072 x 65,536)&quot;]</div>
+<p><em>Caption: Every dense and MoE 17E 7B model (plus 8B dense) executes this exact 15+30+15 symmetric stack. At <code>k = 1</code>, total depth is 60L; at <code>k = 8</code>, the core loops 8 times for 270 effective layers.</em></p>
+<hr>
+<h2 id="honest-elr-koi-4b-audit-700m-vs-7b-vs-8b">Honest ELR / Koi-4B Audit (<code>700m</code> vs <code>7b</code> vs <code>8b</code>)</h2>
+<table><thead><tr><th>ELR / Koi-4B Methodology</th><th><code>700m</code></th><th><code>7b</code></th><th><code>8b</code></th><th>Notes</th></tr></thead><tbody>
+<tr><td>Three-Block Partitioning (<code>prelude + core + coda</code>)</td><td>Yes (<code>4+9+4</code>)</td><td><strong>Yes (<code>15+30+15</code> G/W/L)</strong></td><td><strong>Yes (<code>15+30+15</code> dense; <code>20+40+20</code> MoE)</strong></td><td>Exact 50% looped core on 7B &amp; 8B</td></tr>
+<tr><td>Adaptive-Delta State Update</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Built into <code>ElrLoopRunner</code></td></tr>
+<tr><td>Zero-Init Loop Conditioning (<code>LoopConditioner</code> + <code>ElrSublayerModulator</code>)</td><td>Partial</td><td><strong>Yes (<code>entry_shift: true</code>)</strong></td><td>Dense: <strong>Yes</strong> / MoE: Partial</td><td><code>700m</code> &amp; <code>8b MoE</code> do not yet set <code>entry_shift: true</code></td></tr>
+<tr><td>Within-Step <code>k = 1</code> Gradient Mixing</td><td>Yes (<code>ensure_these_k_everystep: [1]</code>)</td><td><strong>Yes (<code>ga=4</code>, SplitMix64 bag)</strong></td><td><strong>Yes (<code>ga=4</code>, SplitMix64 bag)</strong></td><td>Decorrelated from English/Code/Math domains</td></tr>
+<tr><td>Delayed Mixed-Depth (<code>phase_marker</code>)</td><td>Default is <code>uniform</code></td><td>Default is <code>uniform</code></td><td><code>k1.yaml</code> uses <code>phase_marker</code>; suite uses <code>uniform</code></td><td>Supported in <code>StepRunner</code>; flip <code>mixed_depth_mode</code> to delay</td></tr>
+<tr><td>Cross-Loop Route Replay (MoE speed optimization)</td><td>No</td><td>No</td><td>No</td><td>Not yet implemented</td></tr>
+<tr><td>Last-Loop KV Caching (1-loop inference KV memory)</td><td>No</td><td>No</td><td>No</td><td>Not yet implemented</td></tr>
+<tr><td>Mixed-Depth SFT &amp; <code>4:1:1:1</code> Curriculum RLVR</td><td>No</td><td>No</td><td>No</td><td><code>src/helion/rl/</code> exists; full Koi-4B post-training pipeline not yet run</td></tr>
+</tbody></table>
+<h2 id="limits-open-questions">Limits &amp; Open Questions</h2>
+<ul>
+<li><strong>No GPU training numbers yet:</strong> All verification here is structural (<code>meta</code> device), unit-level (CPU <code>15+30+15</code> tiny forward/backward), and schema-validated — no loss curve or throughput comparison against the previous <code>hybrid_core_unit</code> layout has been measured on a GPU yet.</li>
+<li><strong>Efficiency &amp; post-training gaps:</strong> Cross-loop MoE route replay, last-loop inference KV caching, and the full Koi-4B SFT + curriculum RLVR stages remain open work.</li>
+<li><strong>Consistency follow-up:</strong> Enabling <code>entry_shift: true</code> on <code>700m</code> and <code>8b MoE</code> would bring all families into parity with <code>7b</code> and <code>8b</code> dense.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../super_bpe_64k_benchmark/">← Benchmarking Helion&#x27;s 60 GB SuperBPE-64k Tokeniz</a><a href="../tied_embedding_init_fix/">Why Our Tied-Embedding Model Started at Loss 1,9 →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>

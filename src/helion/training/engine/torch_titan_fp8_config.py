@@ -31,3 +31,5 @@ class TorchTitanFp8Config(BaseModel):
         ]
     )
     pipeline_parallel_degree: int = Field(default=1, ge=1, le=1)
+    debug_steps: int = Field(default=20, ge=0)
+    fail_on_non_finite: bool = False

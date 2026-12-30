@@ -22,10 +22,10 @@ _TOPIC_META: list[tuple[str, str, str, str]] = [
 ]
 
 _TOPIC_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
-    ("data", ("tokenizer", "bpe", "data", "fim", "rolling", "license", "corpus")),
-    ("optim", ("adamw", "muon", "kahan", "fp8", "12gb", "loss_weighting", "orthogonality")),
-    ("train", ("progressive", "ablation", "race", "metric", "gcp", "section9", "colab")),
-    ("elr", ("elr", "looped", "attention", "moe", "tied_embedding", "architecture")),
+    ("data", ("tokenizer", "bpe", "data", "fim", "rolling", "license", "corpus", "wsd")),
+    ("optim", ("adamw", "muon", "kahan", "fp8", "12gb", "loss_weighting", "orthogonality", "fused", "cross_entropy")),
+    ("train", ("progressive", "ablation", "race", "metric", "gcp", "section9", "colab", "resume", "guaranteed_k1", "phase_schedule")),
+    ("elr", ("elr", "looped", "attention", "moe", "tied_embedding", "architecture", "gwl")),
 ]
 
 
@@ -86,12 +86,18 @@ def _rewrite_link(url: str) -> str:
     return url
 
 
-def _md_to_html(md: str) -> tuple[str, str, str]:
-    """Convert markdown into ``(title, excerpt, body_html)`` with zero external deps."""
+def _slugify_heading(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "section"
+
+
+def _md_to_html(md: str) -> tuple[str, str, str, list[tuple[str, str]], bool]:
+    """Convert markdown into ``(title, excerpt, body_html, toc, has_mermaid)``."""
     lines = md.splitlines()
     title, excerpt = "Helion Blog Post", ""
     out: list[str] = []
-    in_code, code_buf = False, []
+    toc: list[tuple[str, str]] = []
+    has_mermaid = False
+    in_code, code_lang, code_buf = False, "", []
     in_list: str | None = None
     in_table = False
 
@@ -112,9 +118,15 @@ def _md_to_html(md: str) -> tuple[str, str, str]:
             close_list()
             close_table()
             if in_code:
-                out.append(f"<pre><code>{html.escape(chr(10).join(code_buf))}</code></pre>")
-                code_buf, in_code = [], False
+                raw_code = chr(10).join(code_buf)
+                if code_lang == "mermaid":
+                    has_mermaid = True
+                    out.append(f'<div class="mermaid">{html.escape(raw_code)}</div>')
+                else:
+                    out.append(f"<pre><code>{html.escape(raw_code)}</code></pre>")
+                code_buf, code_lang, in_code = [], "", False
             else:
+                code_lang = line.strip()[3:].strip().lower()
                 in_code = True
             continue
         if in_code:
@@ -146,7 +158,10 @@ def _md_to_html(md: str) -> tuple[str, str, str]:
             out.append(f"<h3>{_inline_md(stripped[4:])}</h3>")
         elif stripped.startswith("## "):
             close_list()
-            out.append(f"<h2>{_inline_md(stripped[3:])}</h2>")
+            heading_text = stripped[3:].strip()
+            anchor = _slugify_heading(heading_text)
+            toc.append((anchor, heading_text))
+            out.append(f'<h2 id="{anchor}">{_inline_md(heading_text)}</h2>')
         elif stripped == "---":
             close_list()
             out.append("<hr>")
@@ -175,12 +190,33 @@ def _md_to_html(md: str) -> tuple[str, str, str]:
     close_table()
     if in_code:
         out.append(f"<pre><code>{html.escape(chr(10).join(code_buf))}</code></pre>")
-    return title, excerpt, "\n".join(out)
+    return title, excerpt, "\n".join(out), toc, has_mermaid
 
 
-def _render_post(post: BlogPost, prev_p: BlogPost | None, next_p: BlogPost | None) -> str:
+def _render_post(
+    post: BlogPost,
+    prev_p: BlogPost | None,
+    next_p: BlogPost | None,
+    toc: list[tuple[str, str]],
+    has_mermaid: bool,
+) -> str:
     prev_html = f'<a href="../{prev_p.slug}/">← {html.escape(prev_p.title[:48])}</a>' if prev_p else "<span></span>"
     next_html = f'<a href="../{next_p.slug}/">{html.escape(next_p.title[:48])} →</a>' if next_p else "<span></span>"
+    toc_html = ""
+    if len(toc) >= 2:
+        items = "".join(
+            f'<li><a href="#{a}">{html.escape(re.sub(r"[`*_]", "", h))}</a></li>'
+            for a, h in toc
+        )
+        toc_html = f'<nav class="toc" aria-label="On this page"><strong>On this page</strong><ol>{items}</ol></nav>'
+    mermaid_script = (
+        '\n  <script type="module">'
+        'import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";'
+        'mermaid.initialize({startOnLoad:true,theme:"neutral"});'
+        '</script>'
+        if has_mermaid
+        else ""
+    )
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -210,10 +246,11 @@ def _render_post(post: BlogPost, prev_p: BlogPost | None, next_p: BlogPost | Non
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/{post.cover}" alt="{html.escape(post.title)}" loading="eager">
+      {toc_html}
       {post.body_html}
       <nav class="post-nav" aria-label="Post navigation">{prev_html}{next_html}</nav>
     </article>
-  </main>
+  </main>{mermaid_script}
 </body>
 </html>
 """
@@ -307,18 +344,25 @@ def build() -> int:
             if asset.is_file():
                 shutil.copy2(asset, ASSETS_OUT / asset.name)
     posts: list[BlogPost] = []
+    extras: list[tuple[list[tuple[str, str]], bool]] = []
     for md_path in sorted(BLOG_SRC.glob("*.md")):
         if md_path.name == "index.md":
             continue
-        title, excerpt, body_html = _md_to_html(md_path.read_text(encoding="utf-8"))
+        title, excerpt, body_html, toc, has_mermaid = _md_to_html(
+            md_path.read_text(encoding="utf-8")
+        )
         topic = _classify_topic(md_path.stem)
         posts.append(BlogPost(md_path.stem, title, excerpt, topic, _cover_for_topic(topic), body_html))
+        extras.append((toc, has_mermaid))
     for i, post in enumerate(posts):
         post_dir = BLOG_OUT / post.slug
         post_dir.mkdir(parents=True, exist_ok=True)
         prev_p = posts[i - 1] if i > 0 else None
         next_p = posts[i + 1] if i + 1 < len(posts) else None
-        (post_dir / "index.html").write_text(_render_post(post, prev_p, next_p), encoding="utf-8")
+        toc, has_mermaid = extras[i]
+        (post_dir / "index.html").write_text(
+            _render_post(post, prev_p, next_p, toc, has_mermaid), encoding="utf-8"
+        )
     (BLOG_OUT / "index.html").write_text(_render_index(posts), encoding="utf-8")
     print(f"Built {len(posts)} blog posts into {BLOG_OUT}")
     return len(posts)

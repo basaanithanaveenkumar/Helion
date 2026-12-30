@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FP8 Training in Helion: TorchTitan Dynamic Scaling, RTX PRO 6000 &amp; Stability Diagnostics · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/fp8_training_torchtitan_rtx6000.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>FP8 Training in Helion: TorchTitan Dynamic Scaling, RTX PRO 6000 &amp; Stability Diagnostics</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="FP8 Training in Helion: TorchTitan Dynamic Scaling, RTX PRO 6000 &amp; Stability Diagnostics" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#tiny-worked-example-dynamic-rowwise-fp8-e4m3">Tiny Worked Example: Dynamic Rowwise FP8 (E4M3)</a></li><li><a href="#pipeline-order-96-gb-vram-budget">Pipeline Order &amp; 96 GB VRAM Budget</a></li><li><a href="#stability-checks-built-into-fp8diagnostics">Stability Checks Built Into Fp8Diagnostics</a></li><li><a href="#live-sm120-bug-caught-fixed-triton-jit-annotations">Live SM120 Bug Caught &amp; Fixed (Triton JIT Annotations)</a></li><li><a href="#quick-launch-commands">Quick Launch Commands</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>In a 7-billion-parameter language model running at 8,192-token sequences, <strong>more than 90% of training compute</strong> is spent inside large matrix multiplications (general matrix multiplies, or GEMMs): <code>qkv_projection</code>, <code>output_projection</code>, <code>output_gate</code>, <code>gate_up</code>, and <code>down</code>. On NVIDIA Hopper and Blackwell GPUs (SM90, SM100, SM120), 8-bit floating-point (FP8) Tensor Cores deliver roughly <strong>2× the raw matrix-multiply throughput</strong> of 16-bit brain floating-point (BF16).</p>
+<p>The catch is <strong>stability</strong>: if you blindly push every layer into FP8 — especially token embeddings, the language-model output head, normalization layers, Elastic-Loop Recurrent (ELR) conditioning gates, and Mixture-of-Experts (MoE) routers — small gradients vanish or spike and training diverges.</p>
+<h2 id="what">What</h2>
+<p>Helion uses a <strong>TorchTitan-style dynamic FP8 recipe</strong> via <code>torchao</code> (<code>Float8LinearConfig</code>) built specifically for single-GPU <strong>RTX PRO 6000 Blackwell (96 GB, SM120)</strong> runs of <strong>Helion 7B Dense Looped (<code>k = 1..8</code>, 56L Option C, <code>6,785,048,064</code> params)</strong> and <strong>Helion 7B Dense Non-Looped (<code>6.437B</code> params)</strong>:</p>
+<ul>
+<li><strong>Selective FP8 conversion:</strong> Only the <strong><code>266</code> large fused token-mixing <code>nn.Linear</code> GEMMs</strong> (<code>6.034B</code> params — matching Muon&#x27;s parameter group 1-to-1) use dynamic <strong><code>rowwise</code></strong> FP8 scaling (<code>mxfp8</code> also selectable on SM120).</li>
+<li><strong>512 sensitive <code>nn.Linear</code> layers stay in high precision:</strong> <code>embed</code>, <code>lm_head</code>, <code>norm</code>, <code>loop_conditioner</code>, <code>entry_modulation</code>, <code>adaptive_delta</code>, <code>elr_modulator</code>, <code>attn_cond</code>, <code>ffn_cond</code>, and <code>router</code> are automatically skipped.</li>
+<li><strong>FP32 master weights + <code>muon_8bit</code>:</strong> Keeps static VRAM at <strong><code>~61.8 GB</code></strong> with <strong><code>~34.2 GB</code> activation headroom</strong> on a 96 GB RTX PRO 6000 (vs <code>~84.4 GB</code> static / only <code>~11.6 GB</code> headroom with full FP32 <code>muon</code>).</li>
+<li><strong>Safe compile order:</strong> <code>torchao</code> FP8 conversion runs <em>first</em>, then regional <code>torch.compile</code> compiles <code>prelude</code>, <code>core.block</code> (not <code>ElrLoopRunner</code>), and <code>coda</code> once across all <code>k = 1..8</code>.</li>
+<li><strong>Zero-overhead <code>Fp8Diagnostics</code>:</strong> Audits every converted/skipped module at startup and monitors weights, gradients, <code>elr_max_abs_w</code>, <code>grad_to_weight_ratio</code>, <code>zero_grad_frac</code>, and peak VRAM for the first <strong><code>20</code> steps</strong>, then disables itself completely.</li>
+<li><strong>One-command launchers:</strong> <code>./scripts/fp8_7B_looped.sh</code> and <code>./scripts/fp8_7B_non_looped.sh</code> auto-install <code>torchao</code>, <code>flash-attn-4</code> (CUDA 12/13 aware), and <code>cut-cross-entropy</code> using <code>export UV_NO_SYNC=1</code> + <code>--no-sync</code>.</li>
+</ul>
+<hr>
+<h2 id="tiny-worked-example-dynamic-rowwise-fp8-e4m3">Tiny Worked Example: Dynamic Rowwise FP8 (E4M3)</h2>
+<p>In <strong>E4M3</strong> (1 sign bit, 4 exponent bits, 3 mantissa bits), the largest finite representable number is <strong><code>448.0</code></strong>. If a row of activations is <code>[1.2, -3.5, 0.4, 2.0]</code>:</p>
+<ol>
+<li><strong>Find row absmax:</strong> <code>max(|x|) = 3.5</code>.</li>
+<li><strong>Compute row scale:</strong> <code>scale = 448.0 / 3.5 = 128.0</code>.</li>
+<li><strong>Scale &amp; cast to FP8:</strong> <code>[153.6, -448.0, 51.2, 256.0]</code> → rounded to nearest E4M3 values (zero clipping, zero delayed-history staleness!).</li>
+<li><strong>Run FP8 Tensor Core GEMM</strong> and multiply back by <code>1 / (scale_x * scale_w)</code> in <code>float32</code>.</li>
+</ol>
+<p>Because <strong>every row</strong> gets its own fresh scale at runtime, one outlier token in a batch of 16,384 tokens cannot crush the precision of the other 16,383 tokens.</p>
+<hr>
+<h2 id="pipeline-order-96-gb-vram-budget">Pipeline Order &amp; 96 GB VRAM Budget</h2>
+<div class="mermaid">flowchart LR
+    A[&quot;1. Build 56L Option C model (fused QKV + gate_up)&quot;] --&gt; B[&quot;2. torchao dynamic FP8 (rowwise) on 266 GEMMs&quot;]
+    B --&gt; C[&quot;3. Regional compile: prelude, core.block, coda&quot;]
+    C --&gt; D[&quot;4. Fp8Diagnostics audit + steps 1..20 checks&quot;]
+    D --&gt; E[&quot;5. StepRunner: k=1 (1..20k) -&gt; [1] + [2,4,6,8]&quot;]</div>
+<p><em>Caption: Strict initialization order guarantees FP8 scaling kernels are fused inside TorchInductor graphs, <code>core.block</code> compiles once across <code>k = 1..8</code>, and <code>Fp8Diagnostics</code> catches any silent conversion bug before step 21.</em></p>
+<table><thead><tr><th>Component (<code>6.785B</code> Dense Looped)</th><th>Dynamic FP8 + <code>muon_8bit</code></th><th>Dynamic FP8 + full FP32 <code>muon</code></th></tr></thead><tbody>
+<tr><td>FP32 master weights (<code>pure_bf16: false</code>)</td><td><code>27.14 GB</code></td><td><code>27.14 GB</code></td></tr>
+<tr><td>FP32 gradients</td><td><code>27.14 GB</code></td><td><code>27.14 GB</code></td></tr>
+<tr><td>Optimizer state (<code>6.034B</code> Muon + <code>0.751B</code> AdamW)</td><td><strong><code>~7.55 GB</code></strong></td><td><strong><code>~30.14 GB</code></strong></td></tr>
+<tr><td><strong>Static total (before activations)</strong></td><td><strong><code>~61.8 GB</code></strong></td><td><strong><code>~84.4 GB</code></strong></td></tr>
+<tr><td><strong>Activation headroom on 96 GB RTX PRO 6000</strong></td><td><strong><code>~34.2 GB</code></strong> (fits <code>bs=2, ckpt=4</code>)</td><td><strong><code>~11.6 GB</code></strong> (OOM risk at <code>k=8</code>)</td></tr>
+</tbody></table>
+<p><em>(Dynamic FP8 speeds up compute; it does <strong>not</strong> shrink FP32 master weights or gradients. That is why <code>muon_8bit</code> stays default on the 96 GB FP8 configs.)</em></p>
+<hr>
+<h2 id="stability-checks-built-into-fp8diagnostics">Stability Checks Built Into <code>Fp8Diagnostics</code></h2>
+<p>At startup, <code>[FP8 Audit]</code> prints:</p>
+<ul>
+<li>GPU name and SM capability (e.g., <code>SM120</code>), active recipe (<code>rowwise</code>), <code>regional_compile</code>, <code>debug_steps</code>.</li>
+<li>Exact counts of <code>converted</code> (<code>Float8Linear</code>) vs <code>kept</code> (<code>nn.Linear</code>) modules and parameter dtype histogram.</li>
+<li><strong><code>ERROR</code></strong> if <code>0</code> <code>Float8Linear</code> modules exist or if any sensitive module matching <code>skip_module_patterns</code> was accidentally converted.</li>
+</ul>
+<p>During steps <code>start_step + 1 .. start_step + debug_steps</code>, <code>[FP8 Debug step=X/Y]</code> logs to console, <code>&lt;output_dir&gt;/train.log</code>, and TensorBoard (<code>fp8_debug/*</code>):</p>
+<ul>
+<li><code>fp8_max_abs_w</code> (warns if <code>&gt; 200.0</code>, well before E4M3&#x27;s <code>448</code> ceiling) and <code>fp8_max_abs_g</code>.</li>
+<li><code>fp8_zero_grad_frac</code> (warns if any FP8 layer gets zero/missing grad after step 1).</li>
+<li><code>elr_max_abs_w</code> and <code>elr_max_abs_g</code> for skipped ELR conditioning/gate modules.</li>
+<li><code>grad_to_weight_ratio</code> (skipped from TensorBoard if non-finite) and CUDA <code>vram=alloc/peak GiB</code>.</li>
+<li>Optional <code>fail_on_non_finite: true</code> aborts cleanly <strong>before</strong> saving a corrupted checkpoint.</li>
+</ul>
+<hr>
+<h2 id="live-sm120-bug-caught-fixed-triton-jit-annotations">Live SM120 Bug Caught &amp; Fixed (<code>Triton</code> JIT Annotations)</h2>
+<p>On the first live RTX PRO 6000 Blackwell (<code>arch=120</code>) launch, Triton raised:</p>
+<pre><code>triton.compiler.errors.CompilationError: at 2:17:
+def _silu_mul_fwd_kernel(
+    gate_up_ptr: Any,
+NameError(&quot;Cannot access global variable Any from within @jit&#x27;ed function.&quot;)</code></pre>
+<p>Triton&#x27;s AST parser evaluates parameter type annotations inside the JIT kernel scope, so <code>Any</code> / <code>int</code> / <code>-&gt; None</code> fail at compile time on CUDA. Removing non-<code>constexpr</code> annotations from <code>_silu_mul_fwd_kernel</code> and <code>_silu_mul_bwd_kernel</code> in <a href="../../src/helion/nn/layers/feedforward/fused_silu_mul.py">fused_silu_mul.py</a> fixes compilation cleanly for SM120 (verified via CPU-safe <code>ASTSource</code> → TTIR compilation targeting <code>GPUTarget(&quot;cuda&quot;, 120, 32)</code>).</p>
+<h2 id="quick-launch-commands">Quick Launch Commands</h2>
+<pre><code># Pull latest fix and launch 7B Dense ELR Looped FP8 (auto-installs torchao/FA4/CCE)
+./scripts/fp8_7B_looped.sh
+
+# Launch 7B Dense Non-Looped FP8
+./scripts/fp8_7B_non_looped.sh
+
+# Skip dependency checks on restarts (auto-resumes from local/HF)
+SKIP_DEPS=1 ./scripts/fp8_7B_looped.sh</code></pre>
+<h2 id="honest-limits">Honest Limits</h2>
+<ul>
+<li><strong>No measured SM120 tok/s speedup yet:</strong> The structural audit, <code>Float8Linear</code> skip invariants, <code>muon_8bit</code> routing, and SM120 Triton TTIR compilation are verified; steady-state RTX PRO 6000 Blackwell throughput vs BF16 will be added once the live run completes its initial window.</li>
+<li><strong>No static VRAM savings:</strong> Dynamic <code>torchao</code> FP8 accelerates GEMMs while preserving FP32 master weights/grads for stability.</li>
+<li><strong>MoE experts remain BF16:</strong> Expert FFNs inside <code>DeepSeekMoE</code> are not yet fused; the current RTX PRO 6000 FP8 configs target 7B Dense (looped and non-looped).</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fp8_training_standard/">← FP8 Standard Training with Transformer Engine De</a><a href="../fused_projections_fp8_and_delayed_elr/">Fused `gate_up` SwiGLU, Fused `QKV`, RTX PRO 600 →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>

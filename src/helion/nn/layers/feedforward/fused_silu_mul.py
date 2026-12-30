@@ -19,16 +19,17 @@ except ImportError:
 
 if _HAS_TRITON:
 
+    # Keep Triton JIT signatures unannotated except tl.constexpr (JIT resolves annotations).
     @triton.jit
-    def _silu_mul_fwd_kernel(
-        gate_up_ptr: Any,
-        out_ptr: Any,
-        n_rows: int,
-        hidden: int,
-        stride_in_row: int,
-        stride_out_row: int,
+    def _silu_mul_fwd_kernel(  # type: ignore[no-untyped-def]
+        gate_up_ptr,
+        out_ptr,
+        n_rows,
+        hidden,
+        stride_in_row,
+        stride_out_row,
         BLOCK: tl.constexpr,
-    ) -> None:
+    ):
         """Compute ``silu(g) * u`` in float32 for one row slice of ``gate_up``."""
         row = tl.program_id(0)
         col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
@@ -41,17 +42,17 @@ if _HAS_TRITON:
         tl.store(out_ptr + row * stride_out_row + col, y, mask=mask)
 
     @triton.jit
-    def _silu_mul_bwd_kernel(
-        grad_out_ptr: Any,
-        gate_up_ptr: Any,
-        grad_in_ptr: Any,
-        n_rows: int,
-        hidden: int,
-        stride_dy_row: int,
-        stride_in_row: int,
-        stride_dx_row: int,
+    def _silu_mul_bwd_kernel(  # type: ignore[no-untyped-def]
+        grad_out_ptr,
+        gate_up_ptr,
+        grad_in_ptr,
+        n_rows,
+        hidden,
+        stride_dy_row,
+        stride_in_row,
+        stride_dx_row,
         BLOCK: tl.constexpr,
-    ) -> None:
+    ):
         """Compute exact ``(dL/dg, dL/du)`` in float32 for ``y = silu(g) * u``."""
         row = tl.program_id(0)
         col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)

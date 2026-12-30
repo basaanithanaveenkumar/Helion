@@ -37,6 +37,7 @@ training:
     core_reshard_after_forward: false
     non_core_reshard_after_forward: true
     pipeline_parallel_degree: 1
+    debug_steps: 20
   optimizer:
     type: muon_8bit
     lr: 0.015

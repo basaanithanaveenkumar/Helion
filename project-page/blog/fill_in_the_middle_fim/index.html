@@ -27,10 +27,11 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Fill-in-the-Middle (FIM) Code Formatting in Helion" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#a-tiny-worked-example">A tiny worked example</a></li><li><a href="#how-it-flows-in-helion">How it flows in Helion</a></li><li><a href="#defaults-and-parameters">Defaults and parameters</a></li><li><a href="#honest-limits">Honest limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>Standard Large Language Model (LLM) pretraining predicts the next token strictly from left to right. That works well for prose, where you usually write from the start of a paragraph to the end. It breaks down for code editing: developers frequently put their cursor inside an existing function and ask a model to write the missing lines while both the code above (<strong>prefix</strong>) and the code below (<strong>suffix</strong>) are already on screen.</p>
 <p>If the model only ever saw left-to-right text during pretraining, it cannot use the suffix when predicting the missing middle.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion adds a registered data processor, <strong><code>FimFormatter</code></strong> (<code>@PROCESSORS.register(&quot;fim_formatter&quot;)</code>), in <a href="../../src/helion/data/preprocessing/fim_formatter.py"><code>src/helion/data/preprocessing/fim_formatter.py</code></a> with mirrored unit tests in <a href="../../tests/data/preprocessing/test_fim_formatter.py"><code>tests/data/preprocessing/test_fim_formatter.py</code></a>.</p>
 <ul>
 <li>Reorders eligible <strong>code</strong> documents into <strong>Prefix-Suffix-Middle (PSM)</strong> or <strong>Suffix-Prefix-Middle (SPM)</strong> order following Bavarian et al. (2022).</li>
@@ -39,7 +40,7 @@
 <li>Deterministic via an explicit <code>seed</code> (<code>random.Random(seed)</code>).</li>
 <li>No extra loss function is added: the model learns infilling through standard next-token Cross-Entropy (CE) on the reordered sequence.</li>
 </ul>
-<h2>A tiny worked example</h2>
+<h2 id="a-tiny-worked-example">A tiny worked example</h2>
 <p>Take a short Python function:</p>
 <pre><code>def add(a, b):
     return a + b</code></pre>
@@ -61,8 +62,8 @@
 <pre><code>  &lt;|fim_prefix|&gt;&lt;|fim_suffix|&gt;a + b&lt;|fim_middle|&gt;def add(a, b):
       return </code></pre>
 <p>Notice the subtle difference in SPM: <code>&lt;|fim_prefix|&gt;</code> and <code>&lt;|fim_suffix|&gt;</code> sit right next to each other before the suffix, so the model sees the suffix first and then the prefix right before the middle. That makes the boundary between the end of <code>prefix</code> and the start of <code>middle</code> seamless for the model.</p>
-<h2>How it flows in Helion</h2>
-<pre><code>flowchart LR
+<h2 id="how-it-flows-in-helion">How it flows in Helion</h2>
+<div class="mermaid">flowchart LR
     Doc[&quot;Raw document + domain&quot;] --&gt; Check{&quot;domain == &#x27;code&#x27;\nand len(text) &gt;= 3?&quot;}
     Check --&gt;|No| Keep[&quot;Return text unchanged&quot;]
     Check --&gt;|Yes| Roll{&quot;RNG &lt; fim_rate?&quot;}
@@ -70,8 +71,8 @@
     Roll --&gt;|Yes| Split[&quot;Sample 2 cut points\n0 &lt; i &lt; j &lt; len(text)&quot;]
     Split --&gt; Mode{&quot;RNG &lt; spm_rate?&quot;}
     Mode --&gt;|Yes| SPM[&quot;PSM off -&gt; SPM:\n&lt;prefix&gt;&lt;suffix&gt;suffix&lt;middle&gt;prefix+middle&quot;]
-    Mode --&gt;|No| PSM[&quot;PSM:\n&lt;prefix&gt;prefix&lt;suffix&gt;suffix&lt;middle&gt;middle&quot;]</code></pre>
-<h2>Defaults and parameters</h2>
+    Mode --&gt;|No| PSM[&quot;PSM:\n&lt;prefix&gt;prefix&lt;suffix&gt;suffix&lt;middle&gt;middle&quot;]</div>
+<h2 id="defaults-and-parameters">Defaults and parameters</h2>
 <table><thead><tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><code>fim_rate</code></td><td><code>0.5</code></td><td>Probability of transforming an eligible code document into FIM order</td></tr>
 <tr><td><code>spm_rate</code></td><td><code>0.5</code></td><td>Given a document is transformed, probability of choosing SPM over PSM</td></tr>
@@ -80,14 +81,15 @@
 <tr><td><code>suffix_token</code></td><td>`&quot;&lt;</td><td>fim_suffix</td><td>&gt;&quot;`</td><td>Sentinel marking the suffix section</td></tr>
 <tr><td><code>seed</code></td><td><code>42</code></td><td>Seed for the isolated <code>random.Random</code> instance</td></tr>
 </tbody></table>
-<h2>Honest limits</h2>
+<h2 id="honest-limits">Honest limits</h2>
 <ul>
 <li><code>FimFormatter</code> operates at the <strong>character level</strong> (<code>len(text) &gt;= 3</code>, sampling indices in <code>range(1, len(text))</code>). A cut can fall inside a word or multi-byte identifier, which teaches robustness but differs from token-level or line-level FIM.</li>
 <li>It is a <strong>data format processor</strong>, not yet wired automatically into every offline packing cache on disk. Existing <code>data/cache/tokens/</code> caches are untouched until explicitly rebuilt with the processor enabled.</li>
 <li>No downstream code-infilling benchmark (for example HumanEval-Infilling) has been measured yet; the processor is verified by unit tests only.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../elr_mixed_depth_loop_schedule/">← Alternating Mixed-Depth Looping (`k = 1..4`) and</a><a href="../fitting_8k_pretrain_on_12gb/">Fitting 8K-Context `helion_1b` Pretraining on a  →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../elr_phase_schedule_and_partial_init/">← ELR Phase-Marker Loop Scheduling, Exact Paper De</a><a href="../fitting_8k_pretrain_on_12gb/">Fitting 8K-Context `helion_1b` Pretraining on a  →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

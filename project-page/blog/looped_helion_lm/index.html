@@ -27,9 +27,10 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Looped Transformers in Helion: Prelude, Recurrent Core, L2 Norms, and Opt-In Adaptive Halting" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#architecture-from-scratch">Architecture from Scratch</a></li><li><a href="#measured-local-benchmark-rtx-3060-bf16-40-steps">Measured Local Benchmark (RTX 3060, bf16, 40 steps)</a></li><li><a href="#honest-limitations-what-failed-remains-open">Honest Limitations &amp; What Failed / Remains Open</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>A standard Large Language Model (LLM) stacks many unique layers. Doubling depth doubles the number of weights you have to store and load into memory. <strong>Looped (recurrent-depth) Transformers</strong> take a different trade: keep a compact core of shared layers and apply them <strong>multiple times</strong> to refine the hidden state. You spend extra compute (floating-point operations, or FLOPs) while keeping parameter count nearly flat.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>On branch <code>feat/looped-helion-lm</code>, we added <code>LoopedHelionLM</code> (<code>@MODELS.register(&quot;looped_helion_lm&quot;)</code>):</p>
 <ul>
 <li><strong>Default architecture:</strong> <code>Prelude (2 layers) -&gt; Looped Core (4 shared layers x 8 loops) -&gt; Coda (2 layers)</code> = <strong>36 effective layers</strong> using only <strong>8 unique layers</strong> (<code>+0.02%</code> extra parameters for <code>LoopStepEmbedding</code>).</li>
@@ -39,9 +40,9 @@
 <li><strong>Opt-in adaptive halting (disabled by default):</strong> <code>HaltingGate</code>, <code>PonderLoss</code>, and <code>ExpectedLoopDepth</code> let tokens allocate variable loop depth (<code>use_adaptive_halting: true</code>, <code>ponder_loss_coeff &gt; 0.0</code>).</li>
 <li><strong>Headline local CUDA <code>bf16</code> result (40 steps, ~6.17M params):</strong> <code>HelionLM</code> reaches <code>loss=0.006</code> at <code>5,455 tok/s</code> (<code>150.7 MB</code> VRAM); <code>LoopedHelionLM</code> reaches <code>loss=1.593</code> at <code>2,042 tok/s</code> (<code>248.9 MB</code> VRAM, depth <code>8.00</code>); adaptive halting reaches <code>loss=1.738</code> at <code>2,066 tok/s</code> (<code>251.1 MB</code> VRAM, depth <code>2.14</code>).</li>
 </ul>
-<h2>Architecture from Scratch</h2>
+<h2 id="architecture-from-scratch">Architecture from Scratch</h2>
 <p>Imagine reading a tough math problem once (the <strong>prelude</strong>), then re-reading the same scratchpad eight times to check and refine your reasoning (the <strong>looped core</strong>), and finally writing a clean final answer (the <strong>coda</strong>).</p>
-<pre><code>flowchart LR
+<div class="mermaid">flowchart LR
     T[&quot;Input Tokens (B, T)&quot;] --&gt; E[&quot;TokenEmbedding + RoPE&quot;]
     E --&gt; P[&quot;Prelude (2 unique DecoderBlocks)&quot;]
     P --&gt;|&quot;anchor x_0&quot;| I[&quot;InputInjection (add default)&quot;]
@@ -52,7 +53,7 @@
     C --&gt; L2[&quot;Post-Loop L2Norm&quot;]
     L2 --&gt;|&quot;repeat K=8 (TBPTT last 4)&quot;| I
     L2 --&gt; Co[&quot;Coda (2 unique DecoderBlocks)&quot;]
-    Co --&gt; H[&quot;CausalLmHead (+ optional MtpHead)&quot;]</code></pre>
+    Co --&gt; H[&quot;CausalLmHead (+ optional MtpHead)&quot;]</div>
 <p><em>What to notice:</em> the prelude output <code>x_0</code> is re-injected on <strong>every</strong> loop iteration so the shared core never forgets the original prompt representation, and both <code>L2Norm</code> boundaries keep recurrent vector norms pinned to unit length (<code>||h||_2 = 1.0</code>).</p>
 <h3>Tiny Worked Example: L2 Normalization</h3>
 <p>Take a single token vector <code>[3.0, 4.0]</code>:</p>
@@ -72,7 +73,7 @@
 <p>Backpropagating through all 8 loops keeps 8× the intermediate activations in GPU memory. By setting <code>truncated_bptt_steps: 4</code>, Helion runs loops <code>0..3</code> under <code>torch.no_grad()</code> and detaches the hidden state at the boundary, then runs loops <code>4..7</code> with full gradients. Setting <code>truncated_bptt_steps: null</code> restores full BPTT across every loop.</p>
 <h3>Opt-In Adaptive Halting (Unused by Default)</h3>
 <p>When <code>use_adaptive_halting: true</code>, a <code>HaltingGate</code> (<code>RMSNorm -&gt; Linear(D, 1) -&gt; sigmoid</code>, bias initialized to <code>-2.0</code>) predicts a per-token stopping probability <code>lambda_k</code> after each loop. The final iteration always absorbs any remaining probability mass, so <code>sum_k p_k = 1.0</code> holds identically. <code>PonderLoss</code> adds <code>coeff * KL(p || Geometric_truncated(prior_p))</code> to keep average loop depth near the prior, and <code>ExpectedLoopDepth</code> logs the mean depth.</p>
-<h2>Measured Local Benchmark (RTX 3060, <code>bf16</code>, 40 steps)</h2>
+<h2 id="measured-local-benchmark-rtx-3060-bf16-40-steps">Measured Local Benchmark (RTX 3060, <code>bf16</code>, 40 steps)</h2>
 <p>Matched ~6.17M-parameter models (<code>V=1024</code>, <code>D=128</code>, <code>H=4</code>, <code>KV=2</code>, <code>FFN=256</code>, <code>8</code> routed + <code>1</code> shared MoE experts, <code>top_k=2</code>, <code>B=8</code>, <code>T=64</code>) on a single deterministic synthetic batch:</p>
 <table><thead><tr><th>Model</th><th>Params</th><th>Effective Depth</th><th>Loss (step 0 -&gt; 39)</th><th>Throughput</th><th>Peak VRAM</th><th>Mean Depth</th></tr></thead><tbody>
 <tr><td><code>HelionLM</code> (8 unique)</td><td>6,169,216</td><td>8</td><td><code>7.089 -&gt; 0.006</code></td><td><code>5,455 tok/s</code></td><td><code>150.7 MB</code></td><td>n/a</td></tr>
@@ -80,14 +81,15 @@
 <tr><td><code>LoopedHelionLM</code> (adaptive, <code>ponder=0.01</code>)</td><td>6,170,497</td><td>up to 36</td><td><code>7.091 -&gt; 1.738</code></td><td><code>2,066 tok/s</code></td><td><code>251.1 MB</code></td><td><code>2.14</code></td></tr>
 </tbody></table>
 <p><em>What to notice:</em> adding 4.5× effective depth costs only <code>+1,024</code> parameters (<code>+0.02%</code>) for fixed looping and <code>+1,281</code> parameters with the halting gate. In adaptive mode, <code>PonderLoss</code> (<code>prior_p=0.2</code>) actively pulled mean halting depth down to <code>2.14</code>.</p>
-<h2>Honest Limitations &amp; What Failed / Remains Open</h2>
+<h2 id="honest-limitations-what-failed-remains-open">Honest Limitations &amp; What Failed / Remains Open</h2>
 <ul>
 <li><strong>Compute &amp; VRAM on small runs:</strong> Looping runs 36 effective layers instead of 8, so on this tiny synthetic memorization benchmark <code>LoopedHelionLM</code> is <strong>~2.7× slower</strong> (<code>2,042</code> vs <code>5,455 tok/s</code>), uses <strong>+98 MB VRAM</strong>, and converges slower than the non-looped baseline.</li>
 <li><strong>No full-scale pretraining yet:</strong> Recurrent-depth gains primarily show up on held-out reasoning and parameter-constrained multi-billion-token runs, which have not been run on cloud GPUs yet.</li>
 <li><strong>Adaptive halting stays opt-in:</strong> It is tested and wired into <code>StepRunner</code>, but <code>configs/models/looped_helion_lm.yaml</code> and <code>configs/recipes/pretrain_looped.yaml</code> keep <code>use_adaptive_halting: false</code> and <code>ponder_loss_coeff: 0.0</code>.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../helion_tokenizer_design/">← Designing &amp; Freezing Helion&#x27;s 64k Byte-Level Tek</a><a href="../loss_weighting_and_valid_token_averaging/">Reference Loss Weighting and Valid-Token Averagi →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../hf_auto_resume_dataloader_and_rlvr/">← Crash-Proof Resuming, Organized Runs &amp; Dory2.0 R</a><a href="../loss_weighting_and_valid_token_averaging/">Reference Loss Weighting and Valid-Token Averagi →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

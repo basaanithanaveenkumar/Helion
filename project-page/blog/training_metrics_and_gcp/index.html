@@ -27,9 +27,10 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Lean bf16 Training, Config-Driven Metrics, Gradient Probes, and GCP Launch" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#ideas-from-scratch">Ideas from Scratch</a></li><li><a href="#limitations-open-work">Limitations &amp; Open Work</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>Pretraining fails silently in dozens of ways: a broken backward graph, a slow DataLoader stall, an attention-logit spike, dead MoE experts, or losing hours of GPU progress on a preempted cloud VM. You want a trainer small enough to read in one sitting, observable enough to catch issues on step 1, and safe enough to download outputs before tearing down a cloud GPU.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion delivers:</p>
 <ul>
 <li>A lean mixed-precision <code>Trainer</code> + <code>StepRunner</code> (<code>bf16</code> default, <code>fp16</code>, <code>fp32</code>; no FP8/FP4) with exact resume (<code>latest.pt</code>, <code>step_XXXXXXX.pt</code>, <code>best_*.pt</code>, <code>resolved_config.yaml</code>, <code>weights_only=True</code>-safe RNG state).</li>
@@ -51,7 +52,7 @@
 <tr><td>80 <em>(resumed)</em></td><td>0.38178</td><td>0.31428</td><td>0</td><td>16,374.7</td><td>726.18</td><td>0.96219</td><td>2.61743</td><td>0.28130</td></tr>
 </tbody></table>
 <p><em>Notice:</em> Resuming from <code>latest.pt</code> started cleanly at <strong>step 50</strong>, kept peak VRAM flat at <strong>726.2 MB</strong>, logged <strong>0 non-finite events</strong>, and lowered validation loss from <code>1.138</code> to <code>0.962</code> (with per-domain validation tracking: code <code>0.882</code>, english <code>0.954</code>, math <code>1.418</code> at step 80).</p>
-<h2>Ideas from Scratch</h2>
+<h2 id="ideas-from-scratch">Ideas from Scratch</h2>
 <h3>1. Why Mixed Precision Defaults to <code>bf16</code></h3>
 <p><strong>Brain Floating Point 16 (<code>bf16</code>)</strong> uses the same exponent range as <code>fp32</code>, so values rarely overflow or underflow—meaning you get faster Tensor Core math and half the activation memory <em>without</em> needing a loss scaler. <code>fp16</code> (with <code>GradScaler</code>) and <code>fp32</code> stay selectable in YAML (<code>precision: bf16 | fp16 | fp32</code>).</p>
 <h3>2. Config-Driven Metrics (Console vs TensorBoard)</h3>
@@ -63,14 +64,14 @@
 </ul>
 <h3>3. Checkpointing &amp; Sync-Before-Stop GCP Safety</h3>
 <p><code>CheckpointManager</code> writes atomic temp-file checkpoints every <code>save_every_steps</code> (default <code>10,000</code>), updates <code>latest.pt</code> and <code>resolved_config.yaml</code>, and saves <code>best_&lt;metric&gt;.pt</code> whenever a tracked validation metric improves (<code>val/next_token_error_rate</code>, <code>val/loss</code>, per-domain losses). NumPy RNG state is serialized as pure Python lists so PyTorch 2.6+ <code>weights_only=True</code> loading works without unsafe pickle globals.</p>
-<pre><code>flowchart LR
+<div class="mermaid">flowchart LR
     L[&quot;helion-cloud launch&quot;] --&gt; C[&quot;gcloud compute instances create (Spot/On-Demand)&quot;]
     C --&gt; T[&quot;gcloud compute ssh (helion-train, streaming output)&quot;]
     T --&gt;|Finish or SIGINT/SIGTERM| P1[&quot;1. Push outputs/runs -&gt; GCS&quot;]
     P1 --&gt; P2[&quot;2. Pull GCS -&gt; local outputs/runs&quot;]
-    P2 --&gt;|Only if sync succeeded| D[&quot;3. Delete or stop VM&quot;]</code></pre>
+    P2 --&gt;|Only if sync succeeded| D[&quot;3. Delete or stop VM&quot;]</div>
 <p><em>Notice:</em> On <code>stop</code> or <code>SIGINT</code>/<code>SIGTERM</code>, the signal handler only raises <code>KeyboardInterrupt</code> (no re-entrant I/O). Cleanup runs <code>sync()</code> first and <strong>refuses to delete or stop the VM</strong> if syncing raises <code>CloudToolError</code>, protecting your checkpoints and logs.</p>
-<h2>Limitations &amp; Open Work</h2>
+<h2 id="limitations-open-work">Limitations &amp; Open Work</h2>
 <ul>
 <li>No live GCP VM was launched (to avoid spending cloud credits); <code>helion-cloud</code> is verified via <code>--dry-run</code> and mocked subprocess tests.</li>
 <li>Google Colab launching is deferred out of scope per project plan.</li>
@@ -80,5 +81,6 @@
       <nav class="post-nav" aria-label="Post navigation"><a href="../tokenizer_and_special_tokens/">← Byte-Level BPE, SuperBPE, and Helion&#x27;s 256-Slot </a><a href="../wsd_curriculum_and_stability/">WSD Curriculum, Token-Deficit Interleaving, Exac →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>
