@@ -332,8 +332,8 @@ def _stage_gwl_pattern(module: object) -> str:
     return "".join(chars)
 
 
-def test_7b_and_8b_dense_models_match_symmetric_gwl_60l_pattern() -> None:
-    """All 10 7B and 5 8B dense models match 15+30+15 symmetric G/W/L and ELR counts."""
+def test_7b_and_8b_dense_models_match_symmetric_gwl_patterns() -> None:
+    """All 10 7B models match 14+28+14 (56L) and 5 8B dense models match 15+30+15 (60L)."""
     import torch
     import yaml
 
@@ -356,15 +356,22 @@ def test_7b_and_8b_dense_models_match_symmetric_gwl_60l_pattern() -> None:
 
         is_looped = isinstance(model.core, ElrLoopRunner)
         core_stage = model.core.block if is_looped else model.core
-        assert _stage_gwl_pattern(model.prelude) == "GGWLLLLWGWLLLWG", str(path)
-        assert _stage_gwl_pattern(core_stage) == "GWLLLLWGWLLLLWGWLLLLWGWLLLLLWG", str(path)
-        assert _stage_gwl_pattern(model.coda) == "GWLLLWGWLLLLWGG", str(path)
+        is_7b = path.parent.name == "helion_7b"
+        if is_7b:
+            assert _stage_gwl_pattern(model.prelude) == "GGWLLLWGWLLLWG", str(path)
+            assert _stage_gwl_pattern(core_stage) == "GWLLLWGWLLLLWGWLLLLWGWLLLWGG", str(path)
+            assert _stage_gwl_pattern(model.coda) == "GWLLLWGWLLLWGG", str(path)
+            expected_counts = (0, 28, 14) if is_looped else (0, 0, 0)
+        else:
+            assert _stage_gwl_pattern(model.prelude) == "GGWLLLLWGWLLLWG", str(path)
+            assert _stage_gwl_pattern(core_stage) == "GWLLLLWGWLLLLWGWLLLLWGWLLLLLWG", str(path)
+            assert _stage_gwl_pattern(model.coda) == "GWLLLWGWLLLLWGG", str(path)
+            expected_counts = (0, 30, 15) if is_looped else (0, 0, 0)
 
         counts = tuple(
             sum(1 for m in stage.modules() if isinstance(m, ElrSublayerModulator))
             for stage in (model.prelude, core_stage, model.coda)
         )
-        expected_counts = (0, 30, 15) if is_looped else (0, 0, 0)
         assert counts == expected_counts, f"{path}: got {counts}, expected {expected_counts}"
 
 
@@ -426,3 +433,37 @@ def test_700m_looped_pretrain_configs_default_2468_loop_choices() -> None:
         assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
         assert cfg.ensure_these_k_everystep == [1], str(path)
         assert cfg.mixed_depth_k1_override_fraction == 0.0, str(path)
+
+
+def test_7b_model_configs_56_layers_and_moe_aux_loss_shapes() -> None:
+    """All 10 7B models have 56 layers; all 5 MoE 7B models match stacked aux_loss shapes."""
+    import yaml
+
+    from helion.core.nodes.sequential_model_expander import SequentialModelExpander
+
+    models_7b = sorted(Path("configs/models/helion_7b").glob("*.yaml"))
+    assert len(models_7b) == 10
+    for path in models_7b:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert raw["defaults"]["num_layers"] == 56, str(path)
+        expected_eff = 84 if "looped" in path.name else 56
+        assert raw["defaults"]["effective_depth"] == expected_eff, str(path)
+
+    moe_7b = sorted(Path("configs/models/helion_7b").glob("moe_e17*.yaml"))
+    assert len(moe_7b) == 5
+    expander = SequentialModelExpander()
+    expected_shapes = {
+        "l1_aux_loss": [3],
+        "l2_aux_loss": [4],
+        "l3_aux_loss": [4],
+        "l4_aux_loss": [3],
+        "g4_aux_loss": [2],
+    }
+    for path in moe_7b:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        model_name, _, _ = expander.expand(raw)
+        core_out = raw["blocks"]["core_block"]["outputs"]
+        model_out = raw["models"][model_name]["outputs"]
+        for key, shape in expected_shapes.items():
+            assert core_out[key]["shape"] == shape, f"{path}: core {key}"
+            assert model_out[key]["shape"] == shape, f"{path}: model {key}"
