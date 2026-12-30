@@ -65,20 +65,21 @@ class EntryModulation(nn.Module):
         # Step 1: default loop1_scale=1.0 gives exact paper z_1=2*h_in; set 0.5 for z_1=h_in.
         if loop_idx == 1:
             return self.loop1_scale * s_tilde  # (B, T, D)
-        # Step 2: compute RMS normalization of the recurrent sum.
-        rms = s_tilde.pow(2).mean(dim=-1, keepdim=True).add(self.eps).sqrt()  # (B, T, 1)
-        normed = s_tilde / rms  # (B, T, D)
+        # Step 2: compute RMS normalization in float32 for bf16/fp16 stability.
+        x_fp32 = s_tilde.float()  # (B, T, D)
+        inv_rms = torch.rsqrt(x_fp32.pow(2).mean(dim=-1, keepdim=True) + self.eps)  # (B, T, 1)
+        normed = (x_fp32 * inv_rms).to(dtype=s_tilde.dtype)  # (B, T, D)
         # Step 3: apply conditioned scaling and input anchor re-injection.
         gain = 1.0 + self.scale(cond)  # (1, 1, D)
         anchor_weight = self.reinject(cond)  # (1, 1, D)
         out = gain * normed + anchor_weight * h_in  # (B, T, D)
         if self.use_shift:
             out = out + self.shift(cond)  # (B, T, D) + (1, 1, D) loop-dependent shift mu_e(c)
-        return out
+        return out  # (B, T, D)
 
     def _load_from_state_dict(self, state_dict: dict, prefix: str, *args: object, **kwargs: object) -> None:  # noqa: E501
         """Warm-start pre-shift checkpoints: a missing zero-init ``shift`` head loads as zeros."""
         key = f"{prefix}shift.weight"
         if self.use_shift and key not in state_dict:
             state_dict[key] = torch.zeros_like(self.shift.weight)
-        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)  # type: ignore[arg-type]
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)

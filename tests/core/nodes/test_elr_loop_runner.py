@@ -221,3 +221,50 @@ def test_node_graph_loop1_scale_is_wired_and_validated() -> None:
         _build_tiny(loop1_scale=0.0)
     with pytest.raises(ConfigSchemaError, match="entry_shift"):
         _build_tiny(entry_shift="yes")
+
+
+def test_elr_loop_runner_checkpointing_preserves_aux_loss_and_grads() -> None:
+    """Checkpointed loop preserves aux_loss forward value and backward gradients through it."""
+    torch.manual_seed(13)
+
+    class _TokensWithAuxBlock(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+            self.aux_proj = torch.nn.Linear(8, 1)
+            self.use_gradient_checkpointing = False
+
+        def forward(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+            return {
+                "tokens": self.proj(tokens),
+                "aux_loss": self.aux_proj(tokens).pow(2).mean(),
+            }
+
+    block = _TokensWithAuxBlock()
+    runner = ElrLoopRunner(block, model_dim=8, num_loops=2, max_loops=3, d_cond=8)
+    x = torch.randn(2, 4, 8)
+
+    runner.train()
+    block.use_gradient_checkpointing = False
+    out_plain = runner(tokens=x, num_loops=3)
+    assert "aux_loss" in out_plain
+    (out_plain["tokens"].pow(2).mean() + 0.5 * out_plain["aux_loss"]).backward()
+    grads_plain = {
+        n: p.grad.detach().clone() for n, p in runner.named_parameters() if p.grad is not None
+    }
+    assert torch.count_nonzero(grads_plain["block.aux_proj.weight"]) > 0
+
+    runner.zero_grad(set_to_none=True)
+    block.use_gradient_checkpointing = True
+    out_ckpt = runner(tokens=x, num_loops=3)
+    assert "aux_loss" in out_ckpt
+    (out_ckpt["tokens"].pow(2).mean() + 0.5 * out_ckpt["aux_loss"]).backward()
+    grads_ckpt = {
+        n: p.grad.detach().clone() for n, p in runner.named_parameters() if p.grad is not None
+    }
+
+    torch.testing.assert_close(out_ckpt["tokens"], out_plain["tokens"], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(out_ckpt["aux_loss"], out_plain["aux_loss"], atol=1e-6, rtol=1e-6)
+    assert set(grads_ckpt.keys()) == set(grads_plain.keys())
+    for name in grads_plain:
+        torch.testing.assert_close(grads_ckpt[name], grads_plain[name], atol=1e-5, rtol=1e-5)

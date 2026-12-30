@@ -95,14 +95,59 @@ class ElrLoopRunner(nn.Module):
             loop1_scale=float(cfg.get("loop1_scale", 1.0)),
         )
 
-    def _accumulate_aux(
-        self, aux_acc: dict[str, Tensor], raw_out: Mapping[str, Any]
-    ) -> None:
+    def _extract_aux_items(self, raw_out: Mapping[str, Any]) -> list[tuple[str, Tensor]]:
+        """Extract floating-point scalar or ``aux_loss`` entries excluding ``primary_out``."""
+        items: list[tuple[str, Tensor]] = []
         for key, val in raw_out.items():
             if key == self.primary_out or not isinstance(val, Tensor) or not val.is_floating_point():  # noqa: E501
                 continue
             if val.ndim == 0 or "aux_loss" in key:
-                aux_acc[key] = aux_acc[key] + val if key in aux_acc else val
+                items.append((key, val))
+        return items
+
+    def _accumulate_aux(
+        self, aux_acc: dict[str, Tensor], raw_out: Mapping[str, Any]
+    ) -> None:
+        for key, val in self._extract_aux_items(raw_out):
+            aux_acc[key] = aux_acc[key] + val if key in aux_acc else val
+
+    def _run_block_ckpt(
+        self,
+        z_i: Tensor,
+        c_i: Tensor,
+        base_kwargs: Mapping[str, Any],
+        use_sublayer_cond: bool,
+        aux_acc: dict[str, Tensor],
+    ) -> tuple[Tensor, dict[str, Any]]:
+        """Run one gradient-checkpointed block pass preserving aux and extra outputs."""
+        aux_keys: list[str] = []
+        extra_out: dict[str, Any] = {}
+
+        def _run_block(z: Tensor, c: Tensor) -> Tensor | tuple[Tensor, ...]:
+            iter_kw = {**base_kwargs, self.primary_in: z}
+            if use_sublayer_cond:
+                iter_kw["cond"] = c
+            raw_res = self.block(**iter_kw)
+            raw_map = raw_res if isinstance(raw_res, Mapping) else {self.primary_out: raw_res}
+            prim = raw_map[self.primary_out]
+            aux_items = self._extract_aux_items(raw_map)
+            aux_set = {k for k, _ in aux_items}
+            extra_out.clear()
+            extra_out.update(
+                {k: v for k, v in raw_map.items() if k != self.primary_out and k not in aux_set}
+            )
+            if not aux_items:
+                return prim
+            aux_keys[:] = [k for k, _ in aux_items]
+            return (prim, *(v for _, v in aux_items))
+
+        ckpt_out = checkpoint(_run_block, z_i, c_i, use_reentrant=False)
+        if isinstance(ckpt_out, tuple):
+            candidate = ckpt_out[0]  # (B, T, D)
+            self._accumulate_aux(aux_acc, dict(zip(aux_keys, ckpt_out[1:], strict=True)))
+        else:
+            candidate = ckpt_out  # (B, T, D)
+        return candidate, {**extra_out, self.primary_out: candidate}
 
     def forward(
         self, *args: Any, num_loops: int | None = None, return_cond: bool = False, **kwargs: Any
@@ -131,17 +176,9 @@ class ElrLoopRunner(nn.Module):
             s_tilde = state + h_in  # (B, T, D)
             z_i = self.entry_modulation(s_tilde, h_in, c_i, loop_idx=loop_idx)  # (B, T, D)
             if use_ckpt:
-                def _run_block(z: Tensor, c: Tensor) -> Tensor:
-                    iter_kw = {**kwargs, self.primary_in: z}
-                    if use_sublayer_cond:
-                        iter_kw["cond"] = c
-                    raw_res = self.block(**iter_kw)
-                    if isinstance(raw_res, Mapping):
-                        return raw_res[self.primary_out]
-                    return raw_res
-
-                candidate = checkpoint(_run_block, z_i, c_i, use_reentrant=False)  # (B, T, D)
-                last_out = {self.primary_out: candidate}
+                candidate, last_out = self._run_block_ckpt(
+                    z_i, c_i, kwargs, use_sublayer_cond, aux_acc
+                )
             else:
                 iter_kw = {**kwargs, self.primary_in: z_i}
                 if use_sublayer_cond:

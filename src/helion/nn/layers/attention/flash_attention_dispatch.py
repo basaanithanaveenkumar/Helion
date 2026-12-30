@@ -2,6 +2,7 @@
 
 import importlib
 import importlib.util
+import inspect
 from collections.abc import Callable
 from typing import Any
 
@@ -25,6 +26,17 @@ def _log_once(level: str, message: str) -> None:
     getattr(logger, level)(message)
 
 
+def _accepts_dropout_p(fn: Callable[..., Any]) -> bool:
+    """Return True if ``fn`` accepts ``dropout_p`` (or ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True
+    return "dropout_p" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 class FlashAttentionDispatch:
     """Selects optimal attention kernel by GPU SM capability with logged SDPA fallback."""
 
@@ -39,6 +51,9 @@ class FlashAttentionDispatch:
         self.mode = norm_mode
         self.layer_name = layer_name
         self.backend = self.select_backend(device, mode=norm_mode, layer_name=layer_name)
+        self._fa4_module: str | None = None
+        self._cached_flash_fn: Callable[..., Any] | None = None
+        self._cached_accepts_dropout: bool = True
         self._warned_swa_fallback = False
 
     @staticmethod
@@ -137,12 +152,24 @@ class FlashAttentionDispatch:
         window_size: tuple[int, int] | None,
     ) -> Tensor:
         mod: Any = importlib.import_module(module_name)
-        fn: Callable[..., Tensor] = mod.flash_attn_func
+        fn: Callable[..., Any] = mod.flash_attn_func
         q_bthd, k_bthd, v_bthd = query.transpose(1, 2), key.transpose(1, 2), value.transpose(1, 2)
-        kw: dict[str, Any] = {"dropout_p": dropout_p, "causal": is_causal}
+        kw: dict[str, Any] = {"causal": is_causal}
+        if fn is not self._cached_flash_fn:
+            self._cached_flash_fn = fn
+            self._cached_accepts_dropout = _accepts_dropout_p(fn)
+        if self._cached_accepts_dropout:
+            kw["dropout_p"] = dropout_p
+        elif dropout_p > 0.0:
+            raise ValueError(
+                f"{module_name}.flash_attn_func does not accept dropout_p={dropout_p}."
+            )
         if window_size is not None:
             kw["window_size"] = window_size
-        return fn(q_bthd, k_bthd, v_bthd, **kw).transpose(1, 2)  # (B, H, T, d)
+        res = fn(q_bthd, k_bthd, v_bthd, **kw)
+        if isinstance(res, tuple):
+            res = res[0]
+        return res.transpose(1, 2)  # (B, H, T, d)
 
     def forward(
         self,
@@ -158,8 +185,13 @@ class FlashAttentionDispatch:
         win = (window_size - 1, 0) if (window_size is not None and is_causal) else None
         if attn_mask is None and query.dtype in (torch.bfloat16, torch.float16):
             if self.backend == "fa4":
-                mod_name = "flash_attn.cute" if self._has_module("flash_attn.cute") else "flash_attn_4"  # noqa: E501
-                return self._call_flash(mod_name, query, key, value, is_causal, dropout_p, win)
+                if self._fa4_module is None:
+                    self._fa4_module = (
+                        "flash_attn.cute" if self._has_module("flash_attn.cute") else "flash_attn_4"
+                    )
+                return self._call_flash(
+                    self._fa4_module, query, key, value, is_causal, dropout_p, win
+                )
             if self.backend == "fa2":
                 return self._call_flash("flash_attn", query, key, value, is_causal, dropout_p, win)
         if window_size is not None and attn_mask is not None and not self._warned_swa_fallback:

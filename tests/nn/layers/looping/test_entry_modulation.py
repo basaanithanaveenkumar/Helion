@@ -102,3 +102,22 @@ def test_entry_modulation_shift_warm_starts_from_checkpoint_without_it() -> None
     new = EntryModulation(model_dim=16, d_cond=8, use_shift=True)
     new.load_state_dict(old.state_dict())  # strict=True must not raise
     assert torch.count_nonzero(new.shift.weight) == 0
+
+
+@pytest.mark.parametrize("scale", [1e-4, 1.0, 1e3])
+def test_entry_modulation_bf16_matches_fp32_rms_norm_across_scales(scale: float) -> None:
+    """On loop_idx=2 in bfloat16, RMSNorm upcasts to fp32 (no NaN/Inf on tiny or large scales)."""
+    torch.manual_seed(11)
+    mod = EntryModulation(model_dim=16, d_cond=8, eps=1e-6).to(dtype=torch.bfloat16)
+    s_tilde = (torch.randn(2, 4, 16) * scale).to(dtype=torch.bfloat16)
+    h_in = torch.randn(2, 4, 16, dtype=torch.bfloat16)
+    cond = torch.randn(1, 1, 8, dtype=torch.bfloat16)
+
+    out = mod(s_tilde, h_in, cond, loop_idx=2)
+    assert out.dtype == torch.bfloat16
+    assert torch.isfinite(out).all()
+
+    x_fp32 = s_tilde.float()
+    inv_rms = torch.rsqrt(x_fp32.pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+    expected = (x_fp32 * inv_rms).to(dtype=torch.bfloat16)
+    torch.testing.assert_close(out, expected)

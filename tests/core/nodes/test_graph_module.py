@@ -153,3 +153,177 @@ def test_graph_module_gradient_checkpointing_matches_plain_gradients() -> None:
     ):
         assert p_plain.grad is not None and p_ckpt.grad is not None, f"Missing grad: {name}"
         torch.testing.assert_close(p_ckpt.grad, p_plain.grad, atol=1e-5, rtol=1e-5)
+
+
+def test_graph_module_shares_rope_across_sliding_window_attention_layers() -> None:
+    """GraphModule shares one RotaryEmbedding across sliding_window_attention layers."""
+    import helion.nn.layers.attention.sliding_window_attention  # noqa: F401
+
+    flt_3d = {"shape": ["B", "T", "D"], "dtype": "floating"}
+    spec: dict[str, Any] = {
+        "inputs": {"tokens": flt_3d},
+        "nodes": {
+            "swa_a": {
+                "type": "sliding_window_attention",
+                "model_dim": 16,
+                "num_heads": 2,
+                "num_kv_heads": 2,
+                "window_size": 4,
+                "use_rope": True,
+                "max_seq_len": 16,
+                "rope_base": 10000.0,
+                "inputs": {"tokens": "tokens"},
+            },
+            "swa_b": {
+                "type": "sliding_window_attention",
+                "model_dim": 16,
+                "num_heads": 2,
+                "num_kv_heads": 2,
+                "window_size": 4,
+                "use_rope": True,
+                "max_seq_len": 16,
+                "rope_base": 10000.0,
+                "inputs": {"tokens": "swa_a.output"},
+            },
+        },
+        "outputs": {"tokens": {"from": "swa_b.output", **flt_3d}},
+    }
+    gm = GraphModule(spec, level="block")
+    assert gm.swa_a.rope is not None
+    assert gm.swa_a.rope is gm.swa_b.rope
+
+
+def test_graph_module_return_hidden_skips_lm_head_and_preserves_other_outputs() -> None:
+    """return_hidden=True skips lm_head, applies lm_head.final_norm, and keeps extra outputs."""
+    torch.manual_seed(55)
+    spec = _tiny_model_spec(repeat=1, share_weights=False, use_moe_and_mtp=False)
+    spec["outputs"]["encoder_tokens"] = {
+        "from": "encoder.tokens",
+        "shape": ["B", "T", "D"],
+        "dtype": "floating",
+    }
+    gm = GraphModule(spec, block_defs=_tiny_block_defs())
+    gm.eval()
+
+    ids = torch.randint(0, 32, (2, 5), dtype=torch.int64)
+    with torch.no_grad():
+        full_out = gm(ids)
+        hidden_out = gm(ids, return_hidden=True)
+
+    assert "hidden_states" in hidden_out
+    assert "logits" not in hidden_out
+    assert "encoder_tokens" in hidden_out
+    torch.testing.assert_close(hidden_out["encoder_tokens"], full_out["encoder_tokens"])
+    reconstructed = hidden_out["hidden_states"] @ gm.lm_head.weight.T
+    torch.testing.assert_close(reconstructed, full_out["logits"], atol=1e-5, rtol=1e-5)
+
+
+def test_step_runner_fused_linear_ce_matches_unfused_on_tiny_elr_graph_module() -> None:
+    """StepRunner with fused_linear_ce=True matches fused_linear_ce=False on a tiny ELR model."""
+    from helion.core.nodes.sequential_model_expander import SequentialModelExpander
+    from helion.training.engine.step_runner import StepRunner
+    from helion.training.engine.train_config import TrainConfig
+    from helion.training.schedules.warmup_cosine import WarmupCosine
+
+    raw: dict[str, Any] = {
+        "defaults": {
+            "model_dim": 16,
+            "vocab_size": 32,
+            "max_seq_len": 16,
+            "num_layers": 1,
+            "effective_depth": 2,
+            "positional_encoding": {"type": "rope", "theta": 10000.0},
+        },
+        "blocks": {
+            "dense_layer": {
+                "type": "transformer_layer",
+                "operation_order": ["norm", "self_attn", "norm", "ffn"],
+                "ops": {
+                    "norm": {"type": "rms_norm", "eps": 1e-6},
+                    "self_attn": {
+                        "type": "grouped_query_attention",
+                        "num_heads": 2,
+                        "num_kv_heads": 2,
+                        "is_causal": True,
+                        "bias": False,
+                        "dropout": 0.0,
+                    },
+                    "ffn": {
+                        "type": "swiglu_ffn",
+                        "hidden_dim": 32,
+                        "bias": False,
+                        "dropout": 0.0,
+                    },
+                },
+            },
+        },
+        "models": {
+            "tiny_elr": {
+                "inputs": {"token_ids": {"shape": ["B", "T"], "dtype": "int64"}},
+                "sequence": [
+                    {"name": "embed", "type": "token_embedding_block"},
+                    {
+                        "name": "core",
+                        "type": "dense_layer",
+                        "loop": 2,
+                        "loop_mode": "elr",
+                        "max_loops": 2,
+                        "d_cond": 8,
+                    },
+                    {"name": "final_norm", "type": "output_norm", "eps": 1e-6},
+                    {"name": "lm_head", "type": "causal_lm_head", "tie_embeddings": True},
+                ],
+                "outputs": {
+                    "logits": {
+                        "from": "lm_head.logits",
+                        "shape": ["B", "T", "V"],
+                        "dtype": "floating",
+                    },
+                },
+            },
+        },
+    }
+    _, spec, blocks = SequentialModelExpander().expand(raw)
+    torch.manual_seed(123)
+    model_unfused = GraphModule(spec, level="model", block_defs=blocks)
+    model_fused = GraphModule(spec, level="model", block_defs=blocks)
+    model_fused.load_state_dict(model_unfused.state_dict())
+
+    device = torch.device("cpu")
+    batch = {
+        "input_ids": torch.randint(0, 32, (2, 6), dtype=torch.int64),
+        "labels": torch.randint(0, 32, (2, 6), dtype=torch.int64),
+    }
+
+    def _run_micro(model: GraphModule, *, fused: bool) -> tuple[float, dict[str, torch.Tensor]]:
+        cfg = TrainConfig(
+            precision="fp32",
+            fused_linear_ce=fused,
+            z_loss_coeff=0.0,
+            moe_aux_coeff=0.0,
+            ponder_loss_coeff=0.0,
+            max_steps=4,
+            grad_accum_steps=1,
+            use_mixed_depth_loops=False,
+        )
+        opt = torch.optim.SGD(model.parameters(), lr=1e-2)
+        sched = WarmupCosine(base_lr=1e-2, total_steps=4, warmup_steps=1, min_lr_ratio=0.1)
+        runner = StepRunner(
+            cfg, model, opt, sched, device, domain_names={0: "test"},
+            num_params=sum(p.numel() for p in model.parameters()),
+        )
+        model.train()
+        model.zero_grad(set_to_none=True)
+        res = runner._micro_step(batch, micro_weight=1.0, num_loops=2)
+        grads = {
+            n: p.grad.detach().clone() for n, p in model.named_parameters() if p.grad is not None
+        }
+        return float(res["total_loss"]), grads
+
+    loss_unfused, grads_unfused = _run_micro(model_unfused, fused=False)
+    loss_fused, grads_fused = _run_micro(model_fused, fused=True)
+
+    assert abs(loss_fused - loss_unfused) <= 1e-5
+    assert set(grads_fused.keys()) == set(grads_unfused.keys())
+    for name in grads_unfused:
+        torch.testing.assert_close(grads_fused[name], grads_unfused[name], atol=1e-5, rtol=1e-5)
