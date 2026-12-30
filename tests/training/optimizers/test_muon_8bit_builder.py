@@ -93,3 +93,49 @@ def test_muon_8bit_pretrain_config_loads_and_builds_optimizer() -> None:
     assert isinstance(builder, Muon8BitBuilder)
     optimizer = builder.build(_ToyLM())
     assert isinstance(optimizer, Muon8Bit)
+
+
+def test_muon_8bit_builder_routes_elr_and_router_to_adamw() -> None:
+    """ELR and MoE router 2D weights route to AdamW decay; attention/FFN/experts use Muon8Bit."""
+    adamw_names = [
+        "loop_conditioner.net.0.weight",
+        "entry_modulation.scale.weight",
+        "adaptive_delta.exit_gate.weight",
+        "adaptive_delta.w_beta.weight",
+        "elr_modulator.sublayers.self_attn_1.scale.weight",
+        "attn_cond.down.weight",
+        "ffn_cond.up.weight",
+        "router.gate.weight",
+    ]
+    muon_names = [
+        "self_attn.query_projection.weight",
+        "self_attn.output_gate.weight",
+        "ffn.gate.weight",
+        "routed_experts.0.up.weight",
+        "shared_experts.down.weight",
+    ]
+    root = nn.Module()
+    for full_name in adamw_names + muon_names:
+        parts = full_name.split(".")
+        curr = root
+        for part in parts[:-1]:
+            if not hasattr(curr, part):
+                curr.add_module(part, nn.Module())
+            curr = getattr(curr, part)
+        curr.register_parameter(parts[-1], nn.Parameter(torch.randn(4, 4)))
+
+    opt = Muon8BitBuilder(lr=0.02, adamw_lr=3e-4, weight_decay=0.05).build(root)
+    muon_ids = {id(p) for g in opt.param_groups if g["use_muon"] for p in g["params"]}
+    adamw_decay_ids = {
+        id(p)
+        for g in opt.param_groups
+        if not g["use_muon"] and g["weight_decay"] > 0.0
+        for p in g["params"]
+    }
+    named = dict(root.named_parameters())
+    for name in adamw_names:
+        assert id(named[name]) in adamw_decay_ids, name
+        assert id(named[name]) not in muon_ids, name
+    for name in muon_names:
+        assert id(named[name]) in muon_ids, name
+        assert id(named[name]) not in adamw_decay_ids, name
