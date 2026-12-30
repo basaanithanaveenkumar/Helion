@@ -87,14 +87,79 @@ def test_muon_builder_partitions_hidden_heads_and_1d_params() -> None:
     decay_ids = {id(p) for p in decay_group["params"]}
     nodecay_ids = {id(p) for p in nodecay_group["params"]}
 
+    non_muon_tags = (
+        "embed",
+        "lm_head",
+        "mtp_head",
+        "head.",
+        "loop_conditioner",
+        "entry_modulation",
+        "adaptive_delta",
+        "elr_modulator",
+        "attn_cond",
+        "ffn_cond",
+        "router",
+    )
     for name, param in model.named_parameters():
         low = name.lower()
         if param.ndim < 2:
             assert id(param) in nodecay_ids
-        elif any(tag in low for tag in ("embed", "lm_head", "mtp_head", "head.")):
+        elif any(tag in low for tag in non_muon_tags):
             assert id(param) in decay_ids
         else:
             assert id(param) in muon_ids
+
+
+def _make_elr_router_routing_module() -> tuple[torch.nn.Module, list[str], list[str]]:
+    """Build a tiny module with realistic ELR, router, attention, and expert 2D weights."""
+    adamw_names = [
+        "loop_conditioner.net.0.weight",
+        "entry_modulation.scale.weight",
+        "adaptive_delta.exit_gate.weight",
+        "adaptive_delta.w_beta.weight",
+        "elr_modulator.sublayers.self_attn_1.scale.weight",
+        "attn_cond.down.weight",
+        "ffn_cond.up.weight",
+        "router.gate.weight",
+    ]
+    muon_names = [
+        "self_attn.query_projection.weight",
+        "self_attn.output_gate.weight",
+        "ffn.gate.weight",
+        "routed_experts.0.up.weight",
+        "shared_experts.down.weight",
+    ]
+    root = torch.nn.Module()
+    for full_name in adamw_names + muon_names:
+        parts = full_name.split(".")
+        curr = root
+        for part in parts[:-1]:
+            if not hasattr(curr, part):
+                curr.add_module(part, torch.nn.Module())
+            curr = getattr(curr, part)
+        curr.register_parameter(parts[-1], torch.nn.Parameter(torch.randn(4, 4)))
+    return root, adamw_names, muon_names
+
+
+def test_muon_builder_routes_elr_and_router_to_adamw() -> None:
+    """ELR and MoE router 2D weights route to AdamW decay; attention/FFN/experts use Muon."""
+    model, adamw_names, muon_names = _make_elr_router_routing_module()
+    opt = MuonBuilder(lr=0.02, adamw_lr=3e-4, weight_decay=0.05).build(model)
+
+    muon_ids = {id(p) for g in opt.param_groups if g["use_muon"] for p in g["params"]}
+    adamw_decay_ids = {
+        id(p)
+        for g in opt.param_groups
+        if not g["use_muon"] and g["weight_decay"] > 0.0
+        for p in g["params"]
+    }
+    named = dict(model.named_parameters())
+    for name in adamw_names:
+        assert id(named[name]) in adamw_decay_ids, name
+        assert id(named[name]) not in muon_ids, name
+    for name in muon_names:
+        assert id(named[name]) in muon_ids, name
+        assert id(named[name]) not in adamw_decay_ids, name
 
 
 def test_muon_builder_validation_and_frozen_model() -> None:

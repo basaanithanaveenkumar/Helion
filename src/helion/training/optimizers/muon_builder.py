@@ -5,6 +5,22 @@ import torch.nn as nn
 from helion.core.registry import OPTIMIZERS
 from helion.training.optimizers.muon import Muon
 
+# Exclude embeddings, LM heads, low-rank ELR conditioning/gate heads, and MoE routers from
+# Muon Newton-Schulz updates so they train smoothly with AdamW instead.
+_NON_MUON_TAGS: tuple[str, ...] = (
+    "embed",
+    "lm_head",
+    "mtp_head",
+    "head.",
+    "loop_conditioner",
+    "entry_modulation",
+    "adaptive_delta",
+    "elr_modulator",
+    "attn_cond",
+    "ffn_cond",
+    "router",
+)
+
 
 @OPTIMIZERS.register("muon")
 class MuonBuilder:
@@ -33,11 +49,11 @@ class MuonBuilder:
         self.adamw_lr, self.betas, self.eps = adamw_lr, betas, eps
 
     def _is_muon_param(self, name: str, param: nn.Parameter) -> bool:
-        """Route only hidden >=2D linear weights (excluding embeddings and LM heads) to Muon."""
+        """Route only hidden >=2D token-mixing weights to Muon (exclude heads, ELR, routers)."""
         if param.ndim < 2:
             return False
         low = name.lower()
-        return not any(tag in low for tag in ("embed", "lm_head", "mtp_head", "head."))
+        return not any(tag in low for tag in _NON_MUON_TAGS)
 
     def build(self, model: nn.Module) -> Muon:
         """Partition ``model`` parameters into Muon, AdamW-decay, and AdamW-no-decay groups."""

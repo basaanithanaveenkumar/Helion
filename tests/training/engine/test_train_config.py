@@ -290,6 +290,9 @@ def test_7b_pretrain_and_model_configs_mirror_8b() -> None:
         assert cfg.save_every_steps == 500, str(path)
         assert cfg.eval_every_steps == 8000, str(path)
         assert cfg.grad_accum_steps == 4, str(path)
+        assert cfg.optimizer is not None, str(path)
+        assert cfg.optimizer["lr"] == pytest.approx(0.015), str(path)
+        assert cfg.z_loss_coeff == pytest.approx(1e-5), str(path)
         assert cfg.mixed_depth_k1_override_fraction == 0.0, str(path)
         expected = _expected_loop_choices(path.name)
         if expected is None:
@@ -301,6 +304,9 @@ def test_7b_pretrain_and_model_configs_mirror_8b() -> None:
             assert cfg.use_mixed_depth_loops is True, str(path)
             assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
             assert cfg.ensure_these_k_everystep == [1], str(path)
+
+    raw_7b_legacy = runner.load_recipe("configs/training/pretrain/helion_7b_elr_looped.yaml")
+    assert TrainConfig(**raw_7b_legacy["training"]).z_loss_coeff == pytest.approx(1e-5)
 
     for model_path in models_7b:
         if "moe_e17" not in model_path.name:
@@ -359,7 +365,7 @@ def test_7b_and_8b_dense_models_match_symmetric_gwl_patterns() -> None:
         is_7b = path.parent.name == "helion_7b"
         if is_7b:
             assert _stage_gwl_pattern(model.prelude) == "GGWLLLWGWLLLWG", str(path)
-            assert _stage_gwl_pattern(core_stage) == "GWLLLWGWLLLLWGWLLLLWGWLLLWGG", str(path)
+            assert _stage_gwl_pattern(core_stage) == "GWLLWGWLLLWGWLLWGWLLLWGWLLWG", str(path)
             assert _stage_gwl_pattern(model.coda) == "GWLLLWGWLLLWGG", str(path)
             expected_counts = (0, 28, 14) if is_looped else (0, 0, 0)
         else:
@@ -453,11 +459,15 @@ def test_7b_model_configs_56_layers_and_moe_aux_loss_shapes() -> None:
     assert len(moe_7b) == 5
     expander = SequentialModelExpander()
     expected_shapes = {
-        "l1_aux_loss": [3],
-        "l2_aux_loss": [4],
-        "l3_aux_loss": [4],
+        "l1_aux_loss": [2],
+        "l2_aux_loss": [3],
+        "l3_aux_loss": [2],
         "l4_aux_loss": [3],
-        "g4_aux_loss": [2],
+        "l5_aux_loss": [2],
+        "g4_aux_loss": [],
+        "w9_aux_loss": [],
+        "w10_aux_loss": [],
+        "g5_aux_loss": [],
     }
     for path in moe_7b:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))

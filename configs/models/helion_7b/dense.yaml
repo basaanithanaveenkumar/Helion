@@ -110,7 +110,7 @@ blocks:
       type: swa_2048_dense
     - name: l1
       type: swa_1024_dense
-      stack: 3
+      stack: 2
     - name: w2
       type: swa_2048_dense
     - name: g1
@@ -119,7 +119,7 @@ blocks:
       type: swa_2048_dense
     - name: l2
       type: swa_1024_dense
-      stack: 4
+      stack: 3
     - name: w4
       type: swa_2048_dense
     - name: g2
@@ -128,7 +128,7 @@ blocks:
       type: swa_2048_dense
     - name: l3
       type: swa_1024_dense
-      stack: 4
+      stack: 2
     - name: w6
       type: swa_2048_dense
     - name: g3
@@ -142,10 +142,18 @@ blocks:
       type: swa_2048_dense
     - name: g4
       type: gqa_dense
+    - name: w9
+      type: swa_2048_dense
+    - name: l5
+      type: swa_1024_dense
       stack: 2
+    - name: w10
+      type: swa_2048_dense
+    - name: g5
+      type: gqa_dense
     outputs:
       tokens:
-        from: g4.tokens
+        from: g5.tokens
         shape:
         - B
         - T
