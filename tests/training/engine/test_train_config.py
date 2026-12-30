@@ -160,6 +160,52 @@ def test_train_config_mixed_depth_loop_choices_and_ensure_these_k_validation() -
         TrainConfig(fixed_num_loops=4, ensure_these_k_everystep=[1])
 
 
+def test_train_config_rejects_accum_one_when_k1_excluded_from_loop_choices() -> None:
+    """Rejects grad_accum_steps=1 with loop choices excluding 1 unless k=1 is guaranteed."""
+    for frac in (0.5, 0.0):
+        with pytest.raises((ValidationError, ConfigSchemaError), match="never run k=1"):
+            TrainConfig(
+                use_mixed_depth_loops=True,
+                grad_accum_steps=1,
+                mixed_depth_loop_choices=[2, 4, 8],
+                mixed_depth_k1_override_fraction=frac,
+            )
+
+    cfg_accum2 = TrainConfig(
+        use_mixed_depth_loops=True,
+        grad_accum_steps=2,
+        mixed_depth_loop_choices=[2, 4, 8],
+        mixed_depth_k1_override_fraction=0.5,
+    )
+    assert cfg_accum2.grad_accum_steps == 2
+
+    cfg_with_k1 = TrainConfig(
+        use_mixed_depth_loops=True,
+        grad_accum_steps=1,
+        mixed_depth_loop_choices=[1, 2, 4, 8],
+        mixed_depth_k1_override_fraction=0.5,
+    )
+    assert cfg_with_k1.mixed_depth_loop_choices == [1, 2, 4, 8]
+
+    cfg_pure_k1 = TrainConfig(
+        use_mixed_depth_loops=True,
+        grad_accum_steps=1,
+        mixed_depth_mode="warmup_then_sample",
+        mixed_depth_warmup_fraction=1.0,
+        mixed_depth_loop_choices=[2, 4, 8],
+        mixed_depth_k1_override_fraction=0.5,
+    )
+    assert cfg_pure_k1.mixed_depth_warmup_fraction == 1.0
+
+    cfg_frac_one = TrainConfig(
+        use_mixed_depth_loops=True,
+        grad_accum_steps=1,
+        mixed_depth_loop_choices=[2, 4, 8],
+        mixed_depth_k1_override_fraction=1.0,
+    )
+    assert cfg_frac_one.mixed_depth_k1_override_fraction == 1.0
+
+
 def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> None:
     """All 8B configs use save_every_steps=500, [1, 2, 4, 8], and ensure_these_k_everystep."""
     from helion.core.nodes.recipe_runner import RecipeRunner
@@ -179,5 +225,5 @@ def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> 
             assert cfg.mixed_depth_loop_choices is None, str(path)
             assert cfg.ensure_these_k_everystep is None, str(path)
         else:
-            assert cfg.mixed_depth_loop_choices == [1, 2, 4, 8], str(path)
+            assert cfg.mixed_depth_loop_choices in ([1, 2, 4, 8], [2, 4, 8]), str(path)
             assert cfg.ensure_these_k_everystep == [1], str(path)

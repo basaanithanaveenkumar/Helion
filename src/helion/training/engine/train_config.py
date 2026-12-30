@@ -146,6 +146,26 @@ class TrainConfig(StrictModel):
                 raise ValueError(
                     "ensure_these_k_everystep cannot be combined with fixed_num_loops."
                 )
+        is_pure_k1 = (
+            self.mixed_depth_mode == "warmup_then_sample"
+            and self.mixed_depth_warmup_fraction >= 1.0
+        )
+        if (
+            self.use_mixed_depth_loops
+            and self.fixed_num_loops is None
+            and not is_pure_k1
+            and self.grad_accum_steps <= 1
+            and self.mixed_depth_k1_override_fraction < 1.0
+            and self.mixed_depth_loop_choices is not None
+            and 1 not in self.mixed_depth_loop_choices
+        ):
+            raise ValueError(
+                f"grad_accum_steps={self.grad_accum_steps} with "
+                f"mixed_depth_loop_choices={self.mixed_depth_loop_choices} (excluding 1) and "
+                f"mixed_depth_k1_override_fraction={self.mixed_depth_k1_override_fraction} would "
+                f"never run k=1 (0% of steps). Set grad_accum_steps >= 2 or include 1 in "
+                f"mixed_depth_loop_choices."
+            )
         return self
 
     @classmethod
