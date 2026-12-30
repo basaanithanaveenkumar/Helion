@@ -1,14 +1,15 @@
 """Strict Pydantic configuration for Helion depth distillation runs."""
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
-from pydantic import ConfigDict, Field, ValidationError, model_validator
+from pydantic import ConfigDict, Field, StrictInt, ValidationError, model_validator
 
 from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.strict_model import StrictModel
+from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
 
 
 class DepthDistillConfig(StrictModel):
@@ -28,6 +29,21 @@ class DepthDistillConfig(StrictModel):
     batch_size: int = Field(default=1, ge=1)
     grad_accum_steps: int = Field(default=1, ge=1)
     precision: Literal["bf16", "fp16", "fp32"] = "bf16"
+    pure_bf16: bool = False
+    flash_attention: Literal["auto", "fa4", "fa2", "sdpa", "off"] | None = None
+    optimizer: dict[str, Any] | None = None
+    schedule: dict[str, Any] | None = None
+    warmup_fraction: float = Field(default=0.05, ge=0.0, lt=1.0)
+    min_lr_ratio: float = Field(default=0.1, ge=0.0, le=1.0)
+    use_gradient_checkpointing: bool = False
+    checkpoint_every_n_layers: int = Field(default=1, ge=1)
+    use_compile: bool = False
+    truncated_bptt_steps: StrictInt | None = Field(default=None, ge=1)
+    route_replay: bool | None = None
+    torch_titan_fp8: TorchTitanFp8Config = Field(default_factory=TorchTitanFp8Config)
+    save_every_steps: int = Field(default=500, ge=1)
+    auto_resume: bool = False
+    resume_from: str | None = None
     seed: int = 42
     output_dir: str = "outputs/runs/depth_distill"
     model_config_path: str | None = Field(default=None, alias="model_config")
@@ -43,11 +59,17 @@ class DepthDistillConfig(StrictModel):
 
     @model_validator(mode="after")
     def _validate_loop_counts(self) -> "DepthDistillConfig":
-        """Ensure teacher performs at least as many loops as the student."""
+        """Validate loop bounds, resume exclusivity, and pure_bf16 precision pairing."""
         if self.teacher_loops < self.student_loops:
             raise ValueError(
                 f"teacher_loops ({self.teacher_loops}) must be >= "
                 f"student_loops ({self.student_loops})."
+            )
+        if self.init_from is not None and self.resume_from is not None:
+            raise ValueError("init_from and resume_from are mutually exclusive; set only one.")
+        if self.pure_bf16 and self.precision != "bf16":
+            raise ValueError(
+                f"pure_bf16=True requires precision='bf16', got {self.precision!r}."
             )
         return self
 

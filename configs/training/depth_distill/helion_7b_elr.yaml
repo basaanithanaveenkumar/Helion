@@ -1,21 +1,46 @@
-# Depth distillation stage config for Helion 7B ELR Looped MoE (k=4 -> k=1).
+# Depth distillation stage config for Helion 7B Dense ELR Looped (RTX PRO 6000 96 GB, FP8).
+# Distills a 4-loop teacher (no_grad) into a 1-loop student; dense_looped_k1_8 supports max_loops=8.
 student_loops: 1
 teacher_loops: 4
 temperature: 1.0
 distill_weight: 1.0
 ce_weight: 0.0
-lr: 0.0001
+lr: 1.0e-4
 weight_decay: 0.01
 grad_clip_norm: 1.0
 max_steps: 1000
 batch_size: 1
-grad_accum_steps: 1
+grad_accum_steps: 4
 precision: bf16
+pure_bf16: false
+flash_attention: auto
+use_gradient_checkpointing: true
+checkpoint_every_n_layers: 4
+use_compile: false
+torch_titan_fp8:
+  enabled: true
+  fp8_recipe: mxfp8
+  regional_compile: true
+  use_fsdp2: false
+  debug_steps: 20
+optimizer:
+  type: adamw_8bit
+  lr: 1.0e-4
+  betas: [0.9, 0.95]
+  weight_decay: 0.01
+schedule:
+  type: warmup_cosine
+  warmup_fraction: 0.05
+  min_lr_ratio: 0.1
+moe_aux_coeff: 0.0
+router_bias_rate: 0.0
+save_every_steps: 250
+auto_resume: true
 seed: 42
-output_dir: outputs/runs/helion_7b_elr_depth_distill
-model_config: configs/models/helion_7b_elr_looped.yaml
+output_dir: outputs/runs/depth_distill/helion_7b_dense_looped_k1_8_fp8_rtx6000
+model_config: configs/models/helion_7b/dense_looped_k1_8.yaml
 init_from: null
-train_cache_dir: data/cache/tokens/pretrain_train_4k
-val_cache_dir: data/cache/tokens/pretrain_val_4k
-seq_len: 4096
+train_cache_dir: data/cache/tokens/pretrain_train
+val_cache_dir: data/cache/tokens/pretrain_val
+seq_len: 8192
 log_every_steps: 50
