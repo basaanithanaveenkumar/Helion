@@ -15,6 +15,8 @@ from torch.utils.checkpoint import checkpoint
 from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LOSSES
 
+_CCE_DTYPES = (torch.bfloat16, torch.float16)
+
 
 def _try_import_cce() -> Callable[..., Any] | None:
     """Return ``cut_cross_entropy.linear_cross_entropy`` if installed, else ``None``."""
@@ -130,6 +132,13 @@ class FusedLinearCrossEntropy(nn.Module):
             "num_errors": err_total.detach(),
         }
 
+    @staticmethod
+    def _cce_inputs(hidden_states: Tensor, weight: Tensor) -> tuple[Tensor, Tensor]:
+        """Cast fp32 hidden states / head weight to bf16 (CCE backward only supports bf16/fp16)."""
+        low = hidden_states.dtype if hidden_states.dtype in _CCE_DTYPES else torch.bfloat16
+        # Differentiable casts: grads flow back to the fp32 master head weight unchanged.
+        return hidden_states.to(low), weight.to(low)
+
     def _target_logits(self, hidden_states: Tensor, weight: Tensor, labels: Tensor) -> Tensor:
         """Return the exact target logit ``h_t . W[y_t]`` per token in float32 (no full logits)."""
         dim = hidden_states.shape[-1]
@@ -144,7 +153,8 @@ class FusedLinearCrossEntropy(nn.Module):
     ) -> tuple[Tensor, Tensor | None]:
         """Call CCE for per-token NLL; request ``return_lse`` only when supported and needed."""
         dim = hidden_states.shape[-1]
-        args = (hidden_states.reshape(-1, dim), weight, labels.long().reshape(-1))  # (N, D)
+        # CCE asserts a contiguous (N, D) embedding matrix.
+        args = (hidden_states.reshape(-1, dim).contiguous(), weight, labels.long().reshape(-1))
         kwargs: dict[str, Any] = {"ignore_index": self.ignore_index, "reduction": "none"}
         if want_lse and self._cce_has_lse is not False:
             try:
@@ -175,6 +185,7 @@ class FusedLinearCrossEntropy(nn.Module):
         valid = (labels != self.ignore_index).float()  # (B, T)
         # Step 1: per-token NLL (and LSE when z-loss needs it) from the SRAM kernel.
         want_lse = z_loss_coeff > 0.0
+        hidden_states, weight = self._cce_inputs(hidden_states, weight)  # bf16 / fp16
         raw_nll, lse = self._call_cce(cce_fn, hidden_states, weight, labels, want_lse)
         raw_nll = raw_nll.float().view(batch_size, seq_len)  # (B, T)
         if want_lse and lse is None:
