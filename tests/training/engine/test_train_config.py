@@ -160,8 +160,18 @@ def test_train_config_mixed_depth_loop_choices_and_ensure_these_k_validation() -
         TrainConfig(fixed_num_loops=4, ensure_these_k_everystep=[1])
 
 
+def _expected_loop_choices(path: Path) -> list[int]:
+    if path.stem.endswith("k1_5"):
+        return [2, 4, 5]
+    if path.stem.endswith("k1_6"):
+        return [2, 4, 6]
+    if path.stem.endswith("k1_8"):
+        return [2, 4, 8]
+    return [2, 4]
+
+
 def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> None:
-    """All 8B configs use save_every_steps=500, [1, 2, 4, 8], and ensure_these_k_everystep."""
+    """All 8B configs use save_every_steps=500, exact loop choices, and ensure_these_k."""
     from helion.core.nodes.recipe_runner import RecipeRunner
 
     config_paths = sorted(Path("configs/training/pretrain/helion_8b").glob("*.yaml"))
@@ -178,6 +188,46 @@ def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> 
             assert cfg.fixed_num_loops == 4, str(path)
             assert cfg.mixed_depth_loop_choices is None, str(path)
             assert cfg.ensure_these_k_everystep is None, str(path)
-        else:
-            assert cfg.mixed_depth_loop_choices == [1, 2, 4, 8], str(path)
+        elif not cfg.use_mixed_depth_loops:
             assert cfg.ensure_these_k_everystep == [1], str(path)
+        else:
+            assert cfg.mixed_depth_loop_choices == _expected_loop_choices(path), str(path)
+            assert cfg.ensure_these_k_everystep == [1], str(path)
+
+
+def test_1b_2b_5b_7b_pretrain_and_model_configs() -> None:
+    """1B/2B/5B/7B suites each have 10 valid pretrain and model configs."""
+    import yaml
+
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    runner = RecipeRunner()
+    for scale in ("helion_1b", "helion_2b", "helion_5b", "helion_7b"):
+        pretrain_paths = sorted(Path(f"configs/training/pretrain/{scale}").glob("*.yaml"))
+        model_paths = sorted(Path(f"configs/models/{scale}").glob("*.yaml"))
+        assert len(pretrain_paths) == 10, scale
+        assert len(model_paths) == 10, scale
+
+        for path in pretrain_paths:
+            raw = runner.load_recipe(str(path))
+            runner.validate_recipe(raw)
+            cfg = TrainConfig(**raw["training"])
+            assert cfg.save_every_steps == 500, str(path)
+            assert cfg.eval_every_steps == 10000, str(path)
+            if "looped" in path.stem:
+                assert cfg.use_mixed_depth_loops is True, str(path)
+                assert cfg.mixed_depth_loop_choices == _expected_loop_choices(path), str(path)
+                assert cfg.ensure_these_k_everystep == [1], str(path)
+            else:
+                assert cfg.use_mixed_depth_loops is False, str(path)
+                assert cfg.mixed_depth_loop_choices is None, str(path)
+                assert cfg.ensure_these_k_everystep is None, str(path)
+
+        for model_path in model_paths:
+            if "moe_e17" not in model_path.stem:
+                continue
+            model_raw = yaml.safe_load(model_path.read_text(encoding="utf-8"))
+            ffn = model_raw["blocks"]["swa_1024_core"]["overrides"]["ops.ffn"]
+            assert ffn["num_routed_experts"] == 16, str(model_path)
+            assert ffn["num_shared_experts"] == 1, str(model_path)
+            assert ffn["top_k"] == 2, str(model_path)

@@ -56,7 +56,7 @@ training:
   mixed_depth_warmup_fraction: 1.0
   mixed_depth_k1_prob: null
   mixed_depth_k1_override_fraction: 0.1
-  mixed_depth_loop_choices: [1, 2, 4, 8]
+  mixed_depth_loop_choices: [2, 4]
   ensure_these_k_everystep: [1]
   mixed_depth_phase_steps: 1000
   truncated_bptt_steps: null  # BPTT: null backprops through all executed loops.
