@@ -1,4 +1,4 @@
-"""Moves a model to its target device, precision, attention backend, and checkpointing mode."""
+"""Moves a model to its target device, precision, attention, checkpointing, and TBPTT mode."""
 
 import torch
 import torch.nn as nn
@@ -7,7 +7,7 @@ from helion.training.engine.train_config import TrainConfig
 
 
 class ModelPreparer:
-    """Applies runtime precision, FlashAttention override, and gradient checkpointing settings."""
+    """Applies runtime precision, FlashAttention, gradient checkpointing, and TBPTT settings."""
 
     @staticmethod
     def prepare(model: nn.Module, config: TrainConfig, device: torch.device) -> nn.Module:
@@ -37,4 +37,7 @@ class ModelPreparer:
             for attr in ("use_gradient_checkpointing", "checkpoint_every_n_layers"):
                 if hasattr(moved, attr):
                     setattr(moved, attr, getattr(config, attr))
+        for mod in moved.modules():
+            if hasattr(mod, "truncated_bptt_steps"):
+                mod.truncated_bptt_steps = config.truncated_bptt_steps  # type: ignore[assignment]
         return moved

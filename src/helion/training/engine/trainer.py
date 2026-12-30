@@ -30,6 +30,7 @@ from helion.training.engine.histogram_watcher import HistogramWatcher
 from helion.training.engine.model_preparer import ModelPreparer
 from helion.training.engine.new_param_warmup_scheduler import NewParamWarmupScheduler
 from helion.training.engine.progressive_layer_scheduler import ProgressiveLayerScheduler
+from helion.training.engine.run_config_snapshotter import RunConfigSnapshotter
 from helion.training.engine.step_runner import StepRunner
 from helion.training.engine.torch_titan_fp8_preparer import TorchTitanFp8Preparer
 from helion.training.engine.train_config import TrainConfig
@@ -444,6 +445,17 @@ class Trainer:
             latest_tag=True,
         )
         ModelSummaryLogger.log_startup(self.model, self.config)
+        RunConfigSnapshotter(
+            output_dir=self.output_dir,
+            config=self.config,
+            model=self.model,
+            device=self.device,
+            total_steps=self.total_steps,
+            domain_names=self.domain_names,
+            dataset_unique_tokens=self.dataset_unique_tokens,
+            logging_config_path=log_p if log_p.is_file() else None,
+        ).write()
+        self.hf_syncer.push_configs_async()
         horizon = self.total_steps if self.total_steps is not None else "EOF"
         logger.info(
             f"Starting Helion training from step {start_step} to {horizon} "

@@ -49,8 +49,8 @@ training:
   checkpoint_every_n_layers: 1
   use_mixed_depth_loops: true
   mixed_depth_mode: uniform
-  mixed_depth_k1_override_fraction: 0.1
-  mixed_depth_loop_choices: [1, 2, 4, 8]
+  mixed_depth_k1_override_fraction: 0.0
+  mixed_depth_loop_choices: [2, 4, 6, 8]
   ensure_these_k_everystep: [1]
   mixed_depth_warmup_fraction: 0.5
   mixed_depth_k1_prob: null

@@ -27,9 +27,11 @@ class HfRunSyncer:
         self.config = config
         self.interval_seconds = float(config.interval_hours) * 3600.0
         self.path_in_repo = config.path_in_repo or self.output_dir.name
-        self._upload_fn = upload_fn or self._default_upload
+        self._upload_fn = upload_fn
+        self._upload_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._config_thread: threading.Thread | None = None
 
     @staticmethod
     def _default_upload(
@@ -51,28 +53,31 @@ class HfRunSyncer:
             repo_type="model",
             allow_patterns=allow_patterns,
             ignore_patterns=["*.tmp", "step_*.pt"],
-            commit_message=f"Sync {path_in_repo} (latest/best checkpoints + TensorBoard logs)",
+            commit_message=(
+                f"Sync {path_in_repo} (latest/best checkpoints, configs + TensorBoard logs)"
+            ),
         )
 
-    def push_once(self) -> bool:
-        """Attempt one upload of ``output_dir``; return True on success, False otherwise."""
+    def _push_patterns(self, patterns: list[str]) -> bool:
+        """Upload files matching ``patterns`` from ``output_dir``; return True on success."""
         if not self.config.enabled or not self.config.repo_id:
             return False
         if not self.output_dir.is_dir():
             return False
         try:
-            if self._upload_fn is self._default_upload:
-                self._default_upload(
-                    self.output_dir,
-                    self.config.repo_id,
-                    self.path_in_repo,
-                    self.config.private,
-                    self.config.allow_patterns,
-                )
-            else:
-                self._upload_fn(
-                    self.output_dir, self.config.repo_id, self.path_in_repo, self.config.private
-                )
+            with self._upload_lock:
+                if self._upload_fn is None:
+                    self._default_upload(
+                        self.output_dir,
+                        self.config.repo_id,
+                        self.path_in_repo,
+                        self.config.private,
+                        patterns,
+                    )
+                else:
+                    self._upload_fn(
+                        self.output_dir, self.config.repo_id, self.path_in_repo, self.config.private
+                    )
             logger.info(
                 "HF sync uploaded {} -> {} ({})",
                 self.output_dir,
@@ -83,6 +88,26 @@ class HfRunSyncer:
         except Exception as exc:
             logger.warning("HF sync failed for {}: {}", self.output_dir, exc)
             return False
+
+    def push_once(self) -> bool:
+        """Attempt one upload of ``output_dir``; return True on success, False otherwise."""
+        return self._push_patterns(self.config.allow_patterns)
+
+    def push_configs_async(self) -> bool:
+        """Spawn a non-blocking daemon upload for ``*.yaml`` config snapshots in ``output_dir``."""
+        if not self.config.enabled or not self.config.repo_id or not self.output_dir.is_dir():
+            return False
+        yaml_patterns = [p for p in self.config.allow_patterns if p.endswith(".yaml")]
+        if not yaml_patterns:
+            return False
+        self._config_thread = threading.Thread(
+            target=self._push_patterns,
+            args=(yaml_patterns,),
+            name="helion-hf-sync-configs",
+            daemon=True,
+        )
+        self._config_thread.start()
+        return True
 
     def _run_loop(self) -> None:
         """Sleep ``interval_seconds`` between uploads so training never pushes actively."""
@@ -123,5 +148,8 @@ class HfRunSyncer:
         if self._thread is not None:
             self._thread.join(timeout=join_timeout)
             self._thread = None
+        if self._config_thread is not None:
+            self._config_thread.join(timeout=join_timeout)
+            self._config_thread = None
         if final_push and self.config.enabled and self.config.repo_id:
             self.push_once()
