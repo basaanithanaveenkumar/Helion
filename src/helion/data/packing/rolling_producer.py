@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
 import shutil
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from threading import Event
@@ -15,10 +17,12 @@ from typing import Any
 import numpy as np
 from loguru import logger
 
+from helion.data.packing.prefetch_doc_queue import PrefetchDocQueue
 from helion.data.packing.rolling_manifest import RollingManifest
 
 _VALID_DTYPES = frozenset({"uint16", "int32"})
 _BYTES_PER_GB = 1024**3
+_DOC_BATCH_SIZE = 32
 
 
 class RollingProducer:
@@ -81,7 +85,21 @@ class RollingProducer:
         stop_event: Event | None,
     ) -> bool:
         """Atomically write one token shard and append its manifest entry."""
-        arr = np.asarray(tokens, dtype=self._np_dtype)
+        try:
+            arr64 = np.asarray(tokens, dtype=np.int64)
+        except OverflowError as exc:
+            raise ValueError(
+                f"Token ID out of range [0, {self._max_token_id}] "
+                f"for dtype={self.dtype!r}; use dtype='int32'."
+            ) from exc
+        if arr64.size:
+            lo, hi = int(np.min(arr64)), int(np.max(arr64))
+            if lo < 0 or hi > self._max_token_id:
+                raise ValueError(
+                    f"Token ID out of range [0, {self._max_token_id}] "
+                    f"(min={lo}, max={hi}) for dtype={self.dtype!r}; use dtype='int32'."
+                )
+        arr = arr64.astype(self._np_dtype, copy=False)
         shard_bytes = int(arr.nbytes)
         if not self._wait_for_budget(shard_bytes, stop_event):
             return False
@@ -93,7 +111,7 @@ class RollingProducer:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_path, final_path)
-        sha256 = self.manifest.compute_sha256(final_path)
+        sha256 = hashlib.sha256(memoryview(arr).cast("B")).hexdigest()
         self.manifest.append(
             {
                 "shard_id": shard_id,
@@ -119,21 +137,26 @@ class RollingProducer:
             )
         return tok
 
-    def _encode_documents(
+    def _encode_batch(
         self,
-        documents: Iterable[str],
+        docs: list[str],
         encode_fn: Callable[[str], Sequence[int]],
+        encode_batch_fn: Callable[[Sequence[str]], Sequence[Sequence[int]]] | None,
         eos_id: int | None,
-        stop_event: Event | None,
-    ) -> Iterable[int]:
-        """Yield bounds-checked token IDs from documents, appending optional EOS."""
-        for doc in documents:
-            if stop_event is not None and stop_event.is_set():
-                return
-            for raw_tok in encode_fn(doc):
-                yield self._check_token(raw_tok)
+    ) -> list[list[int]]:
+        """Encode a batch of documents and optionally append ``eos_id`` to each."""
+        raw_batch = (
+            encode_batch_fn(docs)
+            if encode_batch_fn is not None
+            else [encode_fn(doc) for doc in docs]
+        )
+        encoded: list[list[int]] = []
+        for ids in raw_batch:
+            tok_list = list(ids)
             if eos_id is not None:
-                yield self._check_token(eos_id, "EOS token")
+                tok_list.append(eos_id)
+            encoded.append(tok_list)
+        return encoded
 
     def _stream_source(
         self,
@@ -144,24 +167,38 @@ class RollingProducer:
         buffer: list[int],
         state: list[int],
         stop_event: Event | None,
+        encode_batch_fn: Callable[[Sequence[str]], Sequence[Sequence[int]]] | None = None,
     ) -> bool:
-        """Consume one source callback, flushing full shards; return False if stopped."""
+        """Consume one source callback with background prefetch and batch encoding."""
         max_tokens = getattr(source_fn, "max_tokens", None)
         emitted = 0
-        token_iter = self._encode_documents(source_fn(temp_dir), encode_fn, eos_id, stop_event)
-        for token in token_iter:
-            buffer.append(token)
-            emitted += 1
-            if len(buffer) >= self.shard_tokens:
-                chunk = buffer[: self.shard_tokens]
-                del buffer[: self.shard_tokens]
-                if not self._flush_shard(state[0], chunk, state[1], stop_event):
-                    return False
-                state[0] += 1
-                state[1] += len(chunk)
-                state[2] += 1
-            if max_tokens is not None and emitted >= max_tokens:
-                break
+        pq = PrefetchDocQueue(source_fn(temp_dir), stop_event=stop_event)
+        try:
+            while stop_event is None or not stop_event.is_set():
+                docs = pq.pop_batch(_DOC_BATCH_SIZE)
+                if not docs:
+                    break
+                for tok_list in self._encode_batch(docs, encode_fn, encode_batch_fn, eos_id):
+                    if max_tokens is not None:
+                        remaining = max_tokens - emitted
+                        if remaining <= 0:
+                            return stop_event is None or not stop_event.is_set()
+                        if len(tok_list) > remaining:
+                            tok_list = tok_list[:remaining]
+                    buffer.extend(tok_list)
+                    emitted += len(tok_list)
+                    while len(buffer) >= self.shard_tokens:
+                        chunk = buffer[: self.shard_tokens]
+                        del buffer[: self.shard_tokens]
+                        if not self._flush_shard(state[0], chunk, state[1], stop_event):
+                            return False
+                        state[0] += 1
+                        state[1] += len(chunk)
+                        state[2] += 1
+                    if max_tokens is not None and emitted >= max_tokens:
+                        return stop_event is None or not stop_event.is_set()
+        finally:
+            pq.close()
         return stop_event is None or not stop_event.is_set()
 
     def _load_interleave_state(self, filename: str = "interleave_state.json") -> dict[str, Any]:
@@ -217,6 +254,7 @@ class RollingProducer:
         buffer: list[int],
         state: list[int],
         stop_event: Event | None,
+        encode_batch_fn: Callable[[Sequence[str]], Sequence[Sequence[int]]] | None = None,
     ) -> bool:
         """Schedule pure ``unit_tokens`` sequences by cumulative token deficit."""
         unit = int(getattr(sources[0], "interleave_unit_tokens", self.shard_tokens))
@@ -260,36 +298,73 @@ class RollingProducer:
         saved_docs = dict(docs_consumed)
         next_report = ((emitted // report_every) + 1) * report_every
 
-        def _make_iter(i: int, skip_docs: int) -> Any:
+        def _make_queue(i: int, skip_docs: int) -> PrefetchDocQueue:
             src_docs = itertools.islice(sources[i](temp_dir), skip_docs, None)
+            return PrefetchDocQueue(src_docs, stop_event=stop_event)
 
-            def _counted() -> Iterable[str]:
-                for doc in src_docs:
-                    docs_consumed[names[i]] += 1
-                    yield doc
-
-            return iter(self._encode_documents(_counted(), encode_fn, eos_id, stop_event))
-
-        iters = [_make_iter(i, docs_consumed[names[i]]) for i in range(len(sources))]
+        queues = [_make_queue(i, docs_consumed[names[i]]) for i in range(len(sources))]
+        pending: list[deque[list[int]]] = [deque() for _ in range(len(sources))]
+        offsets: list[int] = [0 for _ in range(len(sources))]
         active = list(range(len(sources)))
-        while active and (total_cap is None or emitted < total_cap):
-            if stop_event is not None and stop_event.is_set():
-                return False
-            # Pick the active source furthest behind its target cumulative token share.
-            idx = max(
-                active,
-                key=lambda i: (emitted * norm_w[i]) - emitted_by_source[names[i]],
-            )
-            name = names[idx]
-            seq_budget = unit if total_cap is None else min(unit, total_cap - emitted)
-            taken = 0
-            while taken < seq_budget:
-                try:
-                    buffer.append(next(iters[idx]))
-                    taken += 1
-                    emitted += 1
-                    emitted_by_source[name] += 1
-                    if len(buffer) >= self.shard_tokens:
+        try:
+            while active and (total_cap is None or emitted < total_cap):
+                if stop_event is not None and stop_event.is_set():
+                    break
+                # Pick the active source furthest behind its target cumulative token share.
+                idx = max(
+                    active,
+                    key=lambda i: (emitted * norm_w[i]) - emitted_by_source[names[i]],
+                )
+                name = names[idx]
+                seq_budget = unit if total_cap is None else min(unit, total_cap - emitted)
+                taken = 0
+                while taken < seq_budget:
+                    if not pending[idx]:
+                        raw_batch = queues[idx].pop_batch(_DOC_BATCH_SIZE)
+                        if not raw_batch:
+                            if stop_event is not None and stop_event.is_set():
+                                break
+                            if on_exhaust == "repeat" and repeats_by_source[name] < max_repeats:
+                                repeats_by_source[name] += 1
+                                docs_consumed[name] = 0
+                                logger.warning(
+                                    "Source '{}' exhausted; starting repeat {}/{}.",
+                                    name, repeats_by_source[name], max_repeats,
+                                )
+                                queues[idx].close()
+                                queues[idx] = _make_queue(idx, 0)
+                                offsets[idx] = 0
+                                continue
+                            if on_exhaust == "error" and (total_cap is None or emitted < total_cap):
+                                self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
+                                raise RuntimeError(
+                                    f"Source '{name}' exhausted at {emitted_by_source[name]} "
+                                    f"tokens (total emitted={emitted}/{total_cap}); "
+                                    "refusing to drop stream."
+                                ) from None
+                            active.remove(idx)
+                            break
+                        pending[idx].extend(
+                            self._encode_batch(raw_batch, encode_fn, encode_batch_fn, eos_id)
+                        )
+                    cur = pending[idx][0]
+                    if offsets[idx] == 0:
+                        docs_consumed[name] += 1
+                    take = min(
+                        seq_budget - taken,
+                        len(cur) - offsets[idx],
+                        self.shard_tokens - len(buffer),
+                    )
+                    if take > 0:
+                        buffer.extend(cur[offsets[idx] : offsets[idx] + take])
+                        offsets[idx] += take
+                        taken += take
+                        emitted += take
+                        emitted_by_source[name] += take
+                    if offsets[idx] >= len(cur):
+                        pending[idx].popleft()
+                        offsets[idx] = 0
+                    while len(buffer) >= self.shard_tokens:
                         chunk = buffer[: self.shard_tokens]
                         del buffer[: self.shard_tokens]
                         if not self._flush_shard(state[0], chunk, state[1], stop_event):
@@ -304,27 +379,15 @@ class RollingProducer:
                         saved_repeats = dict(repeats_by_source)
                         saved_docs = dict(docs_consumed)
                         self._save_interleave_state(saved_emitted, saved_by_source, saved_repeats, saved_docs, state_file)  # noqa: E501
-                except StopIteration:
-                    if on_exhaust == "repeat" and repeats_by_source[name] < max_repeats:
-                        repeats_by_source[name] += 1
-                        docs_consumed[name] = 0
-                        logger.warning(
-                            "Source '{}' exhausted; starting repeat {}/{}.",
-                            name, repeats_by_source[name], max_repeats,
-                        )
-                        iters[idx] = _make_iter(idx, 0)
-                        continue
-                    if on_exhaust == "error" and (total_cap is None or emitted < total_cap):
-                        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
-                        raise RuntimeError(
-                            f"Source '{name}' exhausted at {emitted_by_source[name]} tokens "
-                            f"(total emitted={emitted}/{total_cap}); refusing to drop stream."
-                        ) from None
-                    active.remove(idx)
-                    break
-            if emitted >= next_report:
-                self._log_ratios(emitted, emitted_by_source)
-                next_report += report_every
+                if emitted >= next_report:
+                    self._log_ratios(emitted, emitted_by_source)
+                    next_report += report_every
+        finally:
+            for pq in queues:
+                pq.request_stop()
+            deadline = time.monotonic() + 2.0
+            for pq in queues:
+                pq.join(timeout=max(0.0, deadline - time.monotonic()))
         if stop_event is not None and stop_event.is_set():
             self._save_interleave_state(saved_emitted, saved_by_source, saved_repeats, saved_docs, state_file)  # noqa: E501
             return False
@@ -338,8 +401,11 @@ class RollingProducer:
         encode_fn: Callable[[str], Sequence[int]],
         eos_id: int | None = None,
         stop_event: Event | None = None,
+        encode_batch_fn: Callable[[Sequence[str]], Sequence[Sequence[int]]] | None = None,
     ) -> int:
         """Stream all sources into rolling shards and return shards written."""
+        if eos_id is not None:
+            eos_id = self._check_token(eos_id, "EOS token")
         self.done_path.unlink(missing_ok=True)
         temp_dir = self.cache_dir / "_tmp"
         temp_dir.mkdir(parents=True, exist_ok=True)
@@ -352,7 +418,8 @@ class RollingProducer:
         try:
             if sources and getattr(sources[0], "interleave_weight", None) is not None:
                 stopped = not self._produce_sequence_interleaved(
-                    sources, temp_dir, encode_fn, eos_id, buffer, state, stop_event
+                    sources, temp_dir, encode_fn, eos_id, buffer, state, stop_event,
+                    encode_batch_fn=encode_batch_fn,
                 )
             else:
                 for source_fn in sources:
@@ -360,7 +427,8 @@ class RollingProducer:
                         stopped = True
                         break
                     if not self._stream_source(
-                        source_fn, temp_dir, encode_fn, eos_id, buffer, state, stop_event
+                        source_fn, temp_dir, encode_fn, eos_id, buffer, state, stop_event,
+                        encode_batch_fn=encode_batch_fn,
                     ):
                         stopped = True
                         break

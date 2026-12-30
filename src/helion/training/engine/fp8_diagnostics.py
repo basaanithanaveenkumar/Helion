@@ -229,14 +229,16 @@ class Fp8Diagnostics:
         if math.isfinite(ratio):
             scalars["fp8_debug/grad_to_weight_ratio"] = ratio
         vram_str, lr_str = self._vram_stats(scalars), self._format_lr(batch_out)
+        wait_s = float(batch_out.get("data_wait_seconds") or 0.0)
         has_nf = self._record_warnings(
             step, loss, g_norm, grad_clip_norm, max_w, nf_w, nf_g, zero_frac, dead
         )
         logger.info(
             "[FP8 Debug step={}/{}] loss={:.4f} z={:.2e}{} gnorm={:.3f} g/w={:.2e} "
-            "fp8_w={:.3f} fp8_g={:.3f} zero_g={:.2f} elr_w={:.3f} elr_g={:.3f} tok/s={:.0f}{}",
+            "fp8_w={:.3f} fp8_g={:.3f} zero_g={:.2f} elr_w={:.3f} elr_g={:.3f} "
+            "tok/s={:.0f} wait={:.2f}s{}",
             step, self._end_step, loss, z_loss, lr_str, g_norm, ratio,
-            max_w, max_g, zero_frac, elr_w, elr_g, tok_s, vram_str,
+            max_w, max_g, zero_frac, elr_w, elr_g, tok_s, wait_s, vram_str,
         )
         if has_nf and self.config.fail_on_non_finite:
             raise RuntimeError(f"FP8 fail_on_non_finite triggered at step {step}.")

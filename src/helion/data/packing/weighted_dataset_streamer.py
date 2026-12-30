@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -80,6 +81,7 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
             else [None] * len(self.weights)
         )
         self._seen_code_hashes: set[bytes] = set()
+        self._dedup_lock = threading.Lock()
 
     @staticmethod
     def _load_weights(stable: list[dict[str, Any]], mix_path: Path) -> list[float]:
@@ -150,9 +152,10 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
                 continue
             if dedup:
                 digest = hashlib.blake2b(text.encode("utf-8"), digest_size=8).digest()
-                if digest in self._seen_code_hashes:
-                    continue
-                self._seen_code_hashes.add(digest)
+                with self._dedup_lock:
+                    if digest in self._seen_code_hashes:
+                        continue
+                    self._seen_code_hashes.add(digest)
             yield text
 
     def build_sources(self, split: str = "train") -> list[Callable[[Path], Iterable[str]]]:

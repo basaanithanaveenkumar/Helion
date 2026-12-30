@@ -136,7 +136,10 @@ def _run_rolling_producer(
     if phase1_done.is_file():
         logger.info("Skipping Phase 1 (found '{}'); resuming directly at Phase 2.", phase1_done)
     else:
-        producer.produce(sources, tok.encode, eos_id=eos_id, stop_event=stop_event)
+        producer.produce(
+            sources, tok.encode, eos_id=eos_id, stop_event=stop_event,
+            encode_batch_fn=tok.encode_batch,
+        )
         if not stop_event.is_set():
             phase1_done.write_text("done\n", encoding="utf-8")
     # Chain Phase 2 (cooldown) automatically right after Phase 1 when declared in the mix YAML.
@@ -144,7 +147,10 @@ def _run_rolling_producer(
     if callable(cooldown_fn) and not stop_event.is_set():
         cd_sources = cooldown_fn()
         if cd_sources:
-            producer.produce(cd_sources, tok.encode, eos_id=eos_id, stop_event=stop_event)
+            producer.produce(
+                cd_sources, tok.encode, eos_id=eos_id, stop_event=stop_event,
+                encode_batch_fn=tok.encode_batch,
+            )
 
 
 def _seed_rolling_cache_from_checkpoint(cfg: TrainConfig) -> None:

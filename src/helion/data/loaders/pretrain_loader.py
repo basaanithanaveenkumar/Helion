@@ -98,6 +98,7 @@ class PretrainLoader:
             drop_last=self.drop_last,
             num_workers=self.num_workers,
             pin_memory=self.pin_memory,
+            prefetch_factor=4 if self.num_workers > 0 else None,
         )
         iterator = iter(loader)
         while True:

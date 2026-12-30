@@ -66,7 +66,7 @@ class TrainConfig(StrictModel):
     rolling_budget_gb: float = Field(default=50.0, gt=0.0)
     rolling_shard_tokens: int = Field(default=4_000_000, ge=1024)
     num_workers: int = Field(default=4, ge=0)
-    rolling_prefetch_batches: int = Field(default=8, ge=0)
+    rolling_prefetch_batches: int = Field(default=32, ge=0)
     rolling_poll_seconds: float = Field(default=0.01, gt=0.0)
     seq_len: int = Field(default=8192, ge=1)
     metrics_config: str = "configs/metrics/pretrain.yaml"

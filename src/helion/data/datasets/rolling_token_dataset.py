@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import bisect
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -54,7 +56,10 @@ class RollingTokenDataset:
         self.manifest = RollingManifest(self.cache_dir)
         self.done_path = self.cache_dir / "producer.done"
         self.stall_s: float = 0.0
+        self._lock = threading.Lock()
         self._memmaps: dict[int, np.memmap[Any, Any]] = {}
+        self._ready_entries: list[dict[str, Any]] = []
+        self._ready_ends: list[int] = []
 
     @staticmethod
     def validate_budget_for_checkpoint(
@@ -76,20 +81,36 @@ class RollingTokenDataset:
     def _get_memmap(self, entry: dict[str, Any]) -> np.memmap[Any, Any]:
         """Return a cached read-only memmap for the given ready shard entry."""
         shard_id = int(entry["shard_id"])
-        if shard_id not in self._memmaps:
-            shard_path = self.cache_dir / str(entry["file"])
-            self._memmaps[shard_id] = np.memmap(
-                shard_path,
-                dtype=self._np_dtype,
-                mode="r",
-                shape=(int(entry["num_tokens"]),),
-            )
-        return self._memmaps[shard_id]
+        with self._lock:
+            if shard_id not in self._memmaps:
+                shard_path = self.cache_dir / str(entry["file"])
+                self._memmaps[shard_id] = np.memmap(
+                    shard_path,
+                    dtype=self._np_dtype,
+                    mode="r",
+                    shape=(int(entry["num_tokens"]),),
+                )
+            return self._memmaps[shard_id]
+
+    def _refresh_cache_locked(self) -> list[dict[str, Any]]:
+        """Reload manifest entries and rebuild the sorted ready-shard index under lock."""
+        entries = self.manifest.load_entries()
+        self._ready_entries = [entry for entry in entries if entry.get("status") == "ready"]
+        self._ready_ends = [int(entry["last_token"]) for entry in self._ready_entries]
+        return entries
 
     def _find_covering_shard(self, token_pos: int) -> dict[str, Any]:
         """Find the ready shard containing ``token_pos``, waiting if not yet produced."""
+        with self._lock:
+            pos = bisect.bisect_right(self._ready_ends, token_pos)
+            if pos < len(self._ready_entries):
+                cached = self._ready_entries[pos]
+                if int(cached["first_token"]) <= token_pos:
+                    return cached
         while True:
-            for entry in self.manifest.load_entries():
+            with self._lock:
+                entries = self._refresh_cache_locked()
+            for entry in entries:
                 if int(entry["first_token"]) <= token_pos < int(entry["last_token"]):
                     if entry.get("status") == "evicted":
                         raise RuntimeError(
@@ -176,12 +197,21 @@ class RollingTokenDataset:
         """Evict ready shards strictly behind ``next_step * batch_size * seq_len``."""
         cursor = next_step * self.batch_size * self.seq_len
         evicted = 0
-        for entry in self.manifest.ready_entries():
-            if int(entry["last_token"]) <= cursor:
-                shard_id = int(entry["shard_id"])
-                self._memmaps.pop(shard_id, None)
-                self.manifest.mark_evicted(shard_id)
-                shard_path = self.cache_dir / str(entry["file"])
-                shard_path.unlink(missing_ok=True)
-                evicted += 1
+        evicted_ids: set[int] = set()
+        with self._lock:
+            for entry in self.manifest.ready_entries():
+                if int(entry["last_token"]) <= cursor:
+                    shard_id = int(entry["shard_id"])
+                    self._memmaps.pop(shard_id, None)
+                    self.manifest.mark_evicted(shard_id)
+                    shard_path = self.cache_dir / str(entry["file"])
+                    shard_path.unlink(missing_ok=True)
+                    evicted_ids.add(shard_id)
+                    evicted += 1
+            if evicted_ids:
+                self._ready_entries = [
+                    entry for entry in self._ready_entries
+                    if int(entry["shard_id"]) not in evicted_ids
+                ]
+                self._ready_ends = [int(entry["last_token"]) for entry in self._ready_entries]
         return evicted

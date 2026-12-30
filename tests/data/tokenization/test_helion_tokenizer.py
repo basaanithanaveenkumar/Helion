@@ -113,3 +113,22 @@ def test_malformed_backend_without_tail_specials_raises_error() -> None:
     bare_backend = Tokenizer(models.BPE(vocab={"a": 0, "b": 1}, merges=[]))
     with pytest.raises((ValueError, AssertionError)):
         HelionTokenizer(backend=bare_backend, vocab_size=512)
+
+
+def test_encode_batch_matches_encode_for_both_special_modes_and_empty(
+    trained_tokenizer: HelionTokenizer,
+) -> None:
+    """encode_batch matches encode bit-for-bit for allow_special=False/True and empty input."""
+    assert trained_tokenizer.encode_batch([]) == []
+    assert trained_tokenizer.encode_batch([], allow_special=True) == []
+
+    texts = [
+        "Helion assistant helps users write clean Python code.",
+        "def solve(x):\n    return x * 2 + 1\n",
+        "Literal <|im_start|>user\nhi<|im_end|> <|endoftext|>",
+        "",
+    ]
+    for allow_special in (False, True):
+        expected = [trained_tokenizer.encode(t, allow_special=allow_special) for t in texts]
+        actual = trained_tokenizer.encode_batch(texts, allow_special=allow_special)
+        assert actual == expected
