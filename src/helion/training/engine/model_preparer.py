@@ -1,11 +1,18 @@
 """Moves a model to its target device, precision, attention, checkpointing, TBPTT, and compile."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import torch
 import torch.nn as nn
 from loguru import logger
 
 from helion.training.engine.compile_targets import CompileTargets
 from helion.training.engine.train_config import TrainConfig
+
+if TYPE_CHECKING:
+    from helion.training.engine.depth_distill_config import DepthDistillConfig
 
 
 class ModelPreparer:
@@ -29,18 +36,14 @@ class ModelPreparer:
         torch.backends.cudnn.allow_tf32 = True
 
     @staticmethod
-    def prepare(model: nn.Module, config: TrainConfig, device: torch.device) -> nn.Module:
+    def prepare(
+        model: nn.Module, config: TrainConfig | DepthDistillConfig, device: torch.device
+    ) -> nn.Module:
         """Return ``model`` configured on ``device`` according to ``config``."""
         ModelPreparer._configure_cuda_math(device)
         if config.pure_bf16 and config.precision != "bf16":
-            raise ValueError(
-                f"pure_bf16=True requires precision='bf16', got {config.precision!r}."
-            )
-        moved = (
-            model.to(device=device, dtype=torch.bfloat16)
-            if config.pure_bf16
-            else model.to(device)
-        )
+            raise ValueError(f"pure_bf16=True requires precision='bf16', got {config.precision!r}.")
+        moved = model.to(device=device, dtype=torch.bfloat16) if config.pure_bf16 else model.to(device)  # noqa: E501
         if config.flash_attention is not None:
             for mod in moved.modules():
                 dispatch = getattr(mod, "fa_dispatch", None)
