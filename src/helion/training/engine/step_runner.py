@@ -318,22 +318,23 @@ class StepRunner:
             n_err_t.float(),
             bytes_t.to(device=total_loss.device, dtype=torch.float32),
         ])
-        loss_val, z_val_f, nll_val, tok_val, err_val, bytes_val = packed.cpu().tolist()
+        # Keep all scalars and per-token tensors on device; _merge_micro_records syncs once/step.
         return {
-            "weight": micro_weight, "total_loss": float(loss_val),
-            "z_loss": float(z_val_f), "nll": float(nll_val),
-            "tokens": float(tok_val), "errors": int(err_val), "errors_known": err_known,
-            "bytes": float(bytes_val),
-            "per_token_loss": ce_out["per_token_loss"].detach().cpu(),
-            "loss_mask": valid.detach().cpu(), "mtp": mtp_offsets,
+            "weight": micro_weight, "packed": packed, "total_loss": total_loss.detach().float(),
+            "per_token_loss": ce_out["per_token_loss"].detach(),
+            "loss_mask": valid.detach(), "errors_known": err_known, "mtp": mtp_offsets,
             "diag": out.get("diagnostics") or getattr(self.model, "last_diagnostics", {}),
-            "domain_id": batch["domain_id"].detach().cpu() if "domain_id" in batch else None,
+            "domain_id": batch["domain_id"].detach() if "domain_id" in batch else None,
         }
 
     def _merge_micro_records(
         self, records: list[dict[str, Any]], step: int = 1
     ) -> dict[str, Any]:
-        total_tok, total_nll = sum(r["tokens"] for r in records), sum(r["nll"] for r in records)
+        # Single scalar D2H sync for all microbatches after optimizer.step() (tensors below).
+        rows = torch.stack([r["packed"] for r in records], dim=0).cpu().tolist()
+        weights = [float(r["weight"]) for r in records]
+        total_tok = sum(row[3] for row in rows)
+        total_nll = sum(row[2] for row in rows)
         dom_list = [r["domain_id"] for r in records if r["domain_id"] is not None]
         mtp_acc: dict[int, list[float]] = {}
         for r in records:
@@ -342,15 +343,15 @@ class StepRunner:
         last_d = records[-1]["diag"]
         diag_due = self._is_diag_step(step)
         return {
-            "loss": sum(r["total_loss"] * r["weight"] for r in records),
-            "z_loss": sum(r["z_loss"] * r["weight"] for r in records),
+            "loss": sum(row[0] * w for row, w in zip(rows, weights, strict=True)),
+            "z_loss": sum(row[1] * w for row, w in zip(rows, weights, strict=True)),
             "main_loss": total_nll / max(total_tok, 1.0), "total_nll": total_nll,
             "num_tokens": total_tok,
-            "num_errors": sum(r["errors"] for r in records) if all(r["errors_known"] for r in records) else None,  # noqa: E501
-            "num_bytes": sum(r["bytes"] for r in records),
-            "per_token_loss": torch.cat([r["per_token_loss"] for r in records], dim=0),
-            "loss_mask": torch.cat([r["loss_mask"] for r in records], dim=0),
-            "domain_id": torch.cat(dom_list, dim=0) if dom_list else None,
+            "num_errors": sum(int(row[4]) for row in rows) if all(r["errors_known"] for r in records) else None,  # noqa: E501
+            "num_bytes": sum(row[5] for row in rows),
+            "per_token_loss": torch.cat([r["per_token_loss"] for r in records], dim=0).cpu(),
+            "loss_mask": torch.cat([r["loss_mask"] for r in records], dim=0).cpu(),
+            "domain_id": torch.cat(dom_list, dim=0).cpu() if dom_list else None,
             "mtp_per_offset_loss": {k: sum(vs) / len(vs) for k, vs in mtp_acc.items()} or None,
             "attention_logit_max": (
                 self._agg_layer_scalars(records, "attention_logit_max", max) if diag_due else None

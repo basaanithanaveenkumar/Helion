@@ -777,3 +777,76 @@ def test_step_runner_warmup_then_sample_warmup_steps_forces_k1_then_samples() ->
         others = [k for k in loops if k != 1]
         assert len(others) == 3, f"step {step} expected 3 non-k1 slots, got {loops}"
         assert set(others).issubset({2, 4, 6, 8}), f"step {step} unexpected loops {loops}"
+
+
+def test_step_runner_micro_step_defers_host_sync_and_merge_computes_exact_stats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_micro_step avoids .cpu()/.tolist() syncs and _merge_micro_records aggregates exactly."""
+    torch.manual_seed(42)
+    model = _build_tiny_model()
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=4,
+        batch_size=2,
+        grad_accum_steps=2,
+        z_loss_coeff=1e-4,
+        lr=1e-3,
+    )
+    runner = _make_runner(model, cfg)
+    mb1, mb2 = _make_distinct_microbatch(1), _make_distinct_microbatch(2)
+    w1, w2 = 14.0 / 24.0, 10.0 / 24.0
+
+    orig_cpu = torch.Tensor.cpu
+    orig_tolist = torch.Tensor.tolist
+    sync_calls: list[str] = []
+
+    def _spy_cpu(self: torch.Tensor, *args: Any, **kwargs: Any) -> torch.Tensor:
+        sync_calls.append("cpu")
+        return orig_cpu(self, *args, **kwargs)
+
+    def _spy_tolist(self: torch.Tensor) -> Any:
+        sync_calls.append("tolist")
+        return orig_tolist(self)
+
+    monkeypatch.setattr(torch.Tensor, "cpu", _spy_cpu)
+    monkeypatch.setattr(torch.Tensor, "tolist", _spy_tolist)
+    try:
+        rec1 = runner._micro_step(mb1, w1)
+        rec2 = runner._micro_step(mb2, w2)
+    finally:
+        monkeypatch.setattr(torch.Tensor, "cpu", orig_cpu)
+        monkeypatch.setattr(torch.Tensor, "tolist", orig_tolist)
+
+    assert sync_calls == []
+    for rec in (rec1, rec2):
+        assert isinstance(rec["packed"], torch.Tensor) and rec["packed"].shape == (6,)
+        assert isinstance(rec["total_loss"], torch.Tensor) and rec["total_loss"].ndim == 0
+        assert math.isfinite(float(rec["total_loss"]))
+        assert isinstance(rec["per_token_loss"], torch.Tensor)
+        assert isinstance(rec["loss_mask"], torch.Tensor)
+
+    merged = runner._merge_micro_records([rec1, rec2], step=1)
+    p1 = rec1["packed"].tolist()
+    p2 = rec2["packed"].tolist()
+    expected_loss = p1[0] * w1 + p2[0] * w2
+    expected_z_loss = p1[1] * w1 + p2[1] * w2
+    expected_tokens = p1[3] + p2[3]
+    expected_main_loss = (p1[2] + p2[2]) / expected_tokens
+    expected_bytes = p1[5] + p2[5]
+
+    assert merged["loss"] == pytest.approx(expected_loss, rel=1e-6, abs=1e-7)
+    assert merged["z_loss"] == pytest.approx(expected_z_loss, rel=1e-6, abs=1e-7)
+    assert merged["main_loss"] == pytest.approx(expected_main_loss, rel=1e-6, abs=1e-7)
+    assert merged["num_tokens"] == pytest.approx(expected_tokens, rel=1e-6, abs=1e-7)
+    assert merged["num_bytes"] == pytest.approx(expected_bytes, rel=1e-6, abs=1e-7)
+    assert merged["per_token_loss"].device.type == "cpu"
+    assert merged["loss_mask"].device.type == "cpu"
+    torch.testing.assert_close(
+        merged["per_token_loss"],
+        torch.cat([rec1["per_token_loss"], rec2["per_token_loss"]], dim=0).cpu(),
+    )
+    torch.testing.assert_close(
+        merged["loss_mask"],
+        torch.cat([rec1["loss_mask"], rec2["loss_mask"]], dim=0).cpu(),
+    )

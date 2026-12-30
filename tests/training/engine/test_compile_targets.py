@@ -1,11 +1,17 @@
 """Unit tests for ``CompileTargets`` leaf selection and in-place leaf compilation."""
 
+import warnings
+
 import torch
 import torch.nn as nn
 
 from helion.nn.layers.attention.grouped_query_attention import GroupedQueryAttention
 from helion.nn.layers.attention.sliding_window_attention import SlidingWindowAttention
 from helion.nn.layers.feedforward.swiglu import SwiGLU
+from helion.nn.layers.looping.adaptive_delta_update import AdaptiveDeltaUpdate
+from helion.nn.layers.looping.entry_modulation import EntryModulation
+from helion.nn.layers.looping.loop_conditioned_sublayer import LoopConditionedSublayer
+from helion.nn.layers.normalization.rms_norm import RMSNorm
 from helion.training.engine.compile_targets import CompileTargets
 
 
@@ -106,3 +112,46 @@ def test_leaf_compile_matches_eager_grads_under_checkpointed_elr_training() -> N
             assert p_c.grad is None, name
             continue
         torch.testing.assert_close(p_c.grad, p_e.grad, atol=1e-5, rtol=1e-4, msg=name)
+
+
+def test_find_leaves_elr_includes_norms_and_loop_leaves_without_nested_qk_norms() -> None:
+    """find_leaves selects standalone RMSNorm/ELR leaves and skips nested q_norm/k_norm."""
+    model = _tiny_elr_model()
+    leaves = CompileTargets.find_leaves(model)
+    types = {type(mod) for _, mod in leaves}
+    assert RMSNorm in types
+    assert AdaptiveDeltaUpdate in types
+    assert EntryModulation in types
+    assert LoopConditionedSublayer in types
+
+    fqns = [fqn for fqn, _ in leaves]
+    assert not any(fqn.endswith((".q_norm", ".k_norm")) for fqn in fqns)
+    attn_prefixes = tuple(
+        f"{fqn}."
+        for fqn, mod in leaves
+        if isinstance(mod, (GroupedQueryAttention, SlidingWindowAttention))
+    )
+    assert attn_prefixes
+    assert not any(fqn.startswith(attn_prefixes) for fqn in fqns)
+
+
+def test_compile_leaves_elr_preserves_state_dict_and_avoids_recompile_limit_warnings() -> None:
+    """compile_leaves preserves exact state_dict keys and emits zero recompile_limit warnings."""
+    torch.manual_seed(5)
+    model = _tiny_elr_model()
+    keys_before = list(model.state_dict().keys())
+
+    compiled_count = CompileTargets.compile_leaves(model)
+    assert compiled_count > 0
+    assert list(model.state_dict().keys()) == keys_before
+    assert not any("_orig_mod." in k for k in model.state_dict())
+
+    tokens = torch.randint(0, 32, (2, 12))
+    model.train()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for k in (1, 2):
+            model(token_ids=tokens, num_loops=k)["logits"].float().pow(2).mean().backward()
+
+    recompile_warnings = [w for w in caught if "recompile_limit" in str(w.message)]
+    assert recompile_warnings == []
