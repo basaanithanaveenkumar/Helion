@@ -100,13 +100,13 @@ def test_fused_linear_ce_cce_path_matches_reference_and_reports_unknown_errors()
     """CCE path returns real per-token loss, exact z-loss, and num_errors=None."""
     torch.manual_seed(5)
     b, t, d, v = 2, 7, 16, 32
-    h = torch.randn(b, t, d, requires_grad=True)
-    w = torch.randn(v, d, requires_grad=True)
+    h = torch.randn(b, t, d).bfloat16().float().requires_grad_(True)  # bf16-exact
+    w = torch.randn(v, d).bfloat16().float().requires_grad_(True)
     labels = torch.randint(0, v, (b, t))
     labels[1, 0] = -100
 
     def fake_cce(e, c, y, ignore_index=-100, reduction="mean", return_lse=False):
-        logits = F.linear(e, c).float()
+        logits = F.linear(e.float(), c.float())
         lse = torch.logsumexp(logits, dim=-1)
         nll = F.cross_entropy(logits, y, ignore_index=ignore_index, reduction="none")
         return nll, lse
@@ -142,13 +142,13 @@ def test_fused_linear_ce_cce_disables_itself_when_lse_is_not_differentiable() ->
 def test_fused_linear_ce_falls_back_when_cce_lacks_return_lse() -> None:
     """CCE builds without ``return_lse`` keep the CCE path and rebuild exact lse for z-loss."""
     torch.manual_seed(7)
-    h = torch.randn(2, 5, 8, requires_grad=True)
-    w = torch.randn(16, 8, requires_grad=True)
+    h = torch.randn(2, 5, 8).bfloat16().float().requires_grad_(True)  # bf16-exact
+    w = torch.randn(16, 8).bfloat16().float().requires_grad_(True)
     labels = torch.randint(0, 16, (2, 5))
     labels[0, 1] = -100
 
     def old_cce(e, c, y, ignore_index=-100, reduction="mean"):
-        logits = F.linear(e, c).float()
+        logits = F.linear(e.float(), c.float())
         return F.cross_entropy(logits, y, ignore_index=ignore_index, reduction=reduction)
 
     crit = FusedLinearCrossEntropy(prefer_cce=True)
@@ -165,8 +165,8 @@ def test_fused_linear_ce_falls_back_when_cce_lacks_return_lse() -> None:
     torch.testing.assert_close(out["z_loss"], ref["z_loss"], atol=1e-6, rtol=1e-5)
     (out["loss"] + out["z_loss"]).backward()
     (ref["loss"] + ref["z_loss"]).backward()
-    torch.testing.assert_close(h.grad, h_ref.grad, atol=1e-5, rtol=1e-4)
-    torch.testing.assert_close(w.grad, w_ref.grad, atol=1e-5, rtol=1e-4)
+    torch.testing.assert_close(h.grad, h_ref.grad, atol=1e-3, rtol=1e-2)  # bf16 grad cast
+    torch.testing.assert_close(w.grad, w_ref.grad, atol=1e-3, rtol=1e-2)
 
     # Without z-loss, the same old build is used directly (no return_lse requested).
     crit_no_z = FusedLinearCrossEntropy(prefer_cce=True)
@@ -187,3 +187,31 @@ def test_fused_linear_ce_cce_reraises_unrelated_type_errors() -> None:
     crit = FusedLinearCrossEntropy(prefer_cce=True)
     with pytest.raises(TypeError, match="bad tensor dtype"):
         crit._forward_cce(broken_cce, h, w, labels, z_loss_coeff=1e-5)
+
+
+def test_fused_linear_ce_cce_receives_bf16_inputs_and_grads_reach_fp32_weight() -> None:
+    """CCE's backward rejects fp32 embeddings, so fp32 inputs are cast to bf16 before the call."""
+    torch.manual_seed(9)
+    h = torch.randn(2, 4, 8, requires_grad=True)  # fp32 like final_norm output
+    w = torch.randn(16, 8, requires_grad=True)  # fp32 master lm_head weight
+    labels = torch.randint(0, 16, (2, 4))
+    seen: list[torch.dtype] = []
+
+    def strict_cce(e, c, y, ignore_index=-100, reduction="mean"):
+        assert e.dtype in (torch.bfloat16, torch.float16), "Backwards requires bf16/fp16"
+        assert c.dtype == e.dtype
+        seen.append(e.dtype)
+        logits = F.linear(e, c).float()
+        return F.cross_entropy(logits, y, ignore_index=ignore_index, reduction=reduction)
+
+    crit = FusedLinearCrossEntropy(prefer_cce=True)
+    out = crit._forward_cce(strict_cce, h, w, labels, z_loss_coeff=1e-3)
+    assert out is not None and seen == [torch.bfloat16]
+    assert out["loss"].dtype == torch.float32
+    (out["loss"] + out["z_loss"]).backward()
+    assert w.grad is not None and w.grad.dtype == torch.float32 and torch.isfinite(w.grad).all()
+    assert h.grad is not None and h.grad.dtype == torch.float32 and torch.isfinite(h.grad).all()
+    ref = FusedLinearCrossEntropy(prefer_cce=False)._forward_chunked(
+        h.detach(), w.detach(), labels, None, 1e-3
+    )
+    torch.testing.assert_close(out["loss"], ref["loss"], atol=5e-2, rtol=2e-2)
