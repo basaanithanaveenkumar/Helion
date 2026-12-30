@@ -1,26 +1,37 @@
-# Helion 8B Dense Non-Looped (8K, d_model=3072, 15+30+15=60L, untied).
+# Helion 8B Dense Non-Looped (15+30+15=60L symmetric G/W/L).
 defaults:
   model_dim: 3072
   vocab_size: 65536
   max_seq_len: 8192
   num_layers: 60
   effective_depth: 60
-  positional_encoding: {type: rope, theta: 10000.0}
-
+  positional_encoding:
+    type: rope
+    theta: 10000.0
 blocks:
   swa_1024_dense:
     type: transformer_layer
-    operation_order: [norm, self_attn, norm, ffn]
+    operation_order:
+    - norm
+    - self_attn
+    - norm
+    - ffn
     ops:
-      norm: {type: rms_norm, eps: 1.0e-6}
+      norm:
+        type: rms_norm
+        eps: 1.0e-06
       self_attn:
         type: sliding_window_attention
         num_heads: 24
         num_kv_heads: 8
         window_size: 1024
         is_causal: true
-        qk_norm: {type: rms_norm, eps: 1.0e-6}
-        output_gate: {type: sigmoid, position: post_sdpa}
+        qk_norm:
+          type: rms_norm
+          eps: 1.0e-06
+        output_gate:
+          type: sigmoid
+          position: post_sdpa
         flash_attention: auto
         bias: false
         dropout: 0.0
@@ -29,12 +40,10 @@ blocks:
         hidden_dim: 9216
         bias: false
         dropout: 0.0
-
   swa_2048_dense:
     base: swa_1024_dense
     overrides:
       ops.self_attn.window_size: 2048
-
   gqa_dense:
     base: swa_1024_dense
     overrides:
@@ -43,57 +52,171 @@ blocks:
         num_heads: 24
         num_kv_heads: 8
         is_causal: true
-        qk_norm: {type: rms_norm, eps: 1.0e-6}
+        qk_norm:
+          type: rms_norm
+          eps: 1.0e-06
         bias: false
         dropout: 0.0
-
-  hybrid_edge_unit:
-    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+  prelude_block:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
     sequence:
-      - {name: s1, type: swa_1024_dense}
-      - {name: s2, type: swa_2048_dense}
-      - {name: gqa, type: gqa_dense}
+    - name: g0
+      type: gqa_dense
+      stack: 2
+    - name: w1
+      type: swa_2048_dense
+    - name: l1
+      type: swa_1024_dense
+      stack: 4
+    - name: w2
+      type: swa_2048_dense
+    - name: g1
+      type: gqa_dense
+    - name: w3
+      type: swa_2048_dense
+    - name: l2
+      type: swa_1024_dense
+      stack: 3
+    - name: w4
+      type: swa_2048_dense
+    - name: g2
+      type: gqa_dense
     outputs:
-      tokens: {from: gqa.tokens, shape: [B, T, D], dtype: floating}
-
-  edge_block:
-    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+      tokens:
+        from: g2.tokens
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+  core_block:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
     sequence:
-      - {name: edge_u, type: hybrid_edge_unit, stack: 5}
+    - name: g0
+      type: gqa_dense
+    - name: w1
+      type: swa_2048_dense
+    - name: l1
+      type: swa_1024_dense
+      stack: 4
+    - name: w2
+      type: swa_2048_dense
+    - name: g1
+      type: gqa_dense
+    - name: w3
+      type: swa_2048_dense
+    - name: l2
+      type: swa_1024_dense
+      stack: 4
+    - name: w4
+      type: swa_2048_dense
+    - name: g2
+      type: gqa_dense
+    - name: w5
+      type: swa_2048_dense
+    - name: l3
+      type: swa_1024_dense
+      stack: 4
+    - name: w6
+      type: swa_2048_dense
+    - name: g3
+      type: gqa_dense
+    - name: w7
+      type: swa_2048_dense
+    - name: l4
+      type: swa_1024_dense
+      stack: 5
+    - name: w8
+      type: swa_2048_dense
+    - name: g4
+      type: gqa_dense
     outputs:
-      tokens: {from: edge_u.tokens, shape: [B, T, D], dtype: floating}
-
-  hybrid_core_unit:
-    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
+      tokens:
+        from: g4.tokens
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+  coda_block:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
     sequence:
-      - {name: s1_a, type: swa_1024_dense, stack: 2}
-      - {name: s2_a, type: swa_2048_dense}
-      - {name: s1_b, type: swa_1024_dense, stack: 2}
-      - {name: gqa_a, type: gqa_dense}
-      - {name: s1_c, type: swa_1024_dense}
-      - {name: s2_b, type: swa_2048_dense}
-      - {name: s1_d, type: swa_1024_dense}
-      - {name: gqa_b, type: gqa_dense}
+    - name: g0
+      type: gqa_dense
+    - name: w1
+      type: swa_2048_dense
+    - name: l1
+      type: swa_1024_dense
+      stack: 3
+    - name: w2
+      type: swa_2048_dense
+    - name: g1
+      type: gqa_dense
+    - name: w3
+      type: swa_2048_dense
+    - name: l2
+      type: swa_1024_dense
+      stack: 4
+    - name: w4
+      type: swa_2048_dense
+    - name: g2
+      type: gqa_dense
+      stack: 2
     outputs:
-      tokens: {from: gqa_b.tokens, shape: [B, T, D], dtype: floating}
-
-  hybrid_core_30l:
-    inputs: {tokens: {shape: [B, T, D], dtype: floating}}
-    sequence:
-      - {name: units, type: hybrid_core_unit, stack: 3}
-    outputs:
-      tokens: {from: units.tokens, shape: [B, T, D], dtype: floating}
-
+      tokens:
+        from: g2.tokens
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
 models:
   helion_8b_dense:
     inputs:
-      token_ids: {shape: [B, T], dtype: int64}
+      token_ids:
+        shape:
+        - B
+        - T
+        dtype: int64
     sequence:
-      - {name: embed, type: token_embedding_block}
-      - {name: prelude, type: edge_block}
-      - {name: core, type: hybrid_core_30l}
-      - {name: coda, type: edge_block}
-      - {name: final_norm, type: output_norm, eps: 1.0e-6}
-      - {name: lm_head, type: causal_lm_head, tie_embeddings: false, use_norm: false}
+    - name: embed
+      type: token_embedding_block
+    - name: prelude
+      type: prelude_block
+    - name: core
+      type: core_block
+    - name: coda
+      type: coda_block
+    - name: final_norm
+      type: output_norm
+      eps: 1.0e-06
+    - name: lm_head
+      type: causal_lm_head
+      tie_embeddings: false
+      use_norm: false
     outputs:
-      logits: {from: lm_head.logits, shape: [B, T, V], dtype: floating}
+      logits:
+        from: lm_head.logits
+        shape:
+        - B
+        - T
+        - V
+        dtype: floating

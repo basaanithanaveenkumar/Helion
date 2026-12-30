@@ -1,4 +1,4 @@
-# Helion 7B MoE 17E (1+16) Non-Looped (8K, d_model=3072, 15+30+15=60L, untied).
+# Helion 7B MoE 17E (1+16) Non-Looped (15+30+15=60L symmetric G/W/L).
 defaults:
   model_dim: 3072
   vocab_size: 65536
@@ -44,7 +44,7 @@ blocks:
     base: swa_1024_dense
     overrides:
       ops.self_attn.window_size: 2048
-  dense_gqa_layer:
+  gqa_dense:
     base: swa_1024_dense
     overrides:
       ops.self_attn:
@@ -90,7 +90,7 @@ blocks:
           eps: 1.0e-06
         bias: false
         dropout: 0.0
-  hybrid_edge_unit:
+  prelude_block:
     inputs:
       tokens:
         shape:
@@ -99,183 +99,207 @@ blocks:
         - D
         dtype: floating
     sequence:
-    - name: s1
-      type: swa_1024_dense
-    - name: s2
+    - name: g0
+      type: gqa_dense
+      stack: 2
+    - name: w1
       type: swa_2048_dense
-    - name: gqa
-      type: dense_gqa_layer
-    outputs:
-      tokens:
-        from: gqa.tokens
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-  edge_block:
-    inputs:
-      tokens:
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-    sequence:
-    - name: edge_u
-      type: hybrid_edge_unit
-      stack: 5
-    outputs:
-      tokens:
-        from: edge_u.tokens
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-  hybrid_core_unit:
-    inputs:
-      tokens:
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-    sequence:
-    - name: s1_a
-      type: swa_1024_core
-      stack: 2
-      collect:
-      - aux_loss
-    - name: s2_a
-      type: swa_2048_core
-    - name: s1_b
-      type: swa_1024_core
-      stack: 2
-      collect:
-      - aux_loss
-    - name: gqa_a
-      type: gqa_core
-    - name: s1_c
-      type: swa_1024_core
-    - name: s2_b
-      type: swa_2048_core
-    - name: s1_d
-      type: swa_1024_core
-    - name: gqa_b
-      type: gqa_core
-    outputs:
-      tokens:
-        from: gqa_b.tokens
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-      s1_a_aux_loss:
-        from: s1_a.aux_loss
-        shape:
-        - 2
-        dtype: floating
-      s2_a_aux_loss:
-        from: s2_a.aux_loss
-        shape: []
-        dtype: floating
-      s1_b_aux_loss:
-        from: s1_b.aux_loss
-        shape:
-        - 2
-        dtype: floating
-      gqa_a_aux_loss:
-        from: gqa_a.aux_loss
-        shape: []
-        dtype: floating
-      s1_c_aux_loss:
-        from: s1_c.aux_loss
-        shape: []
-        dtype: floating
-      s2_b_aux_loss:
-        from: s2_b.aux_loss
-        shape: []
-        dtype: floating
-      s1_d_aux_loss:
-        from: s1_d.aux_loss
-        shape: []
-        dtype: floating
-      gqa_b_aux_loss:
-        from: gqa_b.aux_loss
-        shape: []
-        dtype: floating
-  hybrid_core_30l:
-    inputs:
-      tokens:
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-    sequence:
-    - name: units
-      type: hybrid_core_unit
+    - name: l1
+      type: swa_1024_dense
+      stack: 4
+    - name: w2
+      type: swa_2048_dense
+    - name: g1
+      type: gqa_dense
+    - name: w3
+      type: swa_2048_dense
+    - name: l2
+      type: swa_1024_dense
       stack: 3
-      collect:
-      - s1_a_aux_loss
-      - s2_a_aux_loss
-      - s1_b_aux_loss
-      - gqa_a_aux_loss
-      - s1_c_aux_loss
-      - s2_b_aux_loss
-      - s1_d_aux_loss
-      - gqa_b_aux_loss
+    - name: w4
+      type: swa_2048_dense
+    - name: g2
+      type: gqa_dense
     outputs:
       tokens:
-        from: units.tokens
+        from: g2.tokens
         shape:
         - B
         - T
         - D
         dtype: floating
-      s1_a_aux_loss:
-        from: units.s1_a_aux_loss
+  core_block:
+    inputs:
+      tokens:
         shape:
-        - 3
-        - 2
+        - B
+        - T
+        - D
         dtype: floating
-      s2_a_aux_loss:
-        from: units.s2_a_aux_loss
+    sequence:
+    - name: g0
+      type: gqa_core
+    - name: w1
+      type: swa_2048_core
+    - name: l1
+      type: swa_1024_core
+      stack: 4
+      collect:
+      - aux_loss
+    - name: w2
+      type: swa_2048_core
+    - name: g1
+      type: gqa_core
+    - name: w3
+      type: swa_2048_core
+    - name: l2
+      type: swa_1024_core
+      stack: 4
+      collect:
+      - aux_loss
+    - name: w4
+      type: swa_2048_core
+    - name: g2
+      type: gqa_core
+    - name: w5
+      type: swa_2048_core
+    - name: l3
+      type: swa_1024_core
+      stack: 4
+      collect:
+      - aux_loss
+    - name: w6
+      type: swa_2048_core
+    - name: g3
+      type: gqa_core
+    - name: w7
+      type: swa_2048_core
+    - name: l4
+      type: swa_1024_core
+      stack: 5
+      collect:
+      - aux_loss
+    - name: w8
+      type: swa_2048_core
+    - name: g4
+      type: gqa_core
+    outputs:
+      tokens:
+        from: g4.tokens
         shape:
-        - 3
+        - B
+        - T
+        - D
         dtype: floating
-      s1_b_aux_loss:
-        from: units.s1_b_aux_loss
-        shape:
-        - 3
-        - 2
+      g0_aux_loss:
+        from: g0.aux_loss
+        shape: []
         dtype: floating
-      gqa_a_aux_loss:
-        from: units.gqa_a_aux_loss
-        shape:
-        - 3
+      w1_aux_loss:
+        from: w1.aux_loss
+        shape: []
         dtype: floating
-      s1_c_aux_loss:
-        from: units.s1_c_aux_loss
+      l1_aux_loss:
+        from: l1.aux_loss
         shape:
-        - 3
+        - 4
         dtype: floating
-      s2_b_aux_loss:
-        from: units.s2_b_aux_loss
-        shape:
-        - 3
+      w2_aux_loss:
+        from: w2.aux_loss
+        shape: []
         dtype: floating
-      s1_d_aux_loss:
-        from: units.s1_d_aux_loss
-        shape:
-        - 3
+      g1_aux_loss:
+        from: g1.aux_loss
+        shape: []
         dtype: floating
-      gqa_b_aux_loss:
-        from: units.gqa_b_aux_loss
+      w3_aux_loss:
+        from: w3.aux_loss
+        shape: []
+        dtype: floating
+      l2_aux_loss:
+        from: l2.aux_loss
         shape:
-        - 3
+        - 4
+        dtype: floating
+      w4_aux_loss:
+        from: w4.aux_loss
+        shape: []
+        dtype: floating
+      g2_aux_loss:
+        from: g2.aux_loss
+        shape: []
+        dtype: floating
+      w5_aux_loss:
+        from: w5.aux_loss
+        shape: []
+        dtype: floating
+      l3_aux_loss:
+        from: l3.aux_loss
+        shape:
+        - 4
+        dtype: floating
+      w6_aux_loss:
+        from: w6.aux_loss
+        shape: []
+        dtype: floating
+      g3_aux_loss:
+        from: g3.aux_loss
+        shape: []
+        dtype: floating
+      w7_aux_loss:
+        from: w7.aux_loss
+        shape: []
+        dtype: floating
+      l4_aux_loss:
+        from: l4.aux_loss
+        shape:
+        - 5
+        dtype: floating
+      w8_aux_loss:
+        from: w8.aux_loss
+        shape: []
+        dtype: floating
+      g4_aux_loss:
+        from: g4.aux_loss
+        shape: []
+        dtype: floating
+  coda_block:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+    sequence:
+    - name: g0
+      type: gqa_dense
+    - name: w1
+      type: swa_2048_dense
+    - name: l1
+      type: swa_1024_dense
+      stack: 3
+    - name: w2
+      type: swa_2048_dense
+    - name: g1
+      type: gqa_dense
+    - name: w3
+      type: swa_2048_dense
+    - name: l2
+      type: swa_1024_dense
+      stack: 4
+    - name: w4
+      type: swa_2048_dense
+    - name: g2
+      type: gqa_dense
+      stack: 2
+    outputs:
+      tokens:
+        from: g2.tokens
+        shape:
+        - B
+        - T
+        - D
         dtype: floating
 models:
   helion_7b_moe_e17:
@@ -289,11 +313,11 @@ models:
     - name: embed
       type: token_embedding_block
     - name: prelude
-      type: edge_block
+      type: prelude_block
     - name: core
-      type: hybrid_core_30l
+      type: core_block
     - name: coda
-      type: edge_block
+      type: coda_block
     - name: final_norm
       type: output_norm
       eps: 1.0e-06
@@ -309,45 +333,75 @@ models:
         - T
         - V
         dtype: floating
-      s1_a_aux_loss:
-        from: core.s1_a_aux_loss
-        shape:
-        - 3
-        - 2
+      g0_aux_loss:
+        from: core.g0_aux_loss
+        shape: []
         dtype: floating
-      s2_a_aux_loss:
-        from: core.s2_a_aux_loss
-        shape:
-        - 3
+      w1_aux_loss:
+        from: core.w1_aux_loss
+        shape: []
         dtype: floating
-      s1_b_aux_loss:
-        from: core.s1_b_aux_loss
+      l1_aux_loss:
+        from: core.l1_aux_loss
         shape:
-        - 3
-        - 2
+        - 4
         dtype: floating
-      gqa_a_aux_loss:
-        from: core.gqa_a_aux_loss
-        shape:
-        - 3
+      w2_aux_loss:
+        from: core.w2_aux_loss
+        shape: []
         dtype: floating
-      s1_c_aux_loss:
-        from: core.s1_c_aux_loss
-        shape:
-        - 3
+      g1_aux_loss:
+        from: core.g1_aux_loss
+        shape: []
         dtype: floating
-      s2_b_aux_loss:
-        from: core.s2_b_aux_loss
-        shape:
-        - 3
+      w3_aux_loss:
+        from: core.w3_aux_loss
+        shape: []
         dtype: floating
-      s1_d_aux_loss:
-        from: core.s1_d_aux_loss
+      l2_aux_loss:
+        from: core.l2_aux_loss
         shape:
-        - 3
+        - 4
         dtype: floating
-      gqa_b_aux_loss:
-        from: core.gqa_b_aux_loss
+      w4_aux_loss:
+        from: core.w4_aux_loss
+        shape: []
+        dtype: floating
+      g2_aux_loss:
+        from: core.g2_aux_loss
+        shape: []
+        dtype: floating
+      w5_aux_loss:
+        from: core.w5_aux_loss
+        shape: []
+        dtype: floating
+      l3_aux_loss:
+        from: core.l3_aux_loss
         shape:
-        - 3
+        - 4
+        dtype: floating
+      w6_aux_loss:
+        from: core.w6_aux_loss
+        shape: []
+        dtype: floating
+      g3_aux_loss:
+        from: core.g3_aux_loss
+        shape: []
+        dtype: floating
+      w7_aux_loss:
+        from: core.w7_aux_loss
+        shape: []
+        dtype: floating
+      l4_aux_loss:
+        from: core.l4_aux_loss
+        shape:
+        - 5
+        dtype: floating
+      w8_aux_loss:
+        from: core.w8_aux_loss
+        shape: []
+        dtype: floating
+      g4_aux_loss:
+        from: core.g4_aux_loss
+        shape: []
         dtype: floating

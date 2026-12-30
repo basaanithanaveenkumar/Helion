@@ -1,4 +1,4 @@
-# Helion 7B Dense ELR Hybrid Looped k=1..4 (8K, d_model=3072, 15+30+15=60L, untied).
+# Helion 7B Dense ELR Looped k=1..4 (15+30+15=60L symmetric G/W/L).
 defaults:
   model_dim: 3072
   vocab_size: 65536
@@ -57,7 +57,7 @@ blocks:
           eps: 1.0e-06
         bias: false
         dropout: 0.0
-  hybrid_edge_unit:
+  prelude_block:
     inputs:
       tokens:
         shape:
@@ -66,90 +66,123 @@ blocks:
         - D
         dtype: floating
     sequence:
-    - name: s1
-      type: swa_1024_dense
-    - name: s2
-      type: swa_2048_dense
-    - name: gqa
+    - name: g0
       type: gqa_dense
-    outputs:
-      tokens:
-        from: gqa.tokens
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-  edge_block:
-    inputs:
-      tokens:
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-    sequence:
-    - name: edge_u
-      type: hybrid_edge_unit
-      stack: 5
-    outputs:
-      tokens:
-        from: edge_u.tokens
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-  hybrid_core_unit:
-    inputs:
-      tokens:
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-    sequence:
-    - name: s1_a
-      type: swa_1024_dense
       stack: 2
-    - name: s2_a
+    - name: w1
       type: swa_2048_dense
-    - name: s1_b
+    - name: l1
       type: swa_1024_dense
-      stack: 2
-    - name: gqa_a
-      type: gqa_dense
-    - name: s1_c
-      type: swa_1024_dense
-    - name: s2_b
+      stack: 4
+    - name: w2
       type: swa_2048_dense
-    - name: s1_d
-      type: swa_1024_dense
-    - name: gqa_b
+    - name: g1
       type: gqa_dense
-    outputs:
-      tokens:
-        from: gqa_b.tokens
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-  hybrid_core_30l:
-    inputs:
-      tokens:
-        shape:
-        - B
-        - T
-        - D
-        dtype: floating
-    sequence:
-    - name: units
-      type: hybrid_core_unit
+    - name: w3
+      type: swa_2048_dense
+    - name: l2
+      type: swa_1024_dense
       stack: 3
+    - name: w4
+      type: swa_2048_dense
+    - name: g2
+      type: gqa_dense
     outputs:
       tokens:
-        from: units.tokens
+        from: g2.tokens
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+  core_block:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+    sequence:
+    - name: g0
+      type: gqa_dense
+    - name: w1
+      type: swa_2048_dense
+    - name: l1
+      type: swa_1024_dense
+      stack: 4
+    - name: w2
+      type: swa_2048_dense
+    - name: g1
+      type: gqa_dense
+    - name: w3
+      type: swa_2048_dense
+    - name: l2
+      type: swa_1024_dense
+      stack: 4
+    - name: w4
+      type: swa_2048_dense
+    - name: g2
+      type: gqa_dense
+    - name: w5
+      type: swa_2048_dense
+    - name: l3
+      type: swa_1024_dense
+      stack: 4
+    - name: w6
+      type: swa_2048_dense
+    - name: g3
+      type: gqa_dense
+    - name: w7
+      type: swa_2048_dense
+    - name: l4
+      type: swa_1024_dense
+      stack: 5
+    - name: w8
+      type: swa_2048_dense
+    - name: g4
+      type: gqa_dense
+    outputs:
+      tokens:
+        from: g4.tokens
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+  coda_block:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+    sequence:
+    - name: g0
+      type: gqa_dense
+    - name: w1
+      type: swa_2048_dense
+    - name: l1
+      type: swa_1024_dense
+      stack: 3
+    - name: w2
+      type: swa_2048_dense
+    - name: g1
+      type: gqa_dense
+    - name: w3
+      type: swa_2048_dense
+    - name: l2
+      type: swa_1024_dense
+      stack: 4
+    - name: w4
+      type: swa_2048_dense
+    - name: g2
+      type: gqa_dense
+      stack: 2
+    outputs:
+      tokens:
+        from: g2.tokens
         shape:
         - B
         - T
@@ -167,17 +200,17 @@ models:
     - name: embed
       type: token_embedding_block
     - name: prelude
-      type: edge_block
+      type: prelude_block
     - name: core
-      type: hybrid_core_30l
+      type: core_block
       loop: 2
       loop_mode: elr
       max_loops: 4
       d_cond: 256
-      use_gradient_checkpointing: true
       entry_shift: true
+      use_gradient_checkpointing: true
     - name: coda
-      type: edge_block
+      type: coda_block
     - name: final_norm
       type: output_norm
       eps: 1.0e-06
