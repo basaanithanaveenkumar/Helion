@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Debugging a Live 7B FP8 Divergence: WSD LR Clobbering, Zero Warmup &amp; Whole-Stage Gradient Death · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/fp8_muon_lr_scale_warmup_debugging.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Debugging a Live 7B FP8 Divergence: WSD LR Clobbering, Zero Warmup &amp; Whole-Stage Gradient Death</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Debugging a Live 7B FP8 Divergence: WSD LR Clobbering, Zero Warmup &amp; Whole-Stage Gradient Death" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#was-fp8-or-muon-8bit-to-blame">Was FP8 or muon8bit to Blame?</a></li><li><a href="#three-tiny-worked-examples-why-it-blew-up-from-scratch">Three Tiny Worked Examples (Why It Blew Up From Scratch)</a></li><li><a href="#code-fixes-exact-before-after">Code Fixes (Exact Before &amp; After)</a></li><li><a href="#live-before-vs-after-rtx-pro-6000-blackwell-sm120-seq-len-8-192">Live Before vs After (RTX PRO 6000 Blackwell, SM120, seqlen = 8,192)</a></li><li><a href="#honest-limits-what-is-still-open">Honest Limits &amp; What Is Still Open</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>When our first live 8-bit floating-point (<strong>FP8</strong>) pretraining run of <strong>Helion 7B Dense Looped</strong> (<code>6.785B</code> parameters, 56 layers, sequence length <code>8,192</code>) launched on a single <strong>NVIDIA RTX PRO 6000 Blackwell</strong> (96 GB <strong>VRAM</strong>, video random-access memory, compute capability <strong>SM120</strong>), the first 8 steps blew up immediately:</p>
+<ul>
+<li><strong>Loss spiked</strong> from <code>11.23</code> → <code>22.10</code> → <strong><code>55.68</code></strong> → <code>38.69</code> → <code>29.39</code>.</li>
+<li><strong>Gradient norm jumped</strong> from <code>14.65</code> → <code>158.46</code> → <strong><code>260.30</code></strong>.</li>
+<li><strong>75% of the model stopped receiving gradients:</strong> <code>zero_g</code> jumped from <code>0.00</code> (steps 1–4) to <strong><code>0.248</code></strong> (exact <code>66 / 266</code> FP8 layers dead at steps 5–6) and then <strong><code>0.752</code></strong> (exact <code>200 / 266</code> dead at steps 7–8).</li>
+</ul>
+<p>It looked like an FP8 hardware bug or an 8-bit optimizer bug — <strong>it was neither.</strong> A 16-bit brain floating-point (<strong>BF16</strong>) run with full 32-bit floating-point (<strong>FP32</strong>) Muon would have crashed in the exact same way.</p>
+<h2 id="what">What</h2>
+<p>Our initial-window <code>[FP8 Debug]</code> monitor caught the divergence on step 2 and led us to <strong>three separate bugs</strong> fixed in <a href="https://github.com/basaanithanaveenkumar/Helion/pull/122">PR #122</a>:</p>
+<ol>
+<li><strong>LR clobbering (<code>50×</code> too high):</strong> <code>WsdSchedule.step()</code> (Warmup-Stable-Decay learning-rate schedule) overwrote the AdamW group&#x27;s learning rate (<strong>LR</strong>, <code>0.0003</code>) with Muon&#x27;s LR (<code>0.015</code>) on step 1 because it expected an <code>lr_scale</code> key that neither <code>MuonBuilder</code> nor <code>Muon8BitBuilder</code> set.</li>
+<li><strong>Zero warmup on rolling-cache runs:</strong> With <code>max_steps: null</code> and no explicit <code>warmup_steps</code>, <code>WsdSchedule</code> silently set <code>warmup_end = 0</code>, hitting random weights with 100% peak LR on step 1. We added <code>warmup_steps: 2000</code> across all 55 rolling-cache WSD configs.</li>
+<li><strong>Diagnostic blind spots:</strong> <code>Fp8Diagnostics</code> printed <code>tok/s=0</code> (wrong dictionary key) and did not print active per-group LRs or sample dead-layer names.</li>
+</ol>
+<p><strong>Headline result on the fresh RTX PRO 6000 Blackwell run (steps 7–20):</strong></p>
+<ul>
+<li><code>lr</code> stayed at an <strong>exact <code>50:1</code> ratio</strong> (<code>5.25e-05 / 1.05e-06</code> → <code>1.50e-04 / 3.00e-06</code>).</li>
+<li><code>loss</code> dropped smoothly <strong><code>11.2872 → 11.0575</code></strong> (already below uniform random <code>ln(65,536) = 11.09</code> at just 1% of peak LR).</li>
+<li><code>z_loss</code> held completely flat at <strong><code>1.27e-03</code></strong> (exact theoretical baseline <code>1e-5 × 11.09² ≈ 1.23e-3</code>).</li>
+<li><code>zero_g</code> stayed <strong><code>0.00</code></strong> on every step (all <code>266</code> FP8 layers alive), <code>elr_w</code> stayed flat at <strong><code>0.115</code></strong>, VRAM held at <strong><code>57.7 / 85.9 GiB</code></strong>, and steady throughput measured <strong><code>2,972 tok/s</code></strong>.</li>
+</ul>
+<hr>
+<h2 id="was-fp8-or-muon-8bit-to-blame">Was FP8 or <code>muon_8bit</code> to Blame?</h2>
+<p><strong>No.</strong> Only the <strong><code>266</code> large hidden <code>nn.Linear</code> projections</strong> (general matrix multiplies, or <strong>GEMMs</strong>: <code>qkv_projection</code>, <code>output_projection</code>, <code>output_gate</code>, <code>gate_up</code>, and <code>down</code>) run in dynamic <code>rowwise</code> FP8 (E4M3: 1 sign, 4 exponent, 3 mantissa bits). All <strong><code>512</code> sensitive <code>nn.Linear</code> layers</strong> (<code>embed</code>, <code>lm_head</code>, normalization layers, Elastic-Loop Recurrent — <strong>ELR</strong> — conditioning gates, and Mixture-of-Experts routers) stay in high precision with FP32 master weights.</p>
+<div class="mermaid">flowchart LR
+    M[&quot;Helion 7B Dense Looped (56L, 6.785B params)&quot;] --&gt; F[&quot;266 large GEMMs: QKV, Out, Gate, SwiGLU (6.034B)&quot;]
+    M --&gt; S[&quot;512 sensitive layers: embed, lm_head, RMSNorm, ELR heads (0.751B)&quot;]
+    F --&gt; F1[&quot;Dynamic rowwise FP8 (E4M3)&quot;]
+    F1 --&gt; F2[&quot;Muon8Bit (lr = 0.015, lr_scale = 1.0)&quot;]
+    S --&gt; S1[&quot;High precision (BF16 compute / FP32 masters)&quot;]
+    S1 --&gt; S2[&quot;AdamW8Bit (lr = 0.0003, lr_scale = 0.02)&quot;]</div>
+<p><em>What to notice: FP8 conversion and Muon8Bit routing match 1-to-1. Sensitive ELR and normalization layers never touch FP8 and receive a <code>50×</code> smaller LR via <code>lr_scale = 0.02</code>.</em></p>
+<hr>
+<h2 id="three-tiny-worked-examples-why-it-blew-up-from-scratch">Three Tiny Worked Examples (Why It Blew Up From Scratch)</h2>
+<h3>1. Why <code>lr = 0.015</code> breaks AdamW even though it works for Muon</h3>
+<p>Imagine a single weight scalar <code>w = 0.10</code> with gradient <code>g = 0.004</code>.</p>
+<ul>
+<li><strong>AdamW</strong> divides the momentum by its running root-mean-square gradient (<code>m / sqrt(v) ≈ ±1.0</code>). At <code>lr = 0.0003</code>, one step changes <code>w</code> by <code>0.0003 × 1.0 = 0.0003</code> (gentle). At <code>lr = 0.015</code> (<strong><code>50×</code> higher</strong>), one step changes <code>w</code> by <strong><code>0.015</code></strong> — matching the exact <code>+0.015/step</code> jump we saw on <code>elr_w</code> (<code>0.111 → 0.132 → 0.151 → 0.206</code>) in the crashed log.</li>
+<li><strong>Muon</strong> applies Newton-Schulz orthogonalization to 2D matrices, keeping every token-mixing update spread evenly across all singular directions (<code>0.015</code> is calibrated for full-rank hidden matrices, <strong>not</strong> embeddings, <code>RMSNorm</code>, or tiny ELR gates).</li>
+</ul>
+<h3>2. Why <code>grad_clip_norm = 1.0</code> could NOT save step 1 without warmup</h3>
+<p>Suppose a hidden matrix gradient <code>G</code> explodes to norm <code>158.46</code>:</p>
+<ul>
+<li>Global clipping shrinks it by <code>1 / 158.46</code>, down to norm <code>1.0</code>.</li>
+<li>Inside Muon&#x27;s Newton-Schulz loop, the very first line computes <code>work = work / (work.norm() + 1e-7)</code>.</li>
+<li>Whether the incoming gradient had norm <code>158.46</code> or <code>1.0</code>, <strong>the orthogonalized update has the exact same size.</strong> Only a small <code>lr</code> (linear warmup over <code>warmup_steps = 2,000</code>) shrinks Muon&#x27;s step size at startup.</li>
+</ul>
+<h3>3. Why exact whole stages died (<code>66/266 = 0.248</code>, then <code>200/266 = 0.752</code>) without NaNs</h3>
+<p>Root Mean Square Normalization (<strong>RMSNorm</strong>) computes:</p>
+<pre><code>mean_sq = mean(x^2)          # in FP32, max finite value is ~3.4e38
+inv_rms = rsqrt(mean_sq + eps)</code></pre>
+<p>Once a wildly updated embedding or gate pushes activations past <strong><code>~1e19</code></strong>, <code>x^2</code> overflows to <strong><code>+inf</code></strong> in FP32. Then:</p>
+<ul>
+<li><code>rsqrt(+inf) = 0.0</code> (a finite zero — <strong>not</strong> Not-a-Number, <strong>NaN</strong>).</li>
+<li>The stage outputs exact <code>0.0</code> in forward and passes exact <code>0.0</code> gradient in backward.</li>
+</ul>
+<p>On our 56-layer Option C layout (<code>14</code> prelude + <code>28</code> core + <code>14</code> coda = <code>266</code> FP8 linears):</p>
+<ul>
+<li><code>prelude</code> = <code>66</code> FP8 linears → <code>66 / 266 = 0.2481</code> (steps 5–6 logged <strong><code>zero_g = 0.248</code></strong>).</li>
+<li><code>prelude + core</code> = <code>66 + 134 = 200</code> FP8 linears → <code>200 / 266 = 0.7519</code> (steps 7–8 logged <strong><code>zero_g = 0.752</code></strong>).</li>
+</ul>
+<div class="mermaid">flowchart TD
+    A[&quot;WsdSchedule bug #1: AdamW lr overwritten (0.0003 -&gt; 0.015, 50x)&quot;] --&gt; C[&quot;Step 1 slams random weights&quot;]
+    B[&quot;WsdSchedule bug #2: max_steps=null =&gt; warmup_end = 0&quot;] --&gt; C
+    C --&gt; D[&quot;elr_w jumps +0.015/step; gnorm spikes 14.6 -&gt; 260.3&quot;]
+    D --&gt; E[&quot;Activations exceed ~1e19 -&gt; FP32 x^2 = inf&quot;]
+    E --&gt; F[&quot;RMSNorm returns rsqrt(inf) = 0.0 (no NaN)&quot;]
+    F --&gt; G[&quot;Whole-stage death: 66/266 (0.248) -&gt; 200/266 (0.752)&quot;]</div>
+<p><em>What to notice: Nothing became NaN — FP32 overflow inside <code>x^2</code> turned <code>inv_rms</code> into an exact zero, cleanly silencing first 14 layers and then 42 layers.</em></p>
+<hr>
+<h2 id="code-fixes-exact-before-after">Code Fixes (Exact Before &amp; After)</h2>
+<h3>Fix 1 — Preserve per-group LR ratios &amp; warn on zero warmup</h3>
+<p>File: <code>src/helion/training/schedules/wsd_schedule.py</code></p>
+<p><strong>Before (buggy — clobbered AdamW&#x27;s <code>0.0003</code> with <code>0.015</code> when <code>lr_scale</code> was missing):</strong></p>
+<pre><code>def step(self, optimizer: Optimizer, step: int) -&gt; float:
+    &quot;&quot;&quot;Update optimizer parameter-group learning rates preserving ``lr_scale``.&quot;&quot;&quot;
+    lr = self.get_lr(step)
+    for group in optimizer.param_groups:
+        group[&quot;lr&quot;] = lr * float(group.get(&quot;lr_scale&quot;, 1.0))
+    self.last_step = step + 1
+    return lr</code></pre>
+<p><strong>After (matches <code>WarmupCosine.step()</code> and warns if rolling-cache warmup is <code>0</code>):</strong></p>
+<pre><code># In WsdSchedule.__init__
+if total_steps is None and warmup_steps is None and warmup_fraction &gt; 0.0:
+    logger.warning(
+        &quot;WsdSchedule has total_steps=None and warmup_steps=None with warmup_fraction={}; &quot;
+        &quot;warmup will be 0 steps unless schedule.warmup_steps is set explicitly.&quot;,
+        warmup_fraction,
+    )
+
+def step(self, optimizer: Optimizer, step: int) -&gt; float:
+    &quot;&quot;&quot;Update optimizer group LRs, preserving ``lr_scale`` or ``initial_lr`` ratios.&quot;&quot;&quot;
+    lr = self.get_lr(step)
+    scale = lr / self.base_lr
+    groups = optimizer.param_groups
+    for group in groups:
+        if &quot;lr_scale&quot; in group:
+            group[&quot;lr&quot;] = lr * float(group[&quot;lr_scale&quot;])
+        elif len(groups) == 1 and &quot;initial_lr&quot; not in group:
+            group[&quot;lr&quot;] = lr
+        else:
+            initial_lr = float(group.setdefault(&quot;initial_lr&quot;, float(group[&quot;lr&quot;])))
+            group[&quot;lr&quot;] = initial_lr * scale
+    self.last_step = step + 1
+    return lr</code></pre>
+<h3>Fix 2 — Emit explicit <code>lr_scale</code> in <code>Muon8BitBuilder</code> (and <code>MuonBuilder</code>)</h3>
+<p>File: <code>src/helion/training/optimizers/muon_8bit_builder.py</code> (identical <code>lr_scale</code> logic added in <code>muon_builder.py</code>):</p>
+<pre><code>common = {
+    &quot;block_size&quot;: self.block_size, &quot;use_kahan&quot;: self.use_kahan,
+    &quot;weight_decay&quot;: self.weight_decay,
+}
+adamw_common = {
+    **common, &quot;use_muon&quot;: False, &quot;lr&quot;: self.adamw_lr,
+    &quot;lr_scale&quot;: self.adamw_lr / self.lr, &quot;betas&quot;: self.betas, &quot;eps&quot;: self.eps,
+}
+groups = []
+if muon_params:
+    groups.append({
+        **common, &quot;params&quot;: muon_params, &quot;use_muon&quot;: True, &quot;lr&quot;: self.lr, &quot;lr_scale&quot;: 1.0,
+        &quot;momentum&quot;: self.momentum, &quot;nesterov&quot;: self.nesterov, &quot;ns_steps&quot;: self.ns_steps,
+    })
+if decay_params:
+    groups.append({**adamw_common, &quot;params&quot;: decay_params})
+if nodecay_params:
+    groups.append({**adamw_common, &quot;params&quot;: nodecay_params, &quot;weight_decay&quot;: 0.0})</code></pre>
+<h3>Fix 3 — Explicit <code>warmup_steps: 2000</code> on all 55 rolling-cache WSD configs</h3>
+<p>File: <code>configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml</code> (and all other 54 <code>max_steps: null</code> WSD configs under <code>helion_{1b,2b,5b,7b,8b,8b_looped}/</code>; <code>wsd_micro_anneal.yaml</code> stays unchanged):</p>
+<pre><code>  schedule:
+    type: wsd
+    warmup_fraction: 0.01
+    warmup_steps: 2000
+    decay_type: minus_sqrt
+    decay_fraction: 0.15
+    min_lr_ratio: 0.01</code></pre>
+<h3>Fix 4 — Real <code>tok/s</code>, active Muon/AdamW <code>lr</code>, and dead-layer sample names</h3>
+<p>File: <code>src/helion/training/engine/fp8_diagnostics.py</code> (with <code>optimizer=self.optimizer</code> passed from <code>src/helion/training/engine/trainer.py</code>):</p>
+<pre><code>def _format_lr(self, batch_out: Mapping[str, Any]) -&gt; str:
+    &quot;&quot;&quot;Format active optimizer LR(s) for diagnostic logging.&quot;&quot;&quot;
+    if self.optimizer is None:
+        return f&quot; lr={float(batch_out[&#x27;lr&#x27;]):.2e}&quot; if &quot;lr&quot; in batch_out else &quot;&quot;
+    groups = self.optimizer.param_groups
+    muon_lrs = [float(g[&quot;lr&quot;]) for g in groups if g.get(&quot;use_muon&quot;)]
+    other_lrs = [float(g[&quot;lr&quot;]) for g in groups if not g.get(&quot;use_muon&quot;)]
+    if muon_lrs and other_lrs:
+        return f&quot; lr={muon_lrs[0]:.2e}/{other_lrs[0]:.2e}&quot;
+    uniq = list(dict.fromkeys(float(g[&quot;lr&quot;]) for g in groups))
+    return &quot; lr=&quot; + &quot;/&quot;.join(f&quot;{v:.2e}&quot; for v in uniq[:2]) if uniq else &quot;&quot;
+
+@staticmethod
+def _compute_tok_per_s(batch_out: Mapping[str, Any]) -&gt; float:
+    &quot;&quot;&quot;Read ``tokens_per_second`` or derive from ``num_tokens / step_time_seconds``.&quot;&quot;&quot;
+    tok_s = float(batch_out.get(&quot;tokens_per_second&quot;, 0.0))
+    if tok_s &gt; 0.0:
+        return tok_s
+    step_s = float(batch_out.get(&quot;step_time_seconds&quot;, 0.0))
+    if &quot;num_tokens&quot; in batch_out and step_s &gt; 0.0:
+        return float(batch_out[&quot;num_tokens&quot;]) / max(step_s, 1e-9)
+    return 0.0</code></pre>
+<p>Inside <code>_measure_group</code> and <code>_record_warnings</code>, up to 4 zero/missing-gradient fully qualified names (<strong>FQNs</strong>) are appended right onto the warning (<code>sample=[&#x27;prelude...&#x27;]</code>) so any future dead stage is named immediately.</p>
+<h3>Fix 5 — The Auto-Resume Trap Caught by Our New <code>lr</code> Diagnostic</h3>
+<p>On the first restart after merging PR #122, our new <code>lr=</code> printout immediately caught a subtle <strong>Hugging Face (HF)</strong> resume pitfall:</p>
+<pre><code>[FP8 Debug step=21/40] loss=13.3463 z=6.39e-03 lr=1.58e-04/1.58e-04 gnorm=155.515 ... elr_w=0.322</code></pre>
+<p>Because <code>auto_resume_from_hf: true</code> pulled the old <code>34.8 GB</code> step-20 checkpoint back down from HF, PyTorch&#x27;s <code>optimizer.load_state_dict()</code> replaced <code>param_groups</code> wholesale — wiping out the new <code>lr_scale</code> key and keeping the broken <code>1:1</code> LR (<code>1.58e-04 / 1.58e-04</code>). Deleting both the remote HF folder and local folder forced a true step-0 restart:</p>
+<pre><code>.venv/bin/python -c &#x27;
+from huggingface_hub import HfApi
+HfApi().delete_folder(
+    path_in_repo=&quot;helion_7b_dense_looped_k1_8_fp8_rtx6000&quot;,
+    repo_id=&quot;basaanithanaveenkumar/helion&quot;,
+    repo_type=&quot;model&quot;,
+    commit_message=&quot;Remove diverged pre-PR#122 checkpoint before fresh restart&quot;,
+)
+&#x27;
+rm -rf outputs/runs/pretrain/helion_7b_dense_looped_k1_8_fp8_rtx6000
+git pull origin main
+./scripts/fp8_7B_looped.sh</code></pre>
+<hr>
+<h2 id="live-before-vs-after-rtx-pro-6000-blackwell-sm120-seq-len-8-192">Live Before vs After (RTX PRO 6000 Blackwell, SM120, <code>seq_len = 8,192</code>)</h2>
+<table><thead><tr><th>Metric</th><th>Before PR #122 (steps 1–8)</th><th>Resumed Pre-Fix Ckpt (steps 21–40)</th><th>After PR #122 Fresh (steps 7–20)</th></tr></thead><tbody>
+<tr><td>Active <code>lr</code> (Muon / AdamW)</td><td><code>0.015 / 0.015</code> (1:1, 0 warmup)</td><td><code>1.58e-4 / 1.58e-4</code> → <code>3.00e-4 / 3.00e-4</code> (1:1)</td><td><strong><code>5.25e-5 / 1.05e-6</code> → <code>1.50e-4 / 3.00e-6</code> (50:1)</strong></td></tr>
+<tr><td><code>loss</code></td><td><code>11.23 → 55.68 → 29.39</code></td><td><code>13.35 → 10.09</code> (still ticking toward blowup)</td><td><strong><code>11.2872 → 11.0575</code></strong> (below <code>ln(65536) = 11.09</code>)</td></tr>
+<tr><td><code>z_loss</code> (<code>coeff = 1e-5</code>)</td><td><code>1.27e-3 → 1.87e-2</code></td><td><code>6.39e-3 → 3.74e-3</code></td><td><strong><code>1.27e-3</code> flat</strong> (exact baseline)</td></tr>
+<tr><td><code>gnorm</code> (pre-clip L2)</td><td><code>14.65 → 260.30</code></td><td><code>155.5 → 22.1</code></td><td><strong><code>10.4–15.9</code></strong> (normal random-init 7B)</td></tr>
+<tr><td><code>zero_g</code> (dead FP8 layers)</td><td><strong><code>0.00 → 0.248 → 0.752</code></strong></td><td><code>0.00</code></td><td><strong><code>0.00</code></strong> (all 266 FP8 layers active)</td></tr>
+<tr><td><code>fp8_w</code> / <code>fp8_g</code></td><td><code>0.019 → 0.026</code> / <code>0.001–0.016</code></td><td><code>0.042</code> / <code>0.052–0.146</code></td><td><strong><code>0.018</code> / <code>0.002–0.003</code></strong></td></tr>
+<tr><td><code>elr_w</code> / <code>elr_g</code></td><td><code>0.111 → 0.206</code> (+0.015/step)</td><td><code>0.322 → 0.325</code> (damaged)</td><td><strong><code>0.115</code> flat / <code>0.000</code></strong></td></tr>
+<tr><td><code>tok/s</code> / VRAM</td><td><code>0</code> (bug) / <code>57.7 / 85.9 GiB</code></td><td><code>2,976</code> / <code>57.7 / 85.9 GiB</code></td><td><strong><code>2,972</code> / <code>57.7 / 85.9 GiB</code></strong></td></tr>
+</tbody></table>
+<hr>
+<h2 id="honest-limits-what-is-still-open">Honest Limits &amp; What Is Still Open</h2>
+<ul>
+<li><strong>Verified cleanly through step 20 (1% of peak LR):</strong> Full warmup completion (step <code>2,000</code>) and long plateau stability are still running on the RTX PRO 6000; any mid-run spike should be checked directly in <code>train.log</code> / TensorBoard.</li>
+<li><strong>Expected <code>grad_norm &gt; 10x clip</code> warnings on steps 1–20:</strong> A freshly initialized <code>6.785B</code> / 56-layer model with <code>vocab = 65,536</code> naturally produces pre-clip global L2 norms around <code>10–16</code> before <code>embed</code> and <code>lm_head</code> move off random init; <code>grad_clip_norm: 1.0</code> handles this cleanly.</li>
+<li><strong>Pre-PR #122 checkpoints are incompatible:</strong> Resuming a checkpoint written before PR #122 restores the old <code>1:1</code> <code>param_groups</code> dict without <code>lr_scale</code>, so diverged runs must be deleted and restarted from step 0.</li>
+<li><strong><code>weight_norm</code> refresh cadence:</strong> <code>StepRunner</code> recomputes total <code>weight_norm</code> on step 1 and every 250 steps, so immediately after a mid-run resume <code>g/w</code> briefly divides by the default <code>1.0</code> until the next 250-step tick (visible in the resumed <code>g/w = 1.56e+02</code> row above).</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fitting_8k_pretrain_on_12gb/">← Fitting 8K-Context `helion_1b` Pretraining on a </a><a href="../fp8_training_standard/">FP8 Standard Training with Transformer Engine De →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>
