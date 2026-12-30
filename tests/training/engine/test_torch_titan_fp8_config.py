@@ -30,3 +30,18 @@ def test_rejects_pipeline_parallel_gt_one_and_unknown_keys() -> None:
         TorchTitanFp8Config(bad_key=True)  # type: ignore[call-arg]
     with pytest.raises(ValidationError):
         TorchTitanFp8Config(debug_steps=-1)
+
+
+def test_rowwise_with_gw_hp_output_gate_and_watchdog_interval() -> None:
+    default_cfg = TorchTitanFp8Config()
+    assert "output_gate" in default_cfg.skip_module_patterns
+    assert default_cfg.watchdog_weight_interval == 500
+
+    gw_hp_cfg = TorchTitanFp8Config(fp8_recipe="rowwise_with_gw_hp")
+    assert gw_hp_cfg.fp8_recipe == "rowwise_with_gw_hp"
+
+    disabled_watchdog = TorchTitanFp8Config(watchdog_weight_interval=0)
+    assert disabled_watchdog.watchdog_weight_interval == 0
+
+    with pytest.raises(ValidationError):
+        TorchTitanFp8Config(watchdog_weight_interval=-1)

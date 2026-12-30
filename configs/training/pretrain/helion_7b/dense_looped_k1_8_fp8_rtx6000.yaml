@@ -1,5 +1,5 @@
 # Helion 7B Dense ELR Looped — k=1..8, single RTX PRO 6000 Blackwell (96 GB, SM120) FP8.
-# Uses fused QKV/SwiGLU projections, native Blackwell MXFP8 (auto-fallback to rowwise),
+# Uses fused QKV/SwiGLU projections, dynamic rowwise_with_gw_hp FP8 (auto-fallback to rowwise),
 # regional torch.compile after FP8 conversion, FA4 auto-dispatch, and 10k-step k=1 warmup.
 pipeline:
   generate: {enabled: false}
@@ -31,13 +31,28 @@ training:
   flash_attention: auto
   torch_titan_fp8:
     enabled: true
-    fp8_recipe: mxfp8  # Native Blackwell SM100+/SM120 MXFP8; auto-falls back to rowwise if unavailable.
+    fp8_recipe: rowwise_with_gw_hp  # Stable high-precision dW (BF16); auto-falls back to rowwise.
     regional_compile: true
     use_fsdp2: false
     core_reshard_after_forward: false
     non_core_reshard_after_forward: true
+    skip_module_patterns:
+      - embed
+      - lm_head
+      - norm
+      - loop_conditioner
+      - entry_modulation
+      - adaptive_delta
+      - elr_modulator
+      - attn_cond
+      - ffn_cond
+      - router
+      - output_gate
+      - prelude.g0.0
+      - coda.g2.1
     pipeline_parallel_degree: 1
     debug_steps: 20
+    watchdog_weight_interval: 500
   optimizer:
     type: muon_8bit
     lr: 0.015

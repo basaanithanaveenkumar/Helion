@@ -107,7 +107,7 @@ class Fp8Diagnostics:
 
     @torch.no_grad()
     def _measure_group(
-        self, modules: list[tuple[str, nn.Module]]
+        self, modules: list[tuple[str, nn.Module]], *, check_grads: bool = True
     ) -> tuple[float, float, int, int, float, list[str]]:
         """Return ``(max_abs_w, max_abs_g, nf_w, nf_g, zero_grad_frac, dead_sample)``."""
         max_w = max_g = 0.0
@@ -123,6 +123,8 @@ class Fp8Diagnostics:
                 nf_w += 1
             else:
                 max_w = max(max_w, float(wf.abs().max().item()) if wf.numel() else 0.0)
+            if not check_grads:
+                continue
             if w.grad is None:
                 zero_g += 1
                 if len(dead) < 4:
@@ -143,19 +145,25 @@ class Fp8Diagnostics:
     def _record_warnings(
         self, step: int, loss: float, grad_norm: float, grad_clip_norm: float,
         max_w: float, nf_w: int, nf_g: int, zero_frac: float,
-        dead_names: Sequence[str] = (),
+        dead_names: Sequence[str] = (), *, skipped: bool = False,
     ) -> bool:
         """Emit warnings for stability anomalies; return True if non-finite detected."""
-        has_nf = (not math.isfinite(loss)) or nf_w > 0 or nf_g > 0
+        has_nf = (
+            (not math.isfinite(loss)) or (not math.isfinite(grad_norm)) or nf_w > 0 or nf_g > 0
+        )
         if has_nf:
-            self._flag(step, f"non-finite (loss={loss}, nf_w={nf_w}, nf_g={nf_g})", error=True)
+            self._flag(
+                step,
+                f"non-finite (loss={loss}, grad_norm={grad_norm}, nf_w={nf_w}, nf_g={nf_g})",
+                error=True,
+            )
         elif loss > 20.0:
             self._flag(step, f"high loss={loss:.3f} (> 20.0)")
         if max_w > _FP8_SAFE_WEIGHT_WARN:
             self._flag(step, f"fp8_max_abs_w={max_w:.2f} (> {_FP8_SAFE_WEIGHT_WARN})")
         if math.isfinite(grad_norm) and grad_norm > 10.0 * max(grad_clip_norm, 1.0):
             self._flag(step, f"grad_norm={grad_norm:.2f} (> 10x clip)")
-        if step > self._start_step + 1 and zero_frac > 0.0:
+        if not skipped and step > self._start_step + 1 and zero_frac > 0.0:
             sample = f" sample={list(dead_names[:4])}" if dead_names else ""
             self._flag(step, f"fp8_zero_grad_frac={zero_frac:.3f} (dead/unreached layers){sample}")
         return has_nf
@@ -234,8 +242,10 @@ class Fp8Diagnostics:
             scalars["fp8_debug/grad_to_weight_ratio"] = ratio
         vram_str, lr_str = self._vram_stats(scalars), self._format_lr(batch_out)
         wait_s = float(batch_out.get("data_wait_seconds") or 0.0)
+        skipped = float(batch_out.get("skipped_step", 0.0)) > 0.0
         has_nf = self._record_warnings(
-            step, loss, g_norm, grad_clip_norm, max_w, nf_w, nf_g, zero_frac, dead
+            step, loss, g_norm, grad_clip_norm, max_w, nf_w, nf_g, zero_frac, dead,
+            skipped=skipped,
         )
         logger.info(
             "[FP8 Debug step={}/{}] loss={:.4f} z={:.2e}{} gnorm={:.3f} g/w={:.2e} "
@@ -244,8 +254,59 @@ class Fp8Diagnostics:
             step, self._end_step, loss, z_loss, lr_str, g_norm, ratio,
             max_w, max_g, zero_frac, elr_w, elr_g, tok_s, wait_s, vram_str,
         )
-        if has_nf and self.config.fail_on_non_finite:
+        if (has_nf or skipped) and self.config.fail_on_non_finite:
             raise RuntimeError(f"FP8 fail_on_non_finite triggered at step {step}.")
         if step == self._end_step:
             self._log_final_summary()
+        return scalars
+
+    def _watch_weights_if_due(self, step: int, scalars: dict[str, float]) -> bool:
+        """Scan FP8 target weight magnitudes on ``watchdog_weight_interval`` steps."""
+        interval = self.config.watchdog_weight_interval
+        if interval <= 0 or step % interval != 0:
+            return False
+        target = self._fp8_modules if self._fp8_modules else self._eligible_plain
+        max_w, _max_g, nf_w, _nf_g, _zf, _dead = self._measure_group(target, check_grads=False)
+        scalars["fp8_watchdog/fp8_max_abs_w"] = max_w
+        if nf_w > 0:
+            logger.error("[FP8 Watchdog] step {}: non-finite FP8 weight count={}", step, nf_w)
+            return True
+        if max_w > _FP8_SAFE_WEIGHT_WARN:
+            logger.warning(
+                "[FP8 Watchdog] step {}: fp8_max_abs_w={:.2f} (> {})",
+                step, max_w, _FP8_SAFE_WEIGHT_WARN,
+            )
+        return False
+
+    @torch.no_grad()
+    def watch_step(
+        self, step: int, loss: float, batch_out: Mapping[str, Any], grad_clip_norm: float,
+    ) -> dict[str, float]:
+        """Zero-sync post-debug watchdog reading already-computed loss, grad_norm, and skips."""
+        if step <= self._end_step:
+            return {}
+        g_norm = float(batch_out.get("grad_norm", 0.0))
+        skipped = float(batch_out.get("skipped_step", 0.0)) > 0.0
+        skipped_total = float(batch_out.get("skipped_steps_total", 0.0))
+        has_nf = (not math.isfinite(loss)) or (not math.isfinite(g_norm))
+        scalars: dict[str, float] = {}
+        if has_nf or skipped:
+            logger.error(
+                "[FP8 Watchdog] step {}: non-finite/skipped update "
+                "(loss={} gnorm={} skipped={} total_skipped={})",
+                step, loss, g_norm, skipped, int(skipped_total),
+            )
+            scalars["fp8_watchdog/skipped_steps_total"] = skipped_total
+        else:
+            if loss > 20.0:
+                logger.warning("[FP8 Watchdog] step {}: high loss={:.3f} (> 20.0)", step, loss)
+            if g_norm > 25.0 * max(grad_clip_norm, 1.0):
+                logger.warning(
+                    "[FP8 Watchdog] step {}: grad_norm={:.2f} (> 25x clip)", step, g_norm
+                )
+        nf_w = self._watch_weights_if_due(step, scalars)
+        if "fp8_watchdog/fp8_max_abs_w" in scalars:
+            scalars["fp8_watchdog/skipped_steps_total"] = skipped_total
+        if (has_nf or nf_w or skipped) and self.config.fail_on_non_finite:
+            raise RuntimeError(f"FP8 watchdog fail_on_non_finite triggered at step {step}.")
         return scalars
