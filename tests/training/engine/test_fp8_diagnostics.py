@@ -254,3 +254,48 @@ def test_inspect_step_logs_data_wait_seconds_default_and_explicit() -> None:
     info_explicit = [msg for lvl, msg in logs_explicit if lvl == "INFO" and "[FP8 Debug " in msg]
     assert len(info_explicit) == 1
     assert "wait=1.25s" in info_explicit[0]
+
+
+class MXLinear(nn.Linear):
+    """Fake ``MXLinear`` subclass for testing MXFP8 diagnostics without torchao."""
+
+
+class _ToyMxModel(nn.Module):
+    def __init__(self, *, bad_skip: bool = False) -> None:
+        super().__init__()
+        self.proj = MXLinear(4, 4, bias=False)
+        self.lm_head = nn.Linear(4, 4, bias=False)
+        self.adaptive_delta = MXLinear(4, 4, bias=False) if bad_skip else nn.Linear(4, 4)
+
+
+def test_mx_linear_recognized_in_startup_audit_and_inspect_step() -> None:
+    """MXLinear is counted, skip-checked, and tracked identically to Float8Linear."""
+    model = _ToyMxModel(bad_skip=False)
+    with torch.no_grad():
+        model.proj.weight.fill_(1.5)
+        model.proj.weight.grad = torch.full_like(model.proj.weight, 0.25)
+        model.adaptive_delta.weight.grad = torch.full_like(model.adaptive_delta.weight, 0.1)
+
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=2)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0)
+
+    with _capture_logs() as logs:
+        audit = diag.log_startup_audit()
+    assert audit["fp8_linear_count"] == 1
+    assert audit["kept_linear_count"] == 2
+    assert audit["bad_skipped_converted"] == []
+    assert not any(lvl == "ERROR" for lvl, _ in logs)
+
+    scalars = diag.inspect_step(
+        1, 2.0, {"grad_norm": 1.0, "weight_norm": 2.0}, grad_clip_norm=1.0
+    )
+    assert scalars["fp8_debug/fp8_max_abs_w"] == pytest.approx(1.5)
+    assert scalars["fp8_debug/fp8_max_abs_g"] == pytest.approx(0.25)
+    assert scalars["fp8_debug/fp8_zero_grad_frac"] == pytest.approx(0.0)
+
+    bad_model = _ToyMxModel(bad_skip=True)
+    bad_diag = Fp8Diagnostics(bad_model, cfg, torch.device("cpu"), start_step=0)
+    with _capture_logs() as bad_logs:
+        bad_audit = bad_diag.log_startup_audit()
+    assert "adaptive_delta" in bad_audit["bad_skipped_converted"]
+    assert any(lvl == "ERROR" and "converted to FP8" in msg for lvl, msg in bad_logs)

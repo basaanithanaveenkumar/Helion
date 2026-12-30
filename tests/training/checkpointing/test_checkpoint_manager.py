@@ -72,3 +72,57 @@ def test_checkpoint_manager_rejects_invalid_mode(tmp_path: Path) -> None:
     """Requirement: M4 CheckpointManager — rejects tracking modes other than min or max."""
     with pytest.raises((ValueError, ConfigSchemaError)):
         CheckpointManager(tmp_path, best_metrics={"val/loss": "median"})
+
+
+def test_checkpoint_manager_save_step_single_torch_save_and_hardlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """save_step calls torch.save once, hardlinks latest.pt, and survives unlinking step file."""
+    import os
+
+    save_calls = 0
+    orig_save = torch.save
+
+    def _counting_save(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal save_calls
+        save_calls += 1
+        return orig_save(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "save", _counting_save)
+
+    ckpt_dir = tmp_path / "ckpts"
+    manager = CheckpointManager(ckpt_dir)
+    step_path = manager.save_step(step=42, state={"step": 42, "v": torch.tensor([3.0])})
+    latest_path = ckpt_dir / "latest.pt"
+
+    assert save_calls == 1
+    assert os.stat(step_path).st_ino == os.stat(latest_path).st_ino
+
+    step_path.unlink()
+    assert latest_path.is_file()
+    loaded = manager.load(latest_path)
+    assert loaded["step"] == 42
+    assert torch.allclose(loaded["v"], torch.tensor([3.0]))
+
+
+def test_checkpoint_manager_save_step_falls_back_when_os_link_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If os.link raises OSError, save_step falls back cleanly and writes a valid latest.pt."""
+    import os
+
+    def _failing_link(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        raise OSError("hardlinks unsupported")
+
+    monkeypatch.setattr(os, "link", _failing_link)
+
+    ckpt_dir = tmp_path / "ckpts_fallback"
+    manager = CheckpointManager(ckpt_dir)
+    step_path = manager.save_step(step=7, state={"step": 7, "v": torch.tensor([9.0])})
+    latest_path = ckpt_dir / "latest.pt"
+
+    assert step_path.is_file()
+    assert latest_path.is_file()
+    loaded = manager.load(latest_path)
+    assert loaded["step"] == 7
+    assert torch.allclose(loaded["v"], torch.tensor([9.0]))

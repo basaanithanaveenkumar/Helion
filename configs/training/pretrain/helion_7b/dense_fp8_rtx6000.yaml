@@ -1,5 +1,5 @@
 # Helion 7B Dense Non-Looped — single RTX PRO 6000 Blackwell (96 GB, SM120) FP8.
-# Uses fused QKV/SwiGLU projections, dynamic torchao FP8 (rowwise; or mxfp8 on SM120),
+# Uses fused QKV/SwiGLU projections, native Blackwell MXFP8 (auto-fallback to rowwise),
 # regional torch.compile after FP8 conversion, and FA4 auto-dispatch.
 pipeline:
   generate: {enabled: false}
@@ -31,7 +31,7 @@ training:
   flash_attention: auto
   torch_titan_fp8:
     enabled: true
-    fp8_recipe: rowwise  # SM90+/SM120 safe default; switch to "mxfp8" if installed torchao supports it.
+    fp8_recipe: mxfp8  # Native Blackwell SM100+/SM120 MXFP8; auto-falls back to rowwise if unavailable.
     regional_compile: true
     use_fsdp2: false
     core_reshard_after_forward: false
@@ -70,7 +70,8 @@ training:
   use_compile: false  # Regional compile is handled by torch_titan_fp8 after FP8 conversion.
   strict_grad_flow: false
   eval_every_steps: 8000
-  save_every_steps: 500
+  save_every_steps: 1000
+  histogram_every_steps: 0
   save_only_best: false
   hf_sync:
     enabled: true

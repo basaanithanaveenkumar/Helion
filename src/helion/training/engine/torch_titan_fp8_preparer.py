@@ -22,8 +22,10 @@ class TorchTitanFp8Preparer:
         module: nn.Module,
         skip_patterns: list[str],
     ) -> bool:
-        """Return True for eligible ``nn.Linear`` modules not matching ``skip_patterns``."""
+        """Return True for eligible unconverted ``nn.Linear`` modules not in ``skip_patterns``."""
         if not isinstance(module, nn.Linear):
+            return False
+        if type(module).__name__ in ("Float8Linear", "MXLinear"):
             return False
         low = module_name.lower()
         return not any(pat.lower() in low for pat in skip_patterns)
@@ -39,9 +41,46 @@ class TorchTitanFp8Preparer:
             ) from exc
         if recipe == "rowwise":
             return Float8LinearConfig.from_recipe_name("rowwise")
-        if recipe == "mxfp8":
-            return Float8LinearConfig.from_recipe_name("mxfp8_rceil")
         return Float8LinearConfig.from_recipe_name("tensorwise")
+
+    @classmethod
+    def _apply_float8_training(
+        cls,
+        model: nn.Module,
+        recipe: str,
+        filter_fn: Callable[[nn.Module, str], bool],
+        label: str,
+        skip_patterns: list[str],
+    ) -> nn.Module:
+        fp8_cfg = cls._build_fp8_config(recipe)
+        from torchao.float8 import convert_to_float8_training
+
+        converted = convert_to_float8_training(model, config=fp8_cfg, module_filter_fn=filter_fn)
+        setattr(converted, "_helion_fp8_recipe", recipe)  # noqa: B010
+        logger.info("Applied TorchTitan dynamic FP8 (recipe={}) skipping {}", label, skip_patterns)
+        return converted
+
+    @classmethod
+    def _apply_mxfp8(
+        cls,
+        model: nn.Module,
+        filter_fn: Callable[[nn.Module, str], bool],
+    ) -> nn.Module:
+        """Validate all CUDA devices and ``torchao`` MXFP8 before mutating ``model``."""
+        cuda_devs = {p.device for p in model.parameters() if p.is_cuda}
+        for dev in cuda_devs:
+            cc = torch.cuda.get_device_capability(dev)
+            if cc < (10, 0):
+                raise RuntimeError(
+                    f"mxfp8 requires Blackwell (SM100+) GPU, got SM{cc[0]}{cc[1]} on {dev}."
+                )
+        from torchao.prototype.mx_formats import MXLinearConfig
+        from torchao.quantization import quantize_
+
+        mx_cfg = MXLinearConfig.from_recipe_name("mxfp8_rceil")
+        quantize_(model, mx_cfg, filter_fn=filter_fn)
+        setattr(model, "_helion_fp8_recipe", "mxfp8")  # noqa: B010
+        return model
 
     @classmethod
     def _apply_fp8(
@@ -56,16 +95,24 @@ class TorchTitanFp8Preparer:
 
         if convert_fn is not None:
             return convert_fn(model, module_filter_fn=_filter)
-        from torchao.float8 import convert_to_float8_training
-
-        fp8_cfg = cls._build_fp8_config(config.fp8_recipe)
-        converted = convert_to_float8_training(model, config=fp8_cfg, module_filter_fn=_filter)
-        logger.info(
-            "Applied TorchTitan dynamic FP8 (recipe={}) skipping {}",
-            config.fp8_recipe,
-            config.skip_module_patterns,
+        if config.fp8_recipe == "mxfp8":
+            try:
+                converted = cls._apply_mxfp8(model, _filter)
+                logger.info(
+                    "Applied TorchTitan MXFP8 (recipe=mxfp8_rceil) skipping {}",
+                    config.skip_module_patterns,
+                )
+                return converted
+            except (ImportError, AttributeError, ValueError, RuntimeError, TypeError) as exc:
+                logger.warning(
+                    "MXFP8 unavailable ({}); falling back to dynamic rowwise FP8.", exc
+                )
+                return cls._apply_float8_training(
+                    model, "rowwise", _filter, "rowwise fallback", config.skip_module_patterns
+                )
+        return cls._apply_float8_training(
+            model, config.fp8_recipe, _filter, config.fp8_recipe, config.skip_module_patterns
         )
-        return converted
 
     @staticmethod
     def _find_block_containers(model: nn.Module) -> list[tuple[str, nn.Module, bool]]:

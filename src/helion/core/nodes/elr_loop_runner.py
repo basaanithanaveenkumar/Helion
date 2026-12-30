@@ -11,6 +11,7 @@ from torch.utils.checkpoint import checkpoint
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.kv_cache_context import get_active_kv_cache
 from helion.core.nodes.elr_sublayer_modulator import ElrSublayerModulator
+from helion.core.nodes.segment_checkpointer import SegmentCheckpointer
 from helion.core.ports.port_spec import PortSpec
 from helion.nn.layers.looping.adaptive_delta_update import AdaptiveDeltaUpdate
 from helion.nn.layers.looping.entry_modulation import EntryModulation
@@ -54,6 +55,7 @@ class ElrLoopRunner(nn.Module):
         self.low_rank = low_rank
         self.route_replay = route_replay
         self.truncated_bptt_steps = truncated_bptt_steps
+        self._block_is_staged = SegmentCheckpointer.can_checkpoint(block)
         self._moe_modules: list[Any] = [
             m for m in block.modules() if hasattr(m, "set_route_replay")
         ]
@@ -156,6 +158,8 @@ class ElrLoopRunner(nn.Module):
             iter_kw = {**base_kwargs, self.primary_in: z}
             if use_sublayer_cond:
                 iter_kw["cond"] = c
+            if self._block_is_staged:
+                iter_kw["skip_segment_ckpt"] = True
             if replay_mode == "replay" and replay_routes is not None:
                 self._load_routes(replay_routes)
             elif replay_mode == "record":
@@ -219,11 +223,13 @@ class ElrLoopRunner(nn.Module):
         use_sublayer_cond = ElrSublayerModulator.is_modulated(self.block)
         last_cond: Tensor = self.loop_conditioner(1, k, self.max_loops)  # (1, 1, C)
         tbptt = self.truncated_bptt_steps
+        use_replay = self.route_replay and bool(self._moe_modules) and k > 1
+        block_ckpt = bool(getattr(self.block, "use_gradient_checkpointing", False))
+        # Dense staged blocks run single-level SegmentCheckpointer; MoE replay keeps outer ckpt.
         use_ckpt = (
             self.training and torch.is_grad_enabled()
-            and bool(getattr(self.block, "use_gradient_checkpointing", False))
+            and block_ckpt and (use_replay or not self._block_is_staged)
         )
-        use_replay = self.route_replay and bool(self._moe_modules) and k > 1
         recorded: dict[int, tuple[Tensor, Tensor, Tensor, Tensor]] = {}
         kv_cache = get_active_kv_cache()
         prev_loop = kv_cache.set_loop_idx(1) if kv_cache is not None else None
