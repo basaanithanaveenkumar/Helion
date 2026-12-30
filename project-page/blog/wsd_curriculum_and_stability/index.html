@@ -21,15 +21,16 @@
     </nav>
   </header>
   <div class="cover">
-    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <p class="kicker">Helion Engineering Blog · DATA</p>
     <h1>WSD Curriculum, Token-Deficit Interleaving, Exact Resume &amp; TorchTitan FP8</h1>
   </div>
   <main class="layout">
     <article class="article">
-      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="WSD Curriculum, Token-Deficit Interleaving, Exact Resume &amp; TorchTitan FP8" loading="eager">
-      <h2>Why</h2>
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="WSD Curriculum, Token-Deficit Interleaving, Exact Resume &amp; TorchTitan FP8" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#honest-limits-open-decisions">Honest Limits &amp; Open Decisions</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>Classic single-pass cosine pretraining locks you into a fixed token budget before you start, and naive data mixing introduces three silent bugs: (1) truncating documents at arbitrary character caps breaks long-range <code>8K</code> context, (2) mixing unrelated domains inside a single <code>8K</code> sequence distracts attention unless masked and position-reset, and (3) random document round-robin skews token ratios by document length and silently drops exhausted streams.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion now ships a complete <strong>Warmup-Stable-Decay (WSD)</strong> pretraining, data-engineering, checkpoint-sync, and opt-in <strong>TorchTitan FP8</strong> stack:</p>
 <p><img src="../../assets/blog/helion_token_deficit_interleaving_flow.jpg" alt="Helion Token-Deficit Interleaving &amp; Resume Flow" loading="lazy"></p>
 <ol>
@@ -68,7 +69,7 @@
 <li>Avoids delayed-scaling <code>amax</code> contamination across <code>k=1..4</code> and avoids <code>K×</code> redundant FSDP all-gathers on shared looped core weights.</li>
 </ul>
 <hr>
-<h2>Honest Limits &amp; Open Decisions</h2>
+<h2 id="honest-limits-open-decisions">Honest Limits &amp; Open Decisions</h2>
 <ul>
 <li><strong><code>minus_sqrt</code> vs <code>linear</code>:</strong> treat <code>1 - sqrt</code> as a solid starting point, not a settled winner — run a micro-anneal A/B test on <code>pre_decay.pt</code> with <code>wsd_micro_anneal.yaml</code> (<code>10%</code> vs <code>15%</code> math in cooldown is also worth ablating).</li>
 <li><strong>Attention kernel wiring:</strong> <code>DocumentMask.build_causal_mask</code> and <code>position_ids_from_eos</code> are implemented and unit-tested, and ready to be wired directly into custom FlashAttention/SWA kernels (<code>cu_seqlens</code> path) in a follow-up step.</li>

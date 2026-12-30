@@ -27,9 +27,10 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Progressive Layer-by-Layer Training in Helion" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#a-tiny-worked-example-first">A tiny worked example first</a></li><li><a href="#stage-schedule-flow">Stage schedule flow</a></li><li><a href="#measured-rtx-3060-ablations-helion-700m-elr-looped-gqa-seq-len-4096-full-bptt">Measured RTX 3060 ablations (helion700melrloopedgqa, seqlen = 4096, full BPTT)</a></li><li><a href="#honest-limits-open-questions">Honest limits &amp; open questions</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>Training every layer of a deep language model at once means early layers and late layers chase moving targets at the same time. It also spends backward-pass compute and activation memory updating every block on every step, even while lower blocks are still forming basic representations.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion adds an <strong>opt-in</strong> bottom-up progressive training scheduler (<code>ProgressiveLayerScheduler</code> + <code>ProgressiveLayerConfig</code>) that trains <strong>complete, atomic transformer blocks</strong> (never half-layers or isolated projections) from the bottom of the network upward:</p>
 <ul>
 <li><strong><code>enabled: false</code> by default</strong> — standard end-to-end training is unchanged.</li>
@@ -51,7 +52,7 @@
 <p><img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Progressive Layer-by-Layer Training (10-Block Example)" loading="lazy"></p>
 <p><em>Notice how every stage keeps the active block trainable (teal), permanently freezes earlier blocks (slate blue), and randomly samples a small fraction of whole upper blocks (amber) while leaving unsampled upper blocks frozen for that interval.</em></p>
 <hr>
-<h2>A tiny worked example first</h2>
+<h2 id="a-tiny-worked-example-first">A tiny worked example first</h2>
 <p>Imagine a 3-stage looped model with <code>prelude</code>, <code>core</code>, and <code>coda</code>, <code>steps_per_stage = 10000</code>, <code>upper_sample_fraction = 0.1</code>, and <code>min_upper_sampled = 1</code>:</p>
 <ul>
 <li><strong>Steps <code>1–10000</code> (<code>active_idx = 0</code>):</strong> <code>prelude</code> is always trainable. From the 2 upper stages (<code>core</code>, <code>coda</code>), <code>k = min(2, max(1, ceil(2 × 0.1))) = 1</code> whole stage is sampled every <code>100</code> steps.</li>
@@ -60,12 +61,12 @@
 </ul>
 <p><code>embed</code> and <code>lm_head</code> stay trainable by default (<code>freeze_embeddings: false</code>, <code>freeze_head: false</code>), and <code>GradientFlowProbe</code> automatically skips frozen parameters (<code>not param.requires_grad</code>).</p>
 <hr>
-<h2>Stage schedule flow</h2>
-<pre><code>flowchart LR
+<h2 id="stage-schedule-flow">Stage schedule flow</h2>
+<div class="mermaid">flowchart LR
     S0[&quot;Stage 0: active_idx = 0\nprelude: trainable\nupper: sample k whole blocks&quot;] --&gt; S1[&quot;Stage 1: active_idx = 1\nprelude: frozen\ncore: trainable\nupper: sample k whole blocks&quot;]
-    S1 --&gt; S2[&quot;Stage 2: active_idx = 2\nprelude, core: frozen\ncoda: trainable\nupper: none&quot;]</code></pre>
+    S1 --&gt; S2[&quot;Stage 2: active_idx = 2\nprelude, core: frozen\ncoda: trainable\nupper: none&quot;]</div>
 <hr>
-<h2>Measured RTX 3060 ablations (<code>helion_700m_elr_looped_gqa</code>, <code>seq_len = 4096</code>, <code>full BPTT</code>)</h2>
+<h2 id="measured-rtx-3060-ablations-helion-700m-elr-looped-gqa-seq-len-4096-full-bptt">Measured RTX 3060 ablations (<code>helion_700m_elr_looped_gqa</code>, <code>seq_len = 4096</code>, <code>full BPTT</code>)</h2>
 <h3>60-step ablation (<code>steps_per_stage = 20</code>, <code>sample_interval_steps = 5</code>)</h3>
 <table><thead><tr><th>Metric</th><th>Baseline (all trainable)</th><th>Progressive Macro</th><th>Delta</th></tr></thead><tbody>
 <tr><td>Total time (<code>60</code> steps)</td><td><code>341.7s</code> (<code>5.70s/step</code>)</td><td><strong><code>292.7s</code> (<code>4.88s/step</code>)</strong></td><td><strong><code>14.3%</code> faster</strong></td></tr>
@@ -88,7 +89,7 @@
 <li><strong>Totals:</strong> Baseline <code>1,823.2s</code> (<code>6.08s/step</code>, <code>9,261.4 MB</code>) vs Progressive <strong><code>1,550.2s</code> (<code>5.17s/step</code>, <code>8,789.3 MB</code>)</strong> — <strong><code>15.0%</code> faster</strong> and <strong><code>-472.1 MB</code> peak VRAM</strong>.</li>
 </ul>
 <hr>
-<h2>Honest limits &amp; open questions</h2>
+<h2 id="honest-limits-open-questions">Honest limits &amp; open questions</h2>
 <ul>
 <li><strong>Short repeated corpus:</strong> <code>pretrain_train_4k</code> begins repeating windows around step <code>200</code>, which is why both runs&#x27; validation loss rose at steps <code>250–300</code> (though progressive overfit noticeably less). A multi-thousand-step non-repeating streaming run is still needed to measure true scaling quality.</li>
 <li><strong>No separation across <code>k = 1, 2, 4</code> yet:</strong> at <code>300</code> steps, <code>val(k=1)</code>, <code>val(k=2)</code>, and <code>val(k=4)</code> stayed within <code>~0.01</code> of each other; deeper loops need more training tokens to separate from <code>k = 1</code>.</li>
@@ -98,5 +99,6 @@
       <nav class="post-nav" aria-label="Post navigation"><a href="../permissive_data_licensing/">← Permissive Data Licensing, Offline Packing, and </a><a href="../pure_bf16_kahan_8bit/">Pure BF16 Low-Memory Training: Kahan Summation + →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

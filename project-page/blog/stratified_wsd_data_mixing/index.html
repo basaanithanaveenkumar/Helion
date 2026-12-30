@@ -27,7 +27,8 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Stratified WSD Data Mixing in Helion: Pure Sequences, Token-Deficit Scheduling &amp; Zero-Overlap Annealing" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-step-by-step">How (Step by Step)</a></li><li><a href="#design-principles-behind-these-decisions">Design Principles Behind These Decisions</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>Training a language model on a mix of English prose, code, and math fails silently in four common ways:</p>
 <ol>
 <li><strong>Sequential streaming creates domain drift:</strong> reading 100% of English before starting Math or Code pushes gradients sharply toward one domain at a time, causing forgetting and oscillation.</li>
@@ -35,7 +36,7 @@
 <li><strong>Random document round-robin skews token ratios:</strong> picking one <em>document</em> per turn weights the mix by document length instead of token count — long code files silently crowd out short math proofs.</li>
 <li><strong>Sharing datasets across Stable and Cooldown causes accidental replay:</strong> starting Phase 2 at row <code>0</code> of the same Hugging Face stream wastes annealing compute repeating Phase 1&#x27;s opening documents.</li>
 </ol>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion replaces ad-hoc mixing with a <strong>stratified, two-phase Warmup-Stable-Decay (WSD) data pipeline</strong> (<code>configs/data/mixes/wsd_pretrain.yaml</code>, default across all pretraining configs):</p>
 <p><img src="../../assets/blog/helion_token_deficit_interleaving_flow.jpg" alt="Helion Token-Deficit Interleaving &amp; Resume Flow" loading="lazy"></p>
 <ul>
@@ -50,7 +51,7 @@
 <li><strong>Zero overlap:</strong> <code>Phase 1 ∩ Phase 2 = ∅</code>.</li>
 </ul>
 <hr>
-<h2>How (Step by Step)</h2>
+<h2 id="how-step-by-step">How (Step by Step)</h2>
 <ol>
 <li><strong>Pure single-domain <code>8K</code> sequences (<code>interleave_unit_tokens: 8192</code>):</strong></li>
 </ol>
@@ -74,7 +75,7 @@
 </ol>
 <p>Every dataset passes <code>LicensePolicy</code> (<code>odc-by</code>, <code>cc-by-4.0</code>, <code>apache-2.0</code>), English sources enforce <code>EnglishFilter</code>, and code datasets run O(1) 64-bit <code>blake2b</code> exact deduplication.</p>
 <hr>
-<h2>Design Principles Behind These Decisions</h2>
+<h2 id="design-principles-behind-these-decisions">Design Principles Behind These Decisions</h2>
 <ol>
 <li><strong>Balance by tokens, not documents:</strong> training loss and FLOPs scale with tokens, so quotas must be measured in tokens using the real <code>super_bpe_64k</code> tokenizer.</li>
 <li><strong>Keep sequences clean, mix at batch level:</strong> single-domain <code>8K</code> sequences protect long-range reasoning without requiring every attention kernel to carry cross-domain masking overhead.</li>
@@ -84,7 +85,7 @@
 <li><strong>Decouple full epoch from smoke runs:</strong> defaults use <code>max_steps: null, num_epochs: 1</code> for full-dataset runs; smaller runs pass <code>--max-steps N</code>.</li>
 </ol>
 <hr>
-<h2>Honest Limits</h2>
+<h2 id="honest-limits">Honest Limits</h2>
 <ul>
 <li>Once a smaller dataset hits EOF under <code>total_tokens: null, on_exhaust: finish</code>, it leaves the active pool and the remaining larger datasets finish streaming cleanly — so late tail ratios reflect whichever datasets still have remaining tokens.</li>
 <li>Same-domain documents packed in one <code>8K</code> window still benefit from wiring <code>DocumentMask</code> + <code>position_ids_from_eos</code> directly into FlashAttention/SWA kernels (<code>cu_seqlens</code> path).</li>

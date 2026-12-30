@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fused `gate_up` SwiGLU, Fused `QKV`, RTX PRO 6000 FP8 &amp; Short `k = 1` Warmup · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/fused_projections_fp8_and_delayed_elr.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Fused `gate_up` SwiGLU, Fused `QKV`, RTX PRO 6000 FP8 &amp; Short `k = 1` Warmup</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Fused `gate_up` SwiGLU, Fused `QKV`, RTX PRO 6000 FP8 &amp; Short `k = 1` Warmup" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#measured-verification-numbers">Measured Verification Numbers</a></li><li><a href="#how-it-works-beginner-friendly">How It Works (Beginner-Friendly)</a></li><li><a href="#stability-analysis">Stability Analysis</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>In a 7-billion-parameter language model running at 8,192-token sequences, <strong>more than 90% of training compute</strong> sits inside ordinary matrix multiplications (general matrix multiplies, or GEMMs) inside attention (<code>Q</code>, <code>K</code>, <code>V</code>, <code>O</code>) and the SwiGLU feed-forward network (<code>gate</code>, <code>up</code>, <code>down</code>). Launching those projections separately forces the graphics processing unit (GPU) to read the same input tensor from high-bandwidth memory (HBM) multiple times and pay extra kernel-launch overhead — even when the math is identical.</p>
+<p>At the same time, two small training-loop bugs stood in the way of safe speedups on a single <strong>RTX PRO 6000 Blackwell (96 GB, SM120)</strong> GPU:</p>
+<ol>
+<li><code>StepRunner</code> still drew deeper loop counts from <code>mixed_depth_loop_choices</code> whenever <code>ensure_these_k_everystep: [1]</code> was set, bypassing the pure <code>k = 1</code> warmup phase.</li>
+<li><code>ModelPreparer</code> ran <code>torch.compile</code> <em>before</em> <code>TorchTitanFp8Preparer</code> converted <code>nn.Linear</code> layers to 8-bit floating point (FP8), and regional compilation wrapped <code>ElrLoopRunner</code> instead of its inner <code>core.block</code>.</li>
+</ol>
+<h2 id="what">What</h2>
+<p>Helion now ships three orthogonal, accuracy-preserving training speedups with zero change to unique parameter counts (<code>6,785,048,064</code> params on 56-layer Option C <code>helion_7b/dense_looped_k1_8.yaml</code>):</p>
+<ol>
+<li><strong>FP8-independent fused <code>gate_up</code> SwiGLU &amp; fused <code>QKV</code> projections (<code>use_fused_projections: true</code>)</strong> enabled by default across all <strong>60</strong> model YAMLs under <code>configs/models/helion_{700m,1b,2b,5b,7b,8b}/</code>, backed by a new Triton <code>FusedSiLUMul</code> autograd kernel (<a href="../../src/helion/nn/layers/feedforward/fused_silu_mul.py">fused_silu_mul.py</a>) with exact PyTorch fallback on CPU and under <code>torch.compile</code>.</li>
+</ol>
+<ul>
+<li>On <code>helion_7b/dense_looped_k1_8.yaml</code>, Muon/FP8-eligible <code>nn.Linear</code> layers drop from <strong><code>434 → 266</code></strong> (<code>-168</code> separate GEMM launches per forward pass) while keeping the exact same <code>6,033,506,304</code> token-mixing parameters.</li>
+<li>Verified <strong>0.000e+00</strong> forward and weight-gradient max error in both FP32 and BF16; CPU microbenchmark (<code>B=2, T=128, D=512, H=1536</code>, 50 iters) improved GQA forward latency from <strong><code>2.31 ms → 1.82 ms</code> (<code>1.27×</code>)</strong> and SwiGLU from <strong><code>3.49 ms → 3.37 ms</code> (<code>1.04×</code>)</strong>.</li>
+</ul>
+<ol>
+<li><strong>Short <code>k = 1</code> warmup before uniform mixed-depth sampling</strong> across all <strong>48</strong> looped pretrain YAMLs:</li>
+</ol>
+<ul>
+<li><strong><code>8,000</code> steps</strong> on <code>helion_700m/<em>_looped_</em>.yaml</code></li>
+<li><strong><code>20,000</code> steps</strong> (~<code>1.31B</code> tokens, ~1.9% of the 70B mix at 65K tokens/step) on <code>helion_{1b,2b,5b,7b,8b}/<em>_looped_</em>.yaml</code></li>
+<li>Fixed <code>StepRunner._is_k1_warmup_step()</code> so steps <code>1..warmup_steps</code> run strictly <code>[1, 1, 1, 1]</code> and step <code>warmup_steps + 1</code> switches cleanly to shuffled-bag <code>[1] + [2, 4, 6, 8]</code>.</li>
+</ul>
+<ol>
+<li><strong>Dedicated single-GPU RTX PRO 6000 Blackwell FP8 config</strong> (<a href="../../configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml">dense_looped_k1_8_fp8_rtx6000.yaml</a>) using <code>torch_titan_fp8</code> (<code>rowwise</code> dynamic scaling, <code>regional_compile: true</code>, <code>checkpoint_every_n_layers: 4</code>, <code>pure_bf16: false</code>, <code>muon_8bit</code> <code>lr: 0.015</code>, <code>z_loss_coeff: 1.0e-05</code>), plus the compile-order fix converting FP8 <em>before</em> compiling <code>core.block</code> once.</li>
+</ol>
+<hr>
+<h2 id="measured-verification-numbers">Measured Verification Numbers</h2>
+<h3>1. Exact Mathematical Equivalence (Fused vs Unfused, No FP8)</h3>
+<p>Test shape: <code>B=2, T=64, D=128, H=352</code> (<code>4</code> query heads, <code>2</code> key/value heads, QK-Norm + RoPE enabled; SWA adds <code>window_size=16</code> and post-SDPA sigmoid gate).</p>
+<table><thead><tr><th>Layer</th><th>Dtype</th><th><code>fwd</code> max abs diff</th><th><code>dw_fused</code> max abs diff</th><th><code>dx</code> max abs diff</th></tr></thead><tbody>
+<tr><td><code>SwiGLU</code> (<code>gate_up</code> vs <code>gate</code>+<code>up</code>)</td><td><code>float32</code></td><td><strong><code>0.000e+00</code></strong></td><td><strong><code>0.000e+00</code></strong></td><td><code>2.682e-07</code></td></tr>
+<tr><td><code>GQA</code> (<code>qkv_projection</code> vs <code>q</code>+<code>k</code>+<code>v</code>)</td><td><code>float32</code></td><td><strong><code>0.000e+00</code></strong></td><td><strong><code>0.000e+00</code></strong></td><td><code>9.537e-07</code></td></tr>
+<tr><td><code>SWA</code> (<code>qkv_projection</code> vs <code>q</code>+<code>k</code>+<code>v</code>)</td><td><code>float32</code></td><td><strong><code>0.000e+00</code></strong></td><td><strong><code>0.000e+00</code></strong></td><td><code>5.960e-07</code></td></tr>
+<tr><td><code>SwiGLU</code></td><td><code>bfloat16</code></td><td><strong><code>0.000e+00</code></strong></td><td><strong><code>0.000e+00</code></strong></td><td><code>3.906e-03</code></td></tr>
+<tr><td><code>GQA</code></td><td><code>bfloat16</code></td><td><strong><code>0.000e+00</code></strong></td><td><strong><code>0.000e+00</code></strong></td><td><code>1.562e-02</code></td></tr>
+<tr><td><code>SWA</code></td><td><code>bfloat16</code></td><td><strong><code>0.000e+00</code></strong></td><td><strong><code>0.000e+00</code></strong></td><td><code>7.812e-03</code></td></tr>
+</tbody></table>
+<p><em>(The small <code>dx</code> difference in <code>bfloat16</code> comes from summing three separate matmul outputs vs one concatenated backward matmul in 7-bit mantissa arithmetic; forward outputs and weight gradients match bit-for-bit.)</em></p>
+<h3>2. Helion 7B Structural &amp; Optimizer Split (<code>dense_looped_k1_8.yaml</code>)</h3>
+<table><thead><tr><th>Group</th><th>Tensors (Before → After)</th><th>Params</th><th>Notes</th></tr></thead><tbody>
+<tr><td><strong>Muon (<code>lr: 0.015</code>)</strong></td><td><code>434 → 266</code></td><td><code>6,033,506,304</code></td><td><code>gate_up</code>, <code>down</code>, <code>qkv_projection</code>, <code>output_projection</code>, <code>output_gate</code></td></tr>
+<tr><td><strong>FP8-eligible <code>nn.Linear</code></strong></td><td><code>434 → 266</code></td><td><code>6,033,506,304</code></td><td>Exact 1-to-1 match with Muon token-mixing GEMMs</td></tr>
+<tr><td><strong>AdamW decay (<code>lr: 0.0003</code>)</strong></td><td><code>513 → 513</code></td><td><code>751,173,632</code></td><td><code>embed</code>, <code>lm_head</code>, <code>loop_conditioner</code>, <code>entry_modulation</code>, <code>adaptive_delta</code>, <code>elr_modulator</code> (512 skipped <code>nn.Linear</code> + 1 <code>nn.Embedding</code>)</td></tr>
+<tr><td><strong>AdamW no-decay (<code>wd: 0.0</code>)</strong></td><td><code>229 → 229</code></td><td><code>368,128</code></td><td>RMSNorms, QK-Norms, <code>gamma</code>, biases</td></tr>
+<tr><td><strong>Total unique</strong></td><td><code>1,176 → 1,008</code></td><td><strong><code>6,785,048,064</code></strong></td><td>Exact zero-parameter change</td></tr>
+</tbody></table>
+<hr>
+<h2 id="how-it-works-beginner-friendly">How It Works (Beginner-Friendly)</h2>
+<p>Think of multiplying one input matrix <code>X</code> of shape <code>(M, 3072)</code> by two weight matrices <code>W_gate</code> and <code>W_up</code> (each <code>(3072, 8192)</code>):</p>
+<ul>
+<li><strong>Unfused:</strong> Launch GPU kernel 1 (<code>X @ W_gate</code>), write <code>M × 8192</code> to memory, launch kernel 2 (<code>X @ W_up</code>), write <code>M × 8192</code> to memory, launch kernel 3 (<code>silu</code>), launch kernel 4 (<code>*</code>).</li>
+<li><strong>Fused:</strong> Stack <code>[W_gate; W_up]</code> into one matrix <code>W_gate_up</code> of shape <code>(3072, 16384)</code>. Launch <strong>one</strong> GEMM (<code>X @ W_gate_up</code>), then <strong>one</strong> fused Triton kernel (<code>FusedSiLUMul</code>) that computes <code>silu(g) * u</code> in <code>float32</code> registers before writing the final <code>M × 8192</code> result once.</li>
+</ul>
+<p>The same trick stacks <code>W_q</code>, <code>W_k</code>, and <code>W_v</code> into a single <code>qkv_projection</code> (<code>3072 → 3072 + 1024 + 1024 = 5120</code>), then uses a zero-copy <code>.split((D, kv_dim, kv_dim), dim=-1)</code> view before QK-Norm and RoPE.</p>
+<div class="mermaid">flowchart LR
+    X[&quot;Input x (B, T, 3072)&quot;] --&gt; GU[&quot;Single GEMM: gate_up (3072 -&gt; 16384)&quot;]
+    GU --&gt; T[&quot;Triton FusedSiLUMul (fp32 registers)&quot;]
+    T --&gt; D[&quot;Single GEMM: down (8192 -&gt; 3072)&quot;]
+    X --&gt; QKV[&quot;Single GEMM: qkv_projection (3072 -&gt; 5120)&quot;]
+    QKV --&gt; S[&quot;Zero-copy split -&gt; Q, K, V -&gt; QK-Norm -&gt; RoPE -&gt; FA4&quot;]</div>
+<p><em>Caption: Fusing <code>gate</code>+<code>up</code> and <code>Q</code>+<code>K</code>+<code>V</code> eliminates 168 separate GEMM kernel launches per pass on 56-layer Helion 7B without changing a single parameter or equation. It works in FP32, BF16, and FP8.</em></p>
+<h3>Why FP8 Conversion Must Run <em>Before</em> <code>torch.compile</code></h3>
+<div class="mermaid">flowchart LR
+    A[&quot;1. Build fused model (BF16 / FP32 master weights)&quot;] --&gt; B[&quot;2. torchao dynamic FP8 (rowwise) on 266 GEMMs&quot;]
+    B --&gt; C[&quot;3. Regional torch.compile on prelude, core.block, coda&quot;]
+    C --&gt; D[&quot;4. StepRunner: k=1 (steps 1..20k) -&gt; [1] + [2,4,6,8]&quot;]</div>
+<p><em>Caption: Running FP8 conversion before regional compilation lets TorchInductor fuse the FP8 dynamic scaling factors around each linear GEMM, while compiling <code>core.block</code> directly prevents recompilation across <code>k = 1..8</code>.</em></p>
+<hr>
+<h2 id="stability-analysis">Stability Analysis</h2>
+<ul>
+<li><strong>Fused <code>gate_up</code> &amp; <code>QKV</code>:</strong> Safe. <code>FusedSiLUMul</code> accumulates <code>silu(g) <em> u</code> and its exact analytical derivative <code>sig </em> (1 + g * (1 - sig))</code> in <code>float32</code>. Muon Newton-Schulz orthogonalization runs on the concatenated <code>qkv_projection</code> and <code>gate_up</code> matrices, and QK-Norm immediately normalizes <code>Q</code> and <code>K</code> per head, preventing projection-scale drift.</li>
+<li><strong>FP8 (<code>rowwise</code>, <code>pure_bf16: false</code>):</strong> Safe on SM90+/SM120 when paired with the skip list (<code>embed</code>, <code>lm_head</code>, <code>norm</code>, <code>loop_conditioner</code>, <code>entry_modulation</code>, <code>adaptive_delta</code>, <code>elr_modulator</code>, <code>attn_cond</code>, <code>ffn_cond</code>, <code>router</code>), so all 512 sensitive <code>nn.Linear</code> layers stay in high precision while only the 266 large GEMMs use dynamic rowwise FP8.</li>
+<li><strong>Short 20k-step <code>k = 1</code> warmup:</strong> Safe. Because ELR conditioning heads start at zero (<code>exit_gate = 0</code>, <code>scale = shift = out = gate = 0</code>), step <code>20,001</code> starts at the exact <code>k = 1</code> checkpoint function across every loop count <code>k ∈ {1, 2, 4, 6, 8}</code> and smoothly opens deeper loops via AdamW (<code>adamw_lr: 0.0003</code>).</li>
+</ul>
+<h2 id="honest-limits">Honest Limits</h2>
+<ul>
+<li><strong>No RTX PRO 6000 Blackwell GPU timing yet:</strong> This development machine has an <strong>RTX 3060 (12 GB, SM86)</strong> with <code>torchao</code> not installed, so the Triton CUDA kernel and <code>rowwise</code>/<code>mxfp8</code> FP8 throughput were <strong>not</strong> benchmarked on SM120 hardware here. All numbers above are real CPU/meta-device measurements.</li>
+<li><strong>Checkpoint key compatibility:</strong> Existing unfused checkpoints (<code>query_projection</code>/<code>gate</code>/<code>up</code>) do <strong>not</strong> match <code>use_fused_projections: true</code> (<code>qkv_projection</code>/<code>gate_up</code>) without a one-time weight-concatenation script. Python defaults stay <code>use_fused_projections=False</code> so legacy code and tests remain compatible.</li>
+<li><strong>MoE experts:</strong> Expert FFNs inside <code>DeepSeekMoE</code> keep separate SwiGLU projections for now; only attention (<code>QKV</code>) and dense SwiGLU (<code>gate_up</code>) are fused across all 60 configs.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fp8_training_torchtitan_rtx6000/">← FP8 Training in Helion: TorchTitan Dynamic Scali</a><a href="../guaranteed_k1_per_optimizer_step/">Guaranteeing `k = 1` in Every Optimizer Step for →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>

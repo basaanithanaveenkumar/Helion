@@ -27,7 +27,8 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="BF16 + 8-bit AdamW: Shrinking Optimizer State 4× with Blockwise `int8`" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#a-tiny-worked-example-4-element-blockwise-quantization">A tiny worked example: 4-element blockwise quantization</a></li><li><a href="#how-helion-does-it">How Helion does it</a></li><li><a href="#key-config-helion-800m-bf16-adamw8bit-yaml">Key config (helion800mbf16adamw8bit.yaml)</a></li><li><a href="#memory-breakdown-for-helion-800m-827m-parameters">Memory breakdown for helion800m (827M parameters)</a></li><li><a href="#honest-limits">Honest limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>When you train a Large Language Model (LLM) with the standard <strong>AdamW</strong> optimizer (Adaptive Moment Estimation with decoupled Weight decay), the model weights are only a small fraction of your GPU (Graphics Processing Unit) memory budget.</p>
 <p>For every single parameter, AdamW stores two extra <code>float32</code> (32-bit floating point, 4 bytes) running averages:</p>
 <ul>
@@ -35,7 +36,7 @@
 <li><strong>Second moment (<code>v</code>)</strong>: smoothed average of squared gradients (<code>4 bytes/param</code>).</li>
 </ul>
 <p>That is <strong>8 bytes per parameter</strong> just for optimizer state. For <strong>Helion 800M</strong> (<code>827M</code> parameters), standard <code>float32</code> AdamW state alone takes <strong>6.62 GB</strong> (<code>6.16 GiB</code>) — four times bigger than the <code>bfloat16</code> (Brain Floating Point 16-bit) model weights themselves (<code>1.65 GB</code>). On a 12 GB consumer GPU like an RTX 3060, optimizer memory quickly leaves no room for long-context activations.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion adds <strong><code>AdamW8Bit</code></strong> (<code>src/helion/training/optimizers/adamw_8bit.py</code>), registered via <strong><code>AdamW8BitBuilder</code></strong> (<code>@OPTIMIZERS.register(&quot;adamw_8bit&quot;)</code> in <code>src/helion/training/optimizers/adamw_8bit_builder.py</code>), and a controlled ablation config at <a href="../../configs/training/pretrain/helion_800m_bf16_adamw8bit.yaml"><code>configs/training/pretrain/helion_800m_bf16_adamw8bit.yaml</code></a>.</p>
 <ul>
 <li><strong>Symmetric blockwise <code>int8</code> quantization</strong> (<code>block_size = 256</code>) compresses <code>m</code> and <code>v</code> from <strong><code>8 B/param</code></strong> down to <strong><code>2 B/param</code></strong> (<code>int8</code> values) plus a tiny <code>0.031 B/param</code> of <code>float32</code> per-block scales — nearly <strong>4× smaller optimizer state</strong>.</li>
@@ -43,7 +44,7 @@
 <li><strong>No external CUDA extension required</strong>: implemented in pure PyTorch with unit-tested <code>load_state_dict</code> preservation for <code>int8</code> buffers and <code>float32</code> scales.</li>
 <li><strong>Status</strong>: The 4,500-step <code>helion_800m_bf16_adamw8bit</code> pretraining run has <strong>not been executed yet</strong>; numbers below are exact byte calculations, not measured loss/throughput benchmarks.</li>
 </ul>
-<h2>A tiny worked example: 4-element blockwise quantization</h2>
+<h2 id="a-tiny-worked-example-4-element-blockwise-quantization">A tiny worked example: 4-element blockwise quantization</h2>
 <p>Suppose one block of length 4 inside the first moment <code>m</code> holds:</p>
 <pre><code>m_block = [ 0.04, -0.02,  0.00,  0.01 ]</code></pre>
 <ol>
@@ -60,8 +61,8 @@
 </ol>
 <p>$$\hat{m} = q \times \frac{0.04}{127} = [0.04000,\; -0.02016,\; 0.00000,\; 0.01008]$$</p>
 <p>The reconstruction error is tiny (<code>&lt;= 0.00016</code> here), and because each block of <code>256</code> elements gets its own <code>scale</code>, one giant outlier in layer A cannot squash small gradients in layer B to zero.</p>
-<h2>How Helion does it</h2>
-<pre><code>flowchart LR
+<h2 id="how-helion-does-it">How Helion does it</h2>
+<div class="mermaid">flowchart LR
     G[&quot;Gradient g (bf16/fp32)&quot;] --&gt; F[&quot;Cast to fp32&quot;]
     MQ[&quot;State: m_q (int8) + m_scale (fp32)&quot;] --&gt; DM[&quot;Dequantize m&quot;]
     VQ[&quot;State: v_q (int8) + v_scale (fp32)&quot;] --&gt; DV[&quot;Dequantize v&quot;]
@@ -70,7 +71,7 @@
     DV --&gt; UPD
     UPD --&gt; QM[&quot;Quantize m -&gt; m_q, m_scale&quot;]
     UPD --&gt; QV[&quot;Quantize v -&gt; v_q, v_scale&quot;]
-    UPD --&gt; STEP[&quot;Bias-corrected step&lt;br/&gt;applied to fp32 master weight&quot;]</code></pre>
+    UPD --&gt; STEP[&quot;Bias-corrected step&lt;br/&gt;applied to fp32 master weight&quot;]</div>
 <p>In <a href="../../src/helion/training/optimizers/adamw_8bit.py"><code>AdamW8Bit._step_param</code></a>, every step follows the same sequence:</p>
 <ol>
 <li>Cast the incoming gradient to <code>float32</code>.</li>
@@ -80,7 +81,7 @@
 <li>Apply decoupled weight decay (<code>1 - lr * weight_decay</code>) and the bias-corrected AdamW step to the parameter.</li>
 </ol>
 <p><code>AdamW8BitBuilder</code> splits parameters into two groups: tensors with <code>ndim &gt;= 2</code> receive <code>weight_decay: 0.1</code>, while 1D tensors (biases and normalization scales) get <code>weight_decay: 0.0</code>.</p>
-<h2>Key config (<code>helion_800m_bf16_adamw8bit.yaml</code>)</h2>
+<h2 id="key-config-helion-800m-bf16-adamw8bit-yaml">Key config (<code>helion_800m_bf16_adamw8bit.yaml</code>)</h2>
 <pre><code>training:
   precision: bf16
   pure_bf16: false
@@ -96,7 +97,7 @@
   max_steps: 4500
   seq_len: 4096
   use_gradient_checkpointing: true</code></pre>
-<h2>Memory breakdown for <code>helion_800m</code> (<code>827M</code> parameters)</h2>
+<h2 id="memory-breakdown-for-helion-800m-827m-parameters">Memory breakdown for <code>helion_800m</code> (<code>827M</code> parameters)</h2>
 <p>Values below use decimal gigabytes (<code>1 GB = 10^9 bytes</code>) for model weights, gradients, and optimizer states (excluding activations and KV cache):</p>
 <table><thead><tr><th>Component</th><th>Standard <code>fp32</code> AdamW</th><th><code>bf16</code> + <code>AdamW8Bit</code></th><th>Difference</th></tr></thead><tbody>
 <tr><td>Master weights (<code>fp32</code>, 4 B/p)</td><td>3.31 GB</td><td>3.31 GB</td><td>0.00 GB</td></tr>
@@ -107,7 +108,7 @@
 <tr><td><strong>Static total (no activations)</strong></td><td><strong>13.23 GB</strong></td><td><strong>8.30 GB</strong></td><td><strong>−4.93 GB (−37%)</strong></td></tr>
 </tbody></table>
 <p><em>(If gradients are stored in <code>bf16</code> instead of <code>fp32</code>, the static total drops another <code>1.65 GB</code>, to <code>6.64 GB</code>.)</em></p>
-<h2>Honest limits</h2>
+<h2 id="honest-limits">Honest limits</h2>
 <ul>
 <li><strong>No executed training curve yet:</strong> The 4,500-step <code>helion_800m_bf16_adamw8bit</code> ablation has not been run yet, so we do not claim parity in final validation loss or perplexity.</li>
 <li><strong>Compute overhead in pure PyTorch:</strong> Because <code>_quantize_blockwise</code> and <code>_dequantize_blockwise</code> run as PyTorch ops rather than fused Triton/CUDA kernels, step time is slower than fused <code>bitsandbytes</code> kernels (see <a href="../bf16_muon_8bit/"><code>bf16_muon_8bit.md</code></a> for the local <code>bitsandbytes</code> integration notes).</li>
@@ -117,5 +118,6 @@
       <nav class="post-nav" aria-label="Post navigation"><a href="../attention_layers/">← Efficient Attention in Helion: GQA, MLA, and Sli</a><a href="../bf16_muon_8bit/">BF16 + 8-bit Muon: Quantized Momentum + 8-bit Au →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

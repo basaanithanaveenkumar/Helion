@@ -27,9 +27,10 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Byte-Level BPE, SuperBPE, and Helion&#x27;s 256-Slot Special Token Layout" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#ideas-from-scratch">Ideas from Scratch</a></li><li><a href="#limitations-open-work">Limitations &amp; Open Work</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>A language model cannot read letters directly—it reads integer <strong>token IDs</strong>. Once you start pretraining, your tokenizer is effectively frozen: adding a special token later forces you to resize the embedding table and the output projection, while changing how digits or spaces split invalidates everything the model learned. Choosing the vocabulary size and reserving control tokens up front avoids costly retraining.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion ships a from-scratch <strong>Byte-Pair Encoding (BPE)</strong> tokenizer as the default (<code>bpe</code>), an optional <strong>SuperBPE</strong> trainer (<code>super_bpe</code>), a contiguous <strong>256-slot special/reserved token block</strong> at the tail of the vocabulary (<code>[V - 256, V - 1]</code>), a <strong>Supervised Fine-Tuning (SFT)</strong> loss-mask builder, and a 3-stage selection pipeline (<code>helion-tokenizer study</code>).</p>
 <p>Measured Stage 1 CPU comparison on a bounded 4.5 MB local multi-domain corpus (<code>english.txt</code> 2.0 MB, <code>code.txt</code> 1.5 MB, <code>math.txt</code> 1.0 MB; <code>seed=42</code>, <code>min_frequency=2</code>, <code>target_model_dim=2048</code>, <code>target_total_params=1B</code>, untied embeddings):</p>
 <table><thead><tr><th>Vocab Size</th><th>Bytes/Token (Overall)</th><th>English</th><th>Code</th><th>Math</th><th>Rare Fraction</th><th>Embed Overhead %</th><th>Unfilled Slots</th><th>Kept</th></tr></thead><tbody>
@@ -39,7 +40,7 @@
 <tr><td>131,072</td><td>2.7403</td><td>5.0206</td><td>2.9407</td><td>1.3587</td><td>0.9826</td><td>53.69%</td><td>124,932</td><td>False</td></tr>
 </tbody></table>
 <p><em>Notice:</em> On this small synthetic test corpus, BPE saturated at <strong>5,884 learned regular tokens</strong>, so every size above 16k gained <code>0.0000</code> bytes/token and was dropped by <code>min_gain=0.02</code>. <strong>Math sits at 1.36 bytes/token</strong> while <strong>English hits 5.02 bytes/token</strong> because our pre-tokenizer intentionally splits every digit individually.</p>
-<h2>Ideas from Scratch</h2>
+<h2 id="ideas-from-scratch">Ideas from Scratch</h2>
 <h3>1. Byte-Level BPE (and Byte Fallback Instead of <code>&lt;|unk|&gt;</code>)</h3>
 <p>Imagine starting with an alphabet of the <strong>256 possible raw UTF-8 bytes</strong> (<code>0..255</code>). Every string in the world—English, Python, emojis, rare scripts, binary snippets—can already be written with those 256 symbols. <strong>BPE</strong> repeatedly finds the most frequent neighboring pair of symbols in your pretraining text and merges them into one new token until you reach your target vocabulary size.</p>
 <p>Because all 256 raw bytes are always present, Helion has <strong>no <code>&lt;|unk|&gt;</code> (unknown) token</strong>. Rare text simply falls back to shorter byte pieces instead of silently collapsing into an unrecoverable placeholder.</p>
@@ -51,10 +52,10 @@
 <li><strong>Regular BPE tokens:</strong> IDs <code>0 .. 65,279</code> (<code>65,280</code> slots)</li>
 <li><strong>Special and reserved tokens:</strong> IDs <code>65,280 .. 65,535</code> (<code>256</code> slots)</li>
 </ul>
-<pre><code>flowchart LR
+<div class="mermaid">flowchart LR
     R[&quot;Regular Byte-Level BPE Tokens: 0 .. 65,279&quot;] --&gt; E[&quot;Pretrain: &lt;|endoftext|&gt;, &lt;|pad|&gt;&quot;]
     E --&gt; C[&quot;FIM + Chat + Think + Tool + Doc + Sandbox (23 named)&quot;]
-    C --&gt; V[&quot;Image/Audio + Reserved Slots: &lt;|reserved_0|&gt; .. &lt;|reserved_232|&gt;&quot;]</code></pre>
+    C --&gt; V[&quot;Image/Audio + Reserved Slots: &lt;|reserved_0|&gt; .. &lt;|reserved_232|&gt;&quot;]</div>
 <p><em>Notice:</em> Checking whether any token is special becomes a single fast range comparison (<code>token_id &gt;= vocab_size - 256</code>), simplifying logit processors, prompt-injection filters, and grammar masks.</p>
 <h3>4. Design Justifications</h3>
 <ul>
@@ -72,7 +73,7 @@
 <li><strong>Stage 2 (GPU proxies — <code>configs/tokenizer/proxy_study.yaml</code>):</strong> Hold training bytes, compute reporting, blocks, mix/order, and fractional learning-rate schedule fixed; compare <strong>bits per byte (BPB)</strong> across domains while flagging embedding-share gaps (small proxy models penalize large vocabularies).</li>
 <li><strong>Stage 3 (Final — <code>configs/tokenizer/final.yaml</code>):</strong> Train once with the winner; if two sizes fall within seed noise, keep the smaller one unless future scaling or multilingual expansion justifies the larger table.</li>
 </ol>
-<h2>Limitations &amp; Open Work</h2>
+<h2 id="limitations-open-work">Limitations &amp; Open Work</h2>
 <ul>
 <li>The Stage 1 numbers above come from a <strong>4.5 MB synthetic local corpus</strong> that saturated at 5,884 regular tokens; running <code>helion-tokenizer study --config configs/tokenizer/stage1_study.yaml</code> on multi-GB real corpora (<code>fineweb_edu</code>, <code>stackv2_edu_python</code>, <code>finemath_3plus</code>) is still required before locking the production 64k vocabulary.</li>
 <li>Stage 2 GPU proxy training is shipped as a launch-ready config (<code>configs/tokenizer/proxy_study.yaml</code>) and has not been executed locally.</li>
@@ -81,5 +82,6 @@
       <nav class="post-nav" aria-label="Post navigation"><a href="../tiled_linear_cross_entropy/">← Tiled Linear Cross-Entropy &amp; Fused z-loss: Savin</a><a href="../training_metrics_and_gcp/">Lean bf16 Training, Config-Driven Metrics, Gradi →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

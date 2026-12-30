@@ -27,9 +27,10 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Permissive Data Licensing, Offline Packing, and Contamination Checks" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#ideas-from-scratch">Ideas from Scratch</a></li><li><a href="#limitations-open-work">Limitations &amp; Open Work</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>Training a language model on scraped web text or code carries real legal risk. A single repository with a copyleft license (<code>GPL-3.0</code>) or non-commercial clause (<code>CC-BY-NC</code>) can restrict how you distribute or monetize the trained weights. Worse, teams sometimes accidentally mix evaluation benchmarks into pretraining data, inflating scores without improving the model.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion enforces commercial license compliance in code and configuration—not just in documentation—using:</p>
 <ul>
 <li>A strict policy file (<code>configs/data/license_policy.yaml</code>) loaded by <code>LicensePolicy</code>.</li>
@@ -38,7 +39,7 @@
 <li>Offline resumable token packing (<code>TokenPacker</code>) with <code>uint16</code>/<code>uint32</code> memory-mapped shards, SHA-256 + 13-gram <strong>MinHash-lite</strong> deduplication (<code>DuplicateDetector</code>), and 13-gram evaluation overlap detection (<code>ContaminationChecker</code>).</li>
 <li>Required attribution tracking in <code>NOTICE.md</code> and mandatory agent policy rules in <code>AGENTS.md</code>.</li>
 </ul>
-<h2>Ideas from Scratch</h2>
+<h2 id="ideas-from-scratch">Ideas from Scratch</h2>
 <h3>1. Why &quot;Open&quot; Does Not Always Mean &quot;Commercial With Zero Restrictions&quot;</h3>
 <p>Think of software and dataset licenses in three buckets:</p>
 <ol>
@@ -46,12 +47,12 @@
 <li><strong>Attribution-required open:</strong> <code>ODC-By-1.0</code> (e.g., <code>FineWeb-Edu</code>, <code>FineMath</code>) and <code>CC-BY-4.0</code>. Commercial training is allowed, <strong>provided you give attribution</strong> (which Helion records in <code>NOTICE.md</code>). Note that web corpora derived from Common Crawl also carry Common Crawl&#x27;s Terms of Use.</li>
 <li><strong>Restricted / forbidden for training:</strong> <code>CC-BY-NC<em></code> (non-commercial), <code>CC-BY-SA</em></code> (share-alike, including <strong>ARC</strong>—evaluation only!), <code>GPL<em></code>/<code>AGPL</em></code>/<code>LGPL*</code> (copyleft), empty/unknown licenses, and gated non-commercial terms.</li>
 </ol>
-<pre><code>flowchart LR
+<div class="mermaid">flowchart LR
     D[&quot;HF / Local Record&quot;] --&gt; P[&quot;LicensePolicy (allowlist + denied_patterns)&quot;]
     P --&gt; F[&quot;LicenseFilter (per-file / per-repo licenses)&quot;]
     F --&gt;|Allowed| Q[&quot;DuplicateDetector + ContaminationChecker (13-gram)&quot;]
     F --&gt;|Denied| X[&quot;Dropped or LicenseViolationError&quot;]
-    Q --&gt; K[&quot;TokenPacker (resumable uint16/uint32 memmap + manifest)&quot;]</code></pre>
+    Q --&gt; K[&quot;TokenPacker (resumable uint16/uint32 memmap + manifest)&quot;]</div>
 <p><em>Notice:</em> Unknown, empty, or denied-pattern licenses fail closed rather than slipping silently into a training shard.</p>
 <h3>2. Design Justifications</h3>
 <ul>
@@ -71,7 +72,7 @@
 <li><strong>13-gram dedup &amp; contamination checks:</strong> Exact SHA-256 catches verbatim repeats, 13-gram MinHash-lite catches near-duplicates, and <code>ContaminationChecker</code> flags exact 13-gram overlaps against local evaluation files.</li>
 <li><strong>Permissive Python dependencies only:</strong> Every library in <code>pyproject.toml</code> is <code>MIT</code>, <code>Apache-2.0</code>, <code>BSD</code>, or <code>PSF-2.0</code> (<code>torch</code>, <code>pydantic</code>, <code>pyyaml</code>, <code>loguru</code>, <code>tokenizers</code>, <code>datasets</code>, <code>huggingface_hub</code>, <code>tensorboard</code>, <code>numpy</code>, <code>matplotlib</code>, <code>nvidia-ml-py</code>).</li>
 </ul>
-<h2>Limitations &amp; Open Work</h2>
+<h2 id="limitations-open-work">Limitations &amp; Open Work</h2>
 <ul>
 <li>License metadata on third-party Hugging Face repositories is only as accurate as the upstream scanner; legal review is still recommended before shipping a commercial model derived from web scrapes.</li>
 <li>Streaming ingestion of full multi-terabyte Hugging Face corpora has not been executed locally; all dataset configs are tested offline with mocked/local fixtures.</li>
@@ -80,5 +81,6 @@
       <nav class="post-nav" aria-label="Post navigation"><a href="../orthogonality_loss_regularizer/">← Soft Orthogonality Regularization in Helion</a><a href="../progressive_layer_training/">Progressive Layer-by-Layer Training in Helion →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

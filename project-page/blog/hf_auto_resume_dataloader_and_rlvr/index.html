@@ -27,9 +27,10 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Crash-Proof Resuming, Organized Runs &amp; Dory2.0 RLVR Building Blocks" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#1-how-resuming-now-works-end-to-end">1. How Resuming Now Works End to End</a></li><li><a href="#2-stage-prefixed-outputs-colab-a100">2. Stage-Prefixed Outputs &amp; Colab A100</a></li><li><a href="#3-dory2-0-rlvr-grpo-building-blocks-src-helion-rl">3. Dory2.0 RLVR / GRPO Building Blocks (src/helion/rl/)</a></li><li><a href="#limits-what-is-still-open">Limits &amp; What Is Still Open</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>Long pretraining runs on rented GPUs (Colab A100, H200, RTX PRO 6000) get interrupted constantly. Before these changes, resuming cleanly required remembering where the checkpoint lived, where the data stream had stopped, and which TensorBoard file belonged to the latest attempt. Meanwhile, the repository had no modular building blocks for Dory2.0-style Reinforcement Learning with Verifiable Rewards (RLVR) after pretraining.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Across <strong>PRs #93, #94, #95, and #96</strong>, Helion standardized four operational pieces and added a modular <code>src/helion/rl/</code> package:</p>
 <ol>
 <li><strong>Dataloader sidecar (<code>dataloader_state.json</code>)</strong> saved atomically next to <code>latest.pt</code> and pushed to Hugging Face (<code>HfSyncConfig.allow_patterns</code>).</li>
@@ -40,15 +41,15 @@
 </ol>
 <p>Verification: <code>ruff check src tests</code> clean, <strong><code>1,084 passed, 17 deselected</code></strong> on CPU pytest.</p>
 <hr>
-<h2>1. How Resuming Now Works End to End</h2>
-<pre><code>flowchart TD
+<h2 id="1-how-resuming-now-works-end-to-end">1. How Resuming Now Works End to End</h2>
+<div class="mermaid">flowchart TD
     START[&quot;helion-train --config k1.yaml --resume-from-hf&quot;] --&gt; PULL[&quot;HfCheckpointPuller\npulls latest.pt, dataloader_state.json, tb/&quot;]
     PULL --&gt; MODE{&quot;new_param_warmup_steps &gt; 0?&quot;}
     MODE -- &quot;Yes&quot; --&gt; INIT[&quot;PartialCheckpointLoader (init_from)\n+ NewParamWarmupScheduler&quot;]
     MODE -- &quot;No&quot; --&gt; RESUME[&quot;Strict Trainer._restore (resume_from)\n+ DataloaderStateStore&quot;]
     INIT --&gt; TB[&quot;TensorBoardLogger\n&lt;output_dir&gt;/tb/*_latest_&lt;timestamp&gt;\npurge_step=start_step&quot;]
     RESUME --&gt; TB
-    TB --&gt; SAVE[&quot;Every checkpoint:\nlatest.pt + dataloader_state.json + HF sync&quot;]</code></pre>
+    TB --&gt; SAVE[&quot;Every checkpoint:\nlatest.pt + dataloader_state.json + HF sync&quot;]</div>
 <p><em>Caption: A fresh pod pulls its previous state from Hugging Face, restores the exact model and dataloader cursor, and continues plotting into the same TensorBoard directory without splitting curves.</em></p>
 <h3>Why a sidecar <code>dataloader_state.json</code>?</h3>
 <p>Every checkpoint already embeds <code>loader</code> state, but inspecting a multi-gigabyte <code>.pt</code> file just to check which step and dataset phase it belongs to is slow. <code>DataloaderStateStore</code> writes a small, readable JSON file next to <code>latest.pt</code>:</p>
@@ -61,13 +62,13 @@
 </ul>
 <h3>TensorBoard in one folder</h3>
 <p>On each start, <code>TensorBoardLogger</code> drops <code>_latest_</code> from any previous event file in <code>&lt;output_dir&gt;/tb/</code>, writes the new run with <code>_latest_&lt;YYYYMMDD_HHMMSS&gt;</code>, and passes <code>purge_step=start_step</code> on resume. You always get one continuous curve per metric in TensorBoard, and you can tell at a glance which event file is newest.</p>
-<h2>2. Stage-Prefixed Outputs &amp; Colab A100</h2>
+<h2 id="2-stage-prefixed-outputs-colab-a100">2. Stage-Prefixed Outputs &amp; Colab A100</h2>
 <ul>
 <li>All 27 pretrain configs now write to <code>outputs/runs/pretrain/&lt;name&gt;</code>. Because <code>HfRunSyncer</code> and <code>HfCheckpointPuller</code> use <code>output_dir.name</code>, remote Hugging Face folder names stay unchanged and existing runs remain resumable.</li>
 <li><a href="../../notebooks/colab.ipynb">notebooks/colab.ipynb</a> targets <strong>Colab A100 (Ampere SM80)</strong>, installs <code>uv</code> and <strong>FlashAttention-2</strong> (<code>flash-attn&gt;=2.7</code>), optionally loads <code>HF_TOKEN</code> from Colab Secrets, and launches <code>k1.yaml --resume-from-hf</code>.</li>
 <li><code>uv.lock</code> is now tracked in git so every machine resolves the same dependency versions.</li>
 </ul>
-<h2>3. Dory2.0 RLVR / GRPO Building Blocks (<code>src/helion/rl/</code>)</h2>
+<h2 id="3-dory2-0-rlvr-grpo-building-blocks-src-helion-rl">3. Dory2.0 RLVR / GRPO Building Blocks (<code>src/helion/rl/</code>)</h2>
 <p>Group Relative Policy Optimization (GRPO) scores a group of <code>G</code> candidate answers to the same prompt using a verifiable reward, normalizes rewards inside the group (<code>(r - mean) / (std + eps)</code>), and updates the policy with a clipped ratio objective plus an optional reference Kullback-Leibler (KL) penalty.</p>
 <p>The new package splits this into one class per file:</p>
 <table><thead><tr><th>Module</th><th>Role</th></tr></thead><tbody>
@@ -78,7 +79,7 @@
 <tr><td><code>GrpoLoss</code></td><td>Group-normalized clipped surrogate + optional Schulman k3 KL</td></tr>
 <tr><td><code>RlvrStep</code></td><td>Single-step executor combining sampler, loss, and curriculum</td></tr>
 </tbody></table>
-<h2>Limits &amp; What Is Still Open</h2>
+<h2 id="limits-what-is-still-open">Limits &amp; What Is Still Open</h2>
 <ul>
 <li><strong>No <code>helion-rl</code> CLI or online rollout loop yet:</strong> <code>src/helion/rl/</code> provides the tested building blocks, not a full distributed rollout trainer.</li>
 <li><strong>Unverified on Colab A100:</strong> the notebook JSON is validated, but an end-to-end A100 FlashAttention-2 training run has not been executed from this environment.</li>
@@ -87,5 +88,6 @@
       <nav class="post-nav" aria-label="Post navigation"><a href="../helion_tokenizer_design/">← Designing &amp; Freezing Helion&#x27;s 64k Byte-Level Tek</a><a href="../looped_helion_lm/">Looped Transformers in Helion: Prelude, Recurren →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

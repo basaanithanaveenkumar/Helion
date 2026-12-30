@@ -1,0 +1,168 @@
+"""Unit tests for ``Fp8Diagnostics``."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import pytest
+import torch
+import torch.nn as nn
+from loguru import logger
+
+from helion.training.engine.fp8_diagnostics import Fp8Diagnostics
+from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
+
+
+class Float8Linear(nn.Linear):
+    """Fake ``Float8Linear`` subclass for testing without torchao."""
+
+
+class _ToyModel(nn.Module):
+    def __init__(self, *, use_fp8: bool = True, bad_skip: bool = False) -> None:
+        super().__init__()
+        lin_cls = Float8Linear if use_fp8 else nn.Linear
+        self.proj = lin_cls(4, 4, bias=False)
+        self.lm_head = nn.Linear(4, 4, bias=False)
+        self.adaptive_delta = Float8Linear(4, 4, bias=False) if bad_skip else nn.Linear(4, 4)
+
+
+@contextmanager
+def _capture_logs() -> Iterator[list[tuple[str, str]]]:
+    records: list[tuple[str, str]] = []
+    sink_id = logger.add(
+        lambda msg: records.append((msg.record["level"].name, msg.record["message"])),
+        level="DEBUG",
+    )
+    try:
+        yield records
+    finally:
+        logger.remove(sink_id)
+
+
+def test_startup_audit_counts_valid_conversion_and_dtypes() -> None:
+    model = _ToyModel(use_fp8=True, bad_skip=False)
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=5)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"))
+
+    with _capture_logs() as logs:
+        audit = diag.log_startup_audit()
+
+    assert audit["fp8_linear_count"] == 1
+    assert audit["kept_linear_count"] == 2
+    assert audit["weight_dtypes"].get("float32", 0) >= 3
+    assert audit["bad_skipped_converted"] == []
+    assert any(lvl == "INFO" and "[FP8 Audit]" in msg for lvl, msg in logs)
+    assert not any(lvl == "ERROR" for lvl, _ in logs)
+
+
+def test_startup_audit_errors_on_zero_fp8_and_bad_skipped_module() -> None:
+    plain_model = _ToyModel(use_fp8=False, bad_skip=False)
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=5)
+    diag_plain = Fp8Diagnostics(plain_model, cfg, torch.device("cpu"))
+
+    with _capture_logs() as logs_plain:
+        audit_plain = diag_plain.log_startup_audit()
+
+    assert audit_plain["fp8_linear_count"] == 0
+    assert any(lvl == "ERROR" and "0 Float8Linear" in msg for lvl, msg in logs_plain)
+
+    bad_model = _ToyModel(use_fp8=True, bad_skip=True)
+    diag_bad = Fp8Diagnostics(bad_model, cfg, torch.device("cpu"))
+
+    with _capture_logs() as logs_bad:
+        audit_bad = diag_bad.log_startup_audit()
+
+    assert "adaptive_delta" in audit_bad["bad_skipped_converted"]
+    assert any(lvl == "ERROR" and "converted to FP8" in msg for lvl, msg in logs_bad)
+
+
+def test_is_active_window_and_zero_debug_steps() -> None:
+    model = _ToyModel()
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=3)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=10)
+
+    assert diag.is_active(10) is False
+    assert diag.is_active(11) is True
+    assert diag.is_active(12) is True
+    assert diag.is_active(13) is True
+    assert diag.is_active(14) is False
+
+    off_diag = Fp8Diagnostics(
+        model, TorchTitanFp8Config(enabled=True, debug_steps=0), torch.device("cpu"), start_step=0
+    )
+    assert off_diag.is_active(0) is False
+    assert off_diag.is_active(1) is False
+
+
+def test_inspect_step_inactive_active_scalars_and_final_summary() -> None:
+    model = _ToyModel()
+    with torch.no_grad():
+        model.proj.weight.fill_(1.5)
+        model.proj.weight.grad = torch.full_like(model.proj.weight, 0.25)
+        model.adaptive_delta.weight.grad = torch.full_like(model.adaptive_delta.weight, 0.1)
+
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=2)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=5)
+    batch_out = {"grad_norm": 1.0, "weight_norm": 2.0, "tokens_per_second": 500.0, "z_loss": 0.01}
+
+    assert diag.inspect_step(5, 2.0, batch_out, grad_clip_norm=1.0) == {}
+    assert diag.inspect_step(8, 2.0, batch_out, grad_clip_norm=1.0) == {}
+
+    with _capture_logs() as logs:
+        s6 = diag.inspect_step(6, 2.0, batch_out, grad_clip_norm=1.0)
+        assert not any("[FP8 Diagnostics]" in msg for _, msg in logs)
+        s7 = diag.inspect_step(7, 1.8, batch_out, grad_clip_norm=1.0)
+
+    for key in (
+        "fp8_debug/fp8_max_abs_w",
+        "fp8_debug/fp8_max_abs_g",
+        "fp8_debug/fp8_zero_grad_frac",
+        "fp8_debug/elr_max_abs_w",
+        "fp8_debug/elr_max_abs_g",
+        "fp8_debug/grad_to_weight_ratio",
+    ):
+        assert key in s6 and key in s7
+
+    assert s6["fp8_debug/fp8_max_abs_w"] == pytest.approx(1.5)
+    assert s6["fp8_debug/fp8_max_abs_g"] == pytest.approx(0.25)
+    assert s6["fp8_debug/grad_to_weight_ratio"] == pytest.approx(0.5)
+    assert any(lvl == "INFO" and "[FP8 Diagnostics] PASSED" in msg for lvl, msg in logs)
+
+
+def test_inspect_step_warnings_for_high_loss_weight_dead_grad_and_non_finite() -> None:
+    model = _ToyModel()
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=5, fail_on_non_finite=False)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0)
+    batch_out = {"grad_norm": 0.5, "weight_norm": 1.0}
+
+    with torch.no_grad():
+        model.proj.weight.fill_(250.0)
+        model.proj.weight.grad = torch.zeros_like(model.proj.weight)
+
+    with _capture_logs() as logs:
+        diag.inspect_step(2, 25.0, batch_out, grad_clip_norm=1.0)
+        diag.inspect_step(3, float("nan"), batch_out, grad_clip_norm=1.0)
+        model.proj.weight.grad = torch.full_like(model.proj.weight, float("inf"))
+        diag.inspect_step(4, 2.0, batch_out, grad_clip_norm=1.0)
+
+    warn_msgs = [msg for lvl, msg in logs if lvl == "WARNING"]
+    err_msgs = [msg for lvl, msg in logs if lvl == "ERROR"]
+    assert any("high loss=" in m for m in warn_msgs)
+    assert any("fp8_max_abs_w=" in m for m in warn_msgs)
+    assert any("fp8_zero_grad_frac=" in m for m in warn_msgs)
+    assert sum("non-finite (" in m for m in err_msgs) == 2
+
+
+def test_inspect_step_raises_when_fail_on_non_finite_enabled() -> None:
+    model = _ToyModel()
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=3, fail_on_non_finite=True)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0)
+    batch_out = {"grad_norm": 1.0, "weight_norm": 1.0}
+
+    with pytest.raises(RuntimeError, match="fail_on_non_finite"):
+        diag.inspect_step(1, float("nan"), batch_out, grad_clip_norm=1.0)
+
+    model.proj.weight.grad = torch.full_like(model.proj.weight, float("inf"))
+    with pytest.raises(RuntimeError, match="fail_on_non_finite"):
+        diag.inspect_step(2, 1.0, batch_out, grad_clip_norm=1.0)

@@ -27,13 +27,14 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Reference Loss Weighting and Valid-Token Averaging in Helion" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#a-tiny-worked-example-why-unequal-token-counts-matter">A tiny worked example: why unequal token counts matter</a></li><li><a href="#honest-limits">Honest limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>When you pretrain a modern Large Language Model (LLM) with Mixture-of-Experts (MoE) and Multi-Token Prediction (MTP), you are usually optimizing more than one loss term at the same time. Two silent bugs ruin runs like this:</p>
 <ol>
 <li><strong>Unanchored auxiliary weights:</strong> If auxiliary terms (like MoE load balancing or logit penalties) are tuned without anchoring them to next-token Cross-Entropy (CE), they can drown out the actual language-modeling objective.</li>
 <li><strong>Unequal-token batch reweighting:</strong> If micro-batches have different numbers of valid (unmasked, non-padding) target tokens, averaging each micro-batch loss by <code>1 / grad_accum_steps</code> silently gives short micro-batches the same gradient weight as full micro-batches.</li>
 </ol>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion anchors all pretraining loss configs to the reference formula:</p>
 <p>$$</p>
 <p>\mathcal{L} = 1.0 \times \mathcal{L}_{\text{CE}} + \sum_i \lambda_i \times \mathcal{L}_{\text{aux}, i}</p>
@@ -57,7 +58,7 @@
 <li>Dense runs (<code>pi_co.yaml</code>, <code>pi_co_looped.yaml</code>): <code>moe_aux_coeff: 0.0</code>, <code>z_loss_coeff: 0.0001</code>.</li>
 <li><code>TrainConfig</code> Python defaults (<code>z_loss_coeff=0.0</code>, <code>moe_aux_coeff=0.001</code>) are kept unchanged so unit tests checking opt-in defaults continue to pass.</li>
 </ul>
-<h2>A tiny worked example: why unequal token counts matter</h2>
+<h2 id="a-tiny-worked-example-why-unequal-token-counts-matter">A tiny worked example: why unequal token counts matter</h2>
 <p>Suppose one optimizer step accumulates <strong>2 micro-batches</strong>:</p>
 <ul>
 <li>Micro-batch 1 has <strong>14 valid tokens</strong>, each with loss <code>2.0</code> → sum = <code>28.0</code>, mean = <code>2.0</code>.</li>
@@ -72,19 +73,19 @@
 <p>\text{Naive mean} = \frac{2.0 + 5.0}{2} = 3.50</p>
 <p>$$</p>
 <p>It overweights the shorter micro-batch (10 tokens) and biases every gradient update by <code>+0.25</code> in this toy example.</p>
-<pre><code>flowchart LR
+<div class="mermaid">flowchart LR
     B1[&quot;Micro-batch 1\n14 valid tokens&quot;] --&gt; C[&quot;Sum valid counts\nT_total = 14 + 10 = 24&quot;]
     B2[&quot;Micro-batch 2\n10 valid tokens&quot;] --&gt; C
     C --&gt; W1[&quot;weight_1 = 14 / 24&quot;]
     C --&gt; W2[&quot;weight_2 = 10 / 24&quot;]
     W1 --&gt; Back[&quot;backward(loss_1 * weight_1\n+ loss_2 * weight_2)&quot;]
-    W2 --&gt; Back</code></pre>
+    W2 --&gt; Back</div>
 <p>In <a href="../../src/helion/training/engine/step_runner.py"><code>StepRunner.run_step</code></a>, we now count valid target tokens (<code>(labels != -100) <em> loss_mask</code>) for each micro-batch before calling <code>_micro_step</code>, compute <code>weight_i = valid_i / total_valid</code>, and scale <code>total_loss </em> weight_i</code> before <code>.backward()</code>.</p>
 <ul>
 <li>When all micro-batches have equal valid token counts (such as dense packed pretraining with no padding), <code>valid_i / total_valid == 1 / grad_accum_steps</code> exactly.</li>
 <li>When micro-batches have unequal token counts (such as padded batches or Supervised Fine-Tuning (SFT) loss masking), the accumulated loss and parameter gradients match a <strong>single combined full batch</strong>, verified by <code>test_step_runner_weights_grad_accum_by_valid_tokens</code> in <a href="../../tests/training/engine/test_step_runner.py"><code>tests/training/engine/test_step_runner.py</code></a>.</li>
 </ul>
-<h2>Honest limits</h2>
+<h2 id="honest-limits">Honest limits</h2>
 <ul>
 <li><strong>Single-GPU today:</strong> <code>StepRunner</code> now handles gradient accumulation over unequal token counts exactly. Multi-GPU Distributed Data Parallel (DDP) training is not yet active in <code>StepRunner</code>; when multi-GPU is enabled, ranks must also all-reduce both summed loss and total valid token count (rather than averaging per-rank means blindly).</li>
 <li><strong>Auxiliary terms share the micro-batch weight:</strong> Because <code>total_loss = L_CE + aux</code> is scaled by <code>valid_i / total_valid</code>, auxiliary losses are weighted proportionally to each micro-batch&#x27;s valid token count as well.</li>
@@ -93,5 +94,6 @@
       <nav class="post-nav" aria-label="Post navigation"><a href="../looped_helion_lm/">← Looped Transformers in Helion: Prelude, Recurren</a><a href="../orthogonality_loss_regularizer/">Soft Orthogonality Regularization in Helion →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

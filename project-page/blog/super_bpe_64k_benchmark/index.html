@@ -27,10 +27,11 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Benchmarking Helion&#x27;s 60 GB SuperBPE-64k Tokenizer" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-superbpe-works-from-scratch">How SuperBPE Works (From Scratch)</a></li><li><a href="#measured-held-out-results-50-mb-per-domain">Measured Held-Out Results (50 MB per domain)</a></li><li><a href="#frozen-special-token-layout">Frozen Special Token Layout</a></li><li><a href="#honest-limits-open-items">Honest Limits &amp; Open Items</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>A language model only sees token IDs, never raw text. If a tokenizer breaks common words, Python indentation, or LaTeX formulas into too many tiny pieces, the model spends more of its fixed context window and compute just reading the same text.</p>
 <p>Our earlier 15 GB byte-level Tekken baseline (<code>tekken_64k_15gb_final</code>) worked well across English, code, and math, but it was trained on only 5 GB per domain (15 GB total) and used standard single-stage Byte-Pair Encoding (BPE) that never merges across whitespace boundaries. We wanted to test whether scaling the training corpus 4× (60 GB total: 20 GB × 3 domains) and switching to two-stage <strong>SuperBPE</strong> improves compression without wasting vocabulary slots.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>We trained two 65,536-token tokenizers on <strong>60 GB</strong> of balanced text (20 GB English, 20 GB Code, 20 GB Math), reserving <strong>256 tail slots (<code>65280</code>–<code>65535</code>) for special tokens</strong> (<code>&lt;|endoftext|&gt;</code>, <code>&lt;|pad|&gt;</code>, Fill-in-the-Middle sentinels, chat tags, <code>&lt;think&gt;</code> / <code>&lt;/think&gt;</code>, tool calls, and reserved slots) and <strong>65,280 slots for learned regular tokens</strong>.</p>
 <p>On a held-out evaluation of <strong>50 MB per domain</strong>, <strong><code>super_bpe_64k_60gb</code></strong> beat both the 15 GB baseline and the 60 GB Tekken run on every domain:</p>
 <ul>
@@ -40,20 +41,20 @@
 </ul>
 <p>We froze <code>super_bpe_64k_60gb</code> under <a href="file:///home/ha/Music/test/Helion/artifacts/tokenizer/super_bpe_64k/">artifacts/tokenizer/super_bpe_64k/</a> (4.5 MB <code>tokenizer.json</code>, SHA-256 verified in <code>SHA256SUMS</code>) and promoted it to the default tokenizer across all tracked pretraining configs.</p>
 <hr>
-<h2>How SuperBPE Works (From Scratch)</h2>
+<h2 id="how-superbpe-works-from-scratch">How SuperBPE Works (From Scratch)</h2>
 <p>Think of BPE like building a phrasebook for reading faster:</p>
 <ol>
 <li><strong>Stage 1 (Standard BPE — <code>60,280</code> learned tokens):</strong> Splits text at word and punctuation boundaries using the Mistral Tekken regex, then repeatedly merges the most frequent adjacent byte pairs. Example: <code>&quot;i&quot;</code>, <code>&quot;n&quot;</code>, <code>&quot;t&quot;</code> merges into <code>&quot;int&quot;</code>, and <code>&quot;def&quot;</code> becomes one token.</li>
 <li><strong>Stage 2 (SuperBPE — <code>+5,000</code> cross-whitespace merges):</strong> Drops the whitespace split rule (keeping only digit and newline splits <code>\p{N}|\r?\n</code>) and continues merging on a <code>45 MB</code> sample (<code>588,674</code> unique sequences). Frequent multi-word phrases like <code>&quot;of the &quot;</code> or <code>&quot;return None&quot;</code> become single tokens.</li>
 </ol>
-<pre><code>flowchart LR
+<div class="mermaid">flowchart LR
     A[&quot;60 GB Corpus&lt;br/&gt;20 GB EN + 20 GB Code + 20 GB Math&quot;] --&gt; B[&quot;Stage 1: Tekken Regex BPE&lt;br/&gt;60,280 regular tokens&quot;]
     B --&gt; C[&quot;Stage 2: Cross-Whitespace SuperBPE&lt;br/&gt;+5,000 merges (min_freq=20)&quot;]
     C --&gt; D[&quot;65,280 Regular Tokens&lt;br/&gt;+ 256 Special Tokens (65280-65535)&quot;]
-    D --&gt; E[&quot;Frozen Artifact&lt;br/&gt;artifacts/tokenizer/super_bpe_64k/&quot;]</code></pre>
+    D --&gt; E[&quot;Frozen Artifact&lt;br/&gt;artifacts/tokenizer/super_bpe_64k/&quot;]</div>
 <p><em>What to notice:</em> Stage 1 fills <code>60,280</code> slots under strict word boundaries (<code>min_frequency=100</code>); Stage 2 spends the final <code>5,000</code> slots on cross-boundary phrases (<code>min_frequency=20</code>), reaching <code>65,280 / 65,280</code> with <code>0</code> unfilled slots.</p>
 <hr>
-<h2>Measured Held-Out Results (<code>50 MB</code> per domain)</h2>
+<h2 id="measured-held-out-results-50-mb-per-domain">Measured Held-Out Results (<code>50 MB</code> per domain)</h2>
 <p>All numbers come from <code>outputs/tokenizer_compare_60gb/tokenizer_eval_report.json</code>:</p>
 <table><thead><tr><th>Tokenizer</th><th>Vocab Used (Held-Out)</th><th>English (B/tok)</th><th>Code (B/tok)</th><th>Math (B/tok)</th><th>EN / Code / Math Tokens</th></tr></thead><tbody>
 <tr><td><strong><code>super_bpe_64k_60gb</code></strong></td><td>64,209 / 65,536 (97.98%)</td><td><strong>5.4332</strong></td><td><strong>4.2696</strong></td><td><strong>3.9534</strong></td><td>9.20M / 11.71M / 12.65M</td></tr>
@@ -65,7 +66,7 @@
 <li><strong>Throughput on held-out eval:</strong> <code>super_bpe_64k_60gb</code> also encoded faster (<code>22.45 s</code> EN / <code>25.58 s</code> Code / <code>24.62 s</code> Math vs <code>26.03 s</code> / <code>26.86 s</code> / <code>27.92 s</code> for the 15 GB baseline).</li>
 </ul>
 <hr>
-<h2>Frozen Special Token Layout</h2>
+<h2 id="frozen-special-token-layout">Frozen Special Token Layout</h2>
 <p>The top 256 token IDs (<code>65280</code>–<code>65535</code>) are strictly reserved for special control tokens and are never consumed by BPE merges:</p>
 <ul>
 <li><code>65280</code>: <code>&lt;|endoftext|&gt;</code></li>
@@ -76,14 +77,15 @@
 <li><code>65289</code>+: <code>&lt;tool_call&gt;</code> and remaining reserved slots through <code>65535</code> (<code>&lt;|reserved_232|&gt;</code>)</li>
 </ul>
 <hr>
-<h2>Honest Limits &amp; Open Items</h2>
+<h2 id="honest-limits-open-items">Honest Limits &amp; Open Items</h2>
 <ol>
 <li><strong><code>tekken_64k_60gb</code> code regression:</strong> Scaling plain Tekken BPE from 15 GB to 60 GB regressed Code compression sharply (<code>3.9182</code> → <code>2.6429</code> B/tok, increasing held-out Code tokens from <code>12.76M</code> to <code>18.92M</code>). The root cause of that regression has not yet been diagnosed.</li>
 <li><strong>GPU proxy Bits-Per-Byte (BPB) test pending:</strong> Higher bytes/token always reduces sequence length, but we have not yet run a matched GPU training-loss / BPB proxy test comparing <code>super_bpe_64k_60gb</code> against <code>tekken_64k_15gb_final</code>.</li>
 <li><strong>In-flight ablation provenance:</strong> The currently running 4-config 4,000-step optimizer ablation (<code>task-3620</code>) keeps its existing <code>outputs/tokenizer_final/</code> token cache so its numbers stay comparable within that run.</li>
 </ol>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../stratified_wsd_data_mixing/">← Stratified WSD Data Mixing in Helion: Pure Seque</a><a href="../tied_embedding_init_fix/">Why Our Tied-Embedding Model Started at Loss 1,9 →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../stratified_wsd_data_mixing/">← Stratified WSD Data Mixing in Helion: Pure Seque</a><a href="../symmetric_gwl_architecture_and_elr_audit/">Symmetric 15+30+15 `G/W/L` Architecture &amp; Honest →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

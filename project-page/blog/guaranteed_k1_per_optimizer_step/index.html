@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guaranteeing `k = 1` in Every Optimizer Step for Looped Pretraining · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/guaranteed_k1_per_optimizer_step.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · TRAIN</p>
+    <h1>Guaranteeing `k = 1` in Every Optimizer Step for Looped Pretraining</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Guaranteeing `k = 1` in Every Optimizer Step for Looped Pretraining" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#1-how-the-rotating-k-1-override-works">1. How the Rotating k = 1 Override Works</a></li><li><a href="#2-worked-example-batch-size-2-grad-accum-steps-2">2. Worked Example: batchsize = 2, gradaccumsteps = 2</a></li><li><a href="#3-configs-updated-vs-left-untouched">3. Configs Updated vs Left Untouched</a></li><li><a href="#4-checkpoint-default-submodule">4. Checkpoint Default &amp; Submodule</a></li><li><a href="#limits-open-questions">Limits &amp; Open Questions</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Looped transformers reuse the same middle stack of layers <code>k</code> times per token. During Elastic-Loop Recurrent (ELR) pretraining, we sample <code>k</code> randomly from <code>{1, 2, ..., k_max}</code> so one model learns to work well at both shallow (<code>k = 1</code>) and deep (<code>k = 4, 5, 6, 8</code>) depths.</p>
+<p>There is a catch: when <code>k</code> is sampled purely at random, some optimizer steps contain <strong>no <code>k = 1</code> examples at all</strong>. Over many steps, the model&#x27;s weights drift toward deeper loops, and its single-pass (<code>k = 1</code>) accuracy drops. Setting a small override fraction like <code>0.1</code> only fixes this if gradient accumulation is large (<code>grad_accum_steps &gt;= 10</code>); with <code>grad_accum_steps = 2</code>, <code>2 × 0.1 = 0.2</code>, so the override fires only once every 5 steps.</p>
+<h2 id="what">What</h2>
+<p>Helion now sets <code>mixed_depth_k1_override_fraction</code> across <strong>29 mixed-depth pretrain configs</strong> (all 16 new <code>helion_700m/</code> and <code>helion_8b/</code> looped configs plus 13 existing mixed-depth configs) so that <strong><code>k = 1</code> is anchored into every optimizer step whenever <code>grad_accum_steps &gt;= 2</code></strong>, while leaving the dedicated fixed/phase configs (<code>helion_700m_looped/k4.yaml</code>, <code>helion_8b_looped/k1.yaml</code>, and <code>helion_8b_looped/k4.yaml</code>) untouched.</p>
+<p>We also added <a href="https://github.com/raymin0223/mixture_of_recursions.git">mixture_of_recursions</a> as a git submodule at <code>third_party/mixture_of_recursions</code> for future reference and comparison.</p>
+<p><strong>No new GPU loss or throughput benchmark is claimed here</strong> — this post documents the exact scheduling rule, config audit, and limits.</p>
+<hr>
+<h2 id="1-how-the-rotating-k-1-override-works">1. How the Rotating <code>k = 1</code> Override Works</h2>
+<p>Imagine an optimizer step made of <code>N = grad_accum_steps</code> microbatches. The override quota is:</p>
+<pre><code>quota = grad_accum_steps × mixed_depth_k1_override_fraction</code></pre>
+<ul>
+<li>When <strong><code>quota &gt;= 1.0</code></strong>, at least <strong>one microbatch in every optimizer step</strong> is forced to <code>k = 1</code>.</li>
+<li>On each step, the forced <code>k = 1</code> slot rotates across microbatch indices so no fixed data slot is always shallow.</li>
+<li><code>n_override</code> is capped at <code>num_micro - 1</code>, so when <code>sampled_k &gt; 1</code>, at least one microbatch still runs the deeper loop.</li>
+</ul>
+<div class="mermaid">flowchart LR
+    subgraph S1[&quot;Step 1 (sampled k = 4)&quot;]
+      M1A[&quot;microbatch 0: k = 1&quot;]
+      M1B[&quot;microbatch 1: k = 4&quot;]
+    end
+    subgraph S2[&quot;Step 2 (sampled k = 4)&quot;]
+      M2A[&quot;microbatch 0: k = 4&quot;]
+      M2B[&quot;microbatch 1: k = 1&quot;]
+    end
+    S1 --&gt;|&quot;gradients combined&quot;| OPT1[&quot;Optimizer Step 1\n(has k=1 + k=4)&quot;]
+    S2 --&gt;|&quot;gradients combined&quot;| OPT2[&quot;Optimizer Step 2\n(has k=4 + k=1)&quot;]</div>
+<p><em>Caption: With <code>batch_size = 2</code>, <code>grad_accum_steps = 2</code>, and <code>mixed_depth_k1_override_fraction = 0.5</code>, <code>quota = 1.0</code>. Every optimizer step combines gradients from one <code>k = 1</code> microbatch and one deeper-loop microbatch, rotating which slot gets <code>k = 1</code>.</em></p>
+<h2 id="2-worked-example-batch-size-2-grad-accum-steps-2">2. Worked Example: <code>batch_size = 2, grad_accum_steps = 2</code></h2>
+<p>Each optimizer step processes <code>2 × 2 = 4</code> sequences split across 2 microbatches (<code>micro_idx = 0</code> and <code>1</code>):</p>
+<table><thead><tr><th>Setting</th><th><code>quota</code></th><th>Step 1 (<code>k=4</code>)</th><th>Step 2 (<code>k=4</code>)</th><th>Every step has <code>k = 1</code>?</th></tr></thead><tbody>
+<tr><td><code>frac = 0.0</code> (old default)</td><td><code>0.00</code></td><td><code>[4, 4]</code></td><td><code>[4, 4]</code></td><td>No</td></tr>
+<tr><td><code>frac = 0.1</code></td><td><code>0.20</code></td><td><code>[4, 4]</code></td><td><code>[4, 4]</code> (fires every 5th step)</td><td>No</td></tr>
+<tr><td><strong><code>frac = 0.5</code></strong></td><td><strong><code>1.00</code></strong></td><td><strong><code>[1, 4]</code></strong></td><td><strong><code>[4, 1]</code></strong></td><td><strong>Yes (2 of 4 samples)</strong></td></tr>
+</tbody></table>
+<p>The rule generalizes directly to larger accumulation counts:</p>
+<table><thead><tr><th><code>grad_accum_steps</code></th><th><code>mixed_depth_k1_override_fraction</code></th><th><code>quota</code></th><th><code>k = 1</code> microbatches / step</th></tr></thead><tbody>
+<tr><td><code>2</code></td><td><code>0.50</code></td><td><code>1.00</code></td><td><code>1</code> (every step)</td></tr>
+<tr><td><code>4</code></td><td><code>0.25</code></td><td><code>1.00</code></td><td><code>1</code> (every step)</td></tr>
+<tr><td><code>16</code></td><td><code>0.10</code></td><td><code>1.60</code></td><td><code>1–2</code> (every step)</td></tr>
+<tr><td><code>1</code></td><td><code>0.50</code></td><td><code>0.50</code></td><td><code>1</code> every 2nd step (see limits)</td></tr>
+</tbody></table>
+<h2 id="3-configs-updated-vs-left-untouched">3. Configs Updated vs Left Untouched</h2>
+<ul>
+<li><strong>Updated (<code>quota &gt;= 1.0</code>, every step guaranteed):</strong></li>
+<li>All 16 new <code>helion_700m/</code> and <code>helion_8b/</code> looped configs (<code>k=1..4, 1..5, 1..6, 1..8</code>, both dense and MoE 1+16): <code>ga = 2</code>, <code>frac = 0.5</code>.</li>
+<li><code>helion_700m_elr_looped_gqa_bf16_muon8bit.yaml</code>: <code>ga = 2</code>, <code>frac = 0.5</code>.</li>
+<li><code>helion_800m_elr_looped_bf16_muon8bit.yaml</code>, <code>helion_7b_elr_looped.yaml</code>: <code>ga = 4</code>, <code>frac = 0.25</code>.</li>
+<li><code>helion_8b_elr_looped.yaml</code>, <code>wsd_micro_anneal.yaml</code>: <code>ga = 16</code>, <code>frac = 0.1</code>.</li>
+<li>Already compliant: <code>helion_8b_looped/k1_4_uniform.yaml</code> and <code>helion_8b_looped/k1_4_torchtitan_fp8.yaml</code> (<code>ga = 16</code>, <code>frac = 0.1</code>).</li>
+<li><strong>Updated (<code>ga = 1</code> legacy configs, <code>frac = 0.5</code>):</strong></li>
+<li><code>helion_1b_elr_looped*.yaml</code> (4 files), <code>helion_2b_elr_looped.yaml</code>, <code>helion_5b_elr_looped.yaml</code>, <code>helion_800m_elr_looped.yaml</code>, <code>helion_800m_elr_looped_alternating.yaml</code>.</li>
+<li><strong>Intentionally left untouched:</strong></li>
+<li><code>helion_700m_looped/k4.yaml</code> (fixed <code>k = 4</code> baseline).</li>
+<li><code>helion_8b_looped/k4.yaml</code> (fixed <code>k = 4</code> baseline).</li>
+<li><code>helion_8b_looped/k1.yaml</code> (phase-marker <code>k = 1</code> baseline).</li>
+</ul>
+<h2 id="4-checkpoint-default-submodule">4. Checkpoint Default &amp; Submodule</h2>
+<p>Alongside this update:</p>
+<ul>
+<li>Default <code>TrainConfig.save_every_steps</code> was lowered from <code>5000</code> to <strong><code>2000</code></strong> across code and pretrain YAMLs.</li>
+<li><code>https://github.com/raymin0223/mixture_of_recursions.git</code> was added as a submodule at <code>third_party/mixture_of_recursions</code>.</li>
+</ul>
+<h2 id="limits-open-questions">Limits &amp; Open Questions</h2>
+<ol>
+<li><strong>Single-microbatch configs (<code>batch_size = 1, grad_accum_steps = 1</code>).</strong> With only one sequence per optimizer step, <code>k = 1</code> and <code>k &gt; 1</code> cannot coexist in the same step. Setting <code>frac = 0.5</code> alternates <code>k = 1</code> onto roughly half the steps, and <code>StepRunner._warn_if_k1_override_inactive</code> logs a warning. Raising <code>grad_accum_steps</code> to <code>&gt;= 2</code> enables true per-step mixing.</li>
+<li><strong>Per-microbatch vs per-sample granularity.</strong> <code>StepRunner._microbatch_loops</code> assigns one <code>k</code> per microbatch. When <code>batch_size = 2, grad_accum_steps = 2</code>, the override runs <code>k = 1</code> on <strong>2 of 4 samples</strong> (one whole microbatch) rather than splitting a single microbatch into mixed depths — avoiding extra padding or variable-depth kernel launches.</li>
+<li><strong>Unmeasured effect on loss.</strong> These config changes are validated for schema and schedule math, but have not yet been compared head-to-head in a long GPU run against <code>frac = 0.0</code>.</li>
+</ol>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fused_projections_fp8_and_delayed_elr/">← Fused `gate_up` SwiGLU, Fused `QKV`, RTX PRO 600</a><a href="../helion_architecture_and_moe/">Helion Architecture: Pre-RMSNorm, QK-Norm, RoPE, →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>

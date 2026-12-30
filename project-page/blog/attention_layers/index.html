@@ -27,9 +27,10 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Efficient Attention in Helion: GQA, MLA, and Sliding Window Attention" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#ideas-from-scratch">Ideas from Scratch</a></li><li><a href="#limitations-open-work">Limitations &amp; Open Work</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>In a Transformer language model, every new token looks back at previous tokens by reading their <strong>Key–Value (KV) cache</strong>—stored vectors summarizing what came before. With standard <strong>Multi-Head Attention (MHA)</strong>, every query head stores its own key and value vector. On long sequences, that KV cache grows quickly and becomes the main memory bottleneck.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>We added four registered PyTorch attention layers to <code>helion.nn.layers.attention</code>:</p>
 <ul>
 <li><strong>Rotary Positional Embedding (RoPE)</strong> (<code>rotary_embedding</code>)</li>
@@ -45,10 +46,10 @@
 <tr><td>SWA (<code>num_kv_heads=2, window_size=16</code>)</td><td>163,840</td><td>128</td><td>1.58 ms</td></tr>
 </tbody></table>
 <p>Against the MHA baseline, <strong>GQA cuts KV state by 4×</strong> (512 → 128) and runs faster on CPU (1.74 ms → 1.43 ms). <strong>MLA cuts KV state by 7.1×</strong> (512 → 72) with slightly higher dense CPU latency (2.11 ms) because it up-projects the compressed latent tensor on every forward pass.</p>
-<h2>Ideas from Scratch</h2>
+<h2 id="ideas-from-scratch">Ideas from Scratch</h2>
 <h3>1. Grouped-Query Attention (GQA)</h3>
 <p>In <strong>MHA</strong>, if you have 8 query heads, you also compute 8 key heads and 8 value heads. In <strong>Multi-Query Attention (MQA)</strong>, all 8 query heads share just 1 key/value head. <strong>GQA</strong> sits in between: divide the 8 query heads into groups (for example, 2 groups of 4), and let each group share one key/value head.</p>
-<pre><code>flowchart LR
+<div class="mermaid">flowchart LR
     T[&quot;Input tokens (B, T, D)&quot;] --&gt; Q[&quot;Query heads (8 heads)&quot;]
     T --&gt; K[&quot;Key heads (2 heads)&quot;]
     T --&gt; V[&quot;Value heads (2 heads)&quot;]
@@ -56,22 +57,22 @@
     V --&gt; R
     Q --&gt; A[&quot;Scaled Dot-Product Attention&quot;]
     R --&gt; A
-    A --&gt; O[&quot;Output (B, T, D)&quot;]</code></pre>
+    A --&gt; O[&quot;Output (B, T, D)&quot;]</div>
 <p><em>Notice:</em> Only 2 key/value heads are projected and stored; repeating happens just before the attention score multiply.</p>
 <h3>2. Multi-Head Latent Attention (MLA)</h3>
 <p>Instead of storing full key and value vectors for every head, <strong>MLA</strong> compresses each token into one small shared vector called <code>kv_latent</code> (here 64 numbers), normalizes it with <strong>Root Mean Square Normalization (RMSNorm)</strong>, and reconstructs the head-specific keys and values on the fly. Position information uses a <strong>decoupled RoPE</strong> key (<code>qk_rope_head_dim=8</code>) that is rotated once and shared across all heads.</p>
-<pre><code>flowchart LR
+<div class="mermaid">flowchart LR
     T[&quot;Input tokens (B, T, D)&quot;] --&gt; D[&quot;KV Down-Proj&quot;]
     D --&gt; L[&quot;kv_latent (64) + RMSNorm&quot;]
     D --&gt; KR[&quot;k_rope (8) + RoPE&quot;]
     L --&gt; U[&quot;KV Up-Proj -&gt; k_nope, value&quot;]
     U --&gt; C[&quot;Concat [k_nope, k_rope]&quot;]
     KR --&gt; C
-    C --&gt; A[&quot;Scaled Dot-Product Attention&quot;]</code></pre>
+    C --&gt; A[&quot;Scaled Dot-Product Attention&quot;]</div>
 <p><em>Notice:</em> Caching <code>kv_latent</code> (64) + <code>k_rope</code> (8) needs only <strong>72 elements per token</strong>, compared to 512 for MHA.</p>
 <h3>3. Sliding Window Attention (SWA)</h3>
 <p>Full causal attention lets token <code>i</code> look at every previous token <code>0..i</code>. <strong>SWA</strong> restricts token <code>i</code> to the most recent <code>window_size</code> tokens (<code>i - window_size + 1 &lt;= j &lt;= i</code> when causal, or <code>|i - j| &lt; window_size</code> when non-causal). In Helion, SWA also supports grouped-query heads and matches GQA numerically when <code>window_size &gt;= T</code>.</p>
-<h2>Limitations &amp; Open Work</h2>
+<h2 id="limitations-open-work">Limitations &amp; Open Work</h2>
 <ul>
 <li>These layers use dense PyTorch matrix multiplication and explicit masks rather than custom CUDA, Triton, or FlashAttention kernels.</li>
 <li>On short CPU sequences, SWA still builds a full <code>(T, T)</code> mask, so latency (1.58 ms) is close to GQA (1.43 ms) rather than sub-quadratic.</li>
@@ -80,5 +81,6 @@
       <nav class="post-nav" aria-label="Post navigation"><a href="../ablation_4000_results/">← 4,000-Step Optimizer &amp; Precision Ablation on `he</a><a href="../bf16_adamw_8bit/">BF16 + 8-bit AdamW: Shrinking Optimizer State 4× →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

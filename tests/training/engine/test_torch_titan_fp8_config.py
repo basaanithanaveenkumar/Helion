@@ -15,6 +15,8 @@ def test_defaults_disabled_with_safe_looped_fsdp2_flags() -> None:
     assert cfg.core_reshard_after_forward is False
     assert cfg.non_core_reshard_after_forward is True
     assert cfg.pipeline_parallel_degree == 1
+    assert cfg.debug_steps == 20
+    assert cfg.fail_on_non_finite is False
     assert "adaptive_delta" in cfg.skip_module_patterns
     assert "lm_head" in cfg.skip_module_patterns
 
@@ -26,3 +28,5 @@ def test_rejects_pipeline_parallel_gt_one_and_unknown_keys() -> None:
         TorchTitanFp8Config(fp8_recipe="delayed")  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
         TorchTitanFp8Config(bad_key=True)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        TorchTitanFp8Config(debug_steps=-1)

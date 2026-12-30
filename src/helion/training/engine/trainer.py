@@ -25,6 +25,7 @@ from helion.training.checkpointing.checkpoint_manager import CheckpointManager
 from helion.training.checkpointing.dataloader_state_store import DataloaderStateStore
 from helion.training.checkpointing.partial_checkpoint_loader import PartialCheckpointLoader
 from helion.training.checkpointing.rng_state import RngState
+from helion.training.engine.fp8_diagnostics import Fp8Diagnostics
 from helion.training.engine.hf_run_syncer import HfRunSyncer
 from helion.training.engine.histogram_watcher import HistogramWatcher
 from helion.training.engine.model_preparer import ModelPreparer
@@ -330,7 +331,8 @@ class Trainer:
             self.train_loader.on_checkpoint(int(cursor))
 
     def _run_loop(
-        self, start_step: int, console: ConsoleLogger, tb: TensorBoardLogger
+        self, start_step: int, console: ConsoleLogger, tb: TensorBoardLogger,
+        fp8_diag: Fp8Diagnostics | None = None,
     ) -> dict[str, Any]:
         steps, losses, val_steps, val_losses, val_history = [], [], [], [], []
         loader_state: dict[str, Any] = {"iter": None}
@@ -372,6 +374,12 @@ class Trainer:
                         f"(epochs_done={self._stream_epochs_done})."
                     )
                     break
+                if fp8_diag is not None and fp8_diag.is_active(step):
+                    fp8_s = fp8_diag.inspect_step(
+                        step, loss_val, batch_out, self.config.grad_clip_norm
+                    )
+                    if fp8_s:
+                        tb.log_scalars(step, fp8_s)
                 final_step = step
                 steps.append(step)
                 losses.append(loss_val)
@@ -447,6 +455,12 @@ class Trainer:
             latest_tag=True,
         )
         ModelSummaryLogger.log_startup(self.model, self.config)
+        fp8_diag: Fp8Diagnostics | None = None
+        if self.config.torch_titan_fp8.enabled:
+            fp8_diag = Fp8Diagnostics(
+                self.model, self.config.torch_titan_fp8, self.device, start_step=start_step
+            )
+            fp8_diag.log_startup_audit()
         RunConfigSnapshotter(
             output_dir=self.output_dir,
             config=self.config,
@@ -465,7 +479,7 @@ class Trainer:
         )
         self.hf_syncer.start()
         try:
-            return self._run_loop(start_step, console, tb)
+            return self._run_loop(start_step, console, tb, fp8_diag=fp8_diag)
         finally:
             self.hf_syncer.stop(final_push=True)
             if self.histogram_watcher is not None:

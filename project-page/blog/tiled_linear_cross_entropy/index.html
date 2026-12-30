@@ -21,17 +21,18 @@
     </nav>
   </header>
   <div class="cover">
-    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
     <h1>Tiled Linear Cross-Entropy &amp; Fused z-loss: Saving ~16–24 GiB VRAM Without Losing Math</h1>
   </div>
   <main class="layout">
     <article class="article">
-      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Tiled Linear Cross-Entropy &amp; Fused z-loss: Saving ~16–24 GiB VRAM Without Losing Math" loading="eager">
-      <h2>Why</h2>
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Tiled Linear Cross-Entropy &amp; Fused z-loss: Saving ~16–24 GiB VRAM Without Losing Math" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#intuition-a-tiny-worked-example">Intuition: A Tiny Worked Example</a></li><li><a href="#architecture-comparison">Architecture Comparison</a></li><li><a href="#comparing-the-three-permissive-approaches">Comparing the Three Permissive Approaches</a></li><li><a href="#exact-math-check-verified-by-unit-tests">Exact Math Check (Verified by Unit Tests)</a></li><li><a href="#how-helion-wires-it">How Helion Wires It</a></li><li><a href="#honest-limits-open-items">Honest Limits &amp; Open Items</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>At <code>batch_size = 2</code>, <code>seq_len = 8,192</code>, and <code>vocab_size = 65,536</code> (our SuperBPE-64k vocabulary), the output layer of an 8B Large Language Model (LLM) produces a single tensor of logits with:</p>
 <pre><code>2 × 8,192 × 65,536 = 1,073,741,824 numbers</code></pre>
 <p>In 32-bit floating point (<code>FP32</code>), <strong>one copy</strong> of that tensor costs <strong><code>4.0 GiB</code> of GPU memory (VRAM)</strong>. Computing standard Cross-Entropy (CE) loss plus a separate <code>z_loss</code> pass (to keep softmax logits from drifting upward) holds multiple full copies and a second <code>logsumexp</code> autograd graph in VRAM at the same time — roughly <strong><code>16–24 GiB</code></strong> on top of weights, gradients, and optimizer states. On an H200 (144 GiB) or RTX PRO 6000 (96 GiB), that single output head is often the difference between running <code>batch_size = 2</code> cleanly and hitting Out-of-Memory (OOM).</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion now includes <a href="../../src/helion/losses/objectives/fused_linear_cross_entropy.py"><code>FusedLinearCrossEntropy</code></a> (<code>@LOSSES.register(&quot;fused_linear_cross_entropy&quot;)</code>), enabled via <code>fused_linear_ce: true</code> in <a href="../../configs/training/pretrain/helion_8b_looped/k1.yaml"><code>k1.yaml</code></a>:</p>
 <ul>
 <li><strong>Mathematically identical CE + <code>z_loss</code></strong> (no approximation, zero loss of information).</li>
@@ -43,7 +44,7 @@
 <li><strong>Pure PyTorch checkpoint-tiled fallback</strong> (works on CPU, without extra dependencies, and with custom float <code>loss_mask</code>).</li>
 </ol>
 <hr>
-<h2>Intuition: A Tiny Worked Example</h2>
+<h2 id="intuition-a-tiny-worked-example">Intuition: A Tiny Worked Example</h2>
 <p>Suppose you have <code>4</code> tokens (<code>T = 4</code>), hidden dimension <code>D = 2</code>, and vocabulary size <code>V = 3</code>.</p>
 <p>Normally, the model computes:</p>
 <ol>
@@ -57,8 +58,8 @@ Tile 2 (tokens 2..3): h[2:4] @ W.T → (2, 3) → LSE once → CE_2 + z_2
 Final loss = (CE_1 + CE_2) / valid_count + z_coeff × (z_1 + z_2) / valid_count</code></pre>
 <p>The sum of tile losses equals the full-matrix loss, and the accumulated gradients (<code>dL/dh</code> and <code>dL/dW</code>) match exactly.</p>
 <hr>
-<h2>Architecture Comparison</h2>
-<pre><code>flowchart LR
+<h2 id="architecture-comparison">Architecture Comparison</h2>
+<div class="mermaid">flowchart LR
   subgraph Old[&quot;Standard Full-Logits Path (~16–24 GiB)&quot;]
     H1[&quot;hidden (B, T, D)&quot;] --&gt; L1[&quot;lm_head → full logits (B, T, V) = 4 GiB FP32&quot;]
     L1 --&gt; CE1[&quot;CrossEntropy (copy + grad)&quot;]
@@ -68,9 +69,9 @@ Final loss = (CE_1 + CE_2) / valid_count + z_coeff × (z_1 + z_2) / valid_count<
     H2[&quot;hidden (B, T, D)&quot;] --&gt; T1[&quot;Tile C=1024 (or CCE SRAM kernel)&quot;]
     T1 --&gt; LSE[&quot;Single logsumexp → CE + z_loss&quot;]
     LSE --&gt; G[&quot;Exact dL/dh, dL/dW accumulated&quot;]
-  end</code></pre>
+  end</div>
 <hr>
-<h2>Comparing the Three Permissive Approaches</h2>
+<h2 id="comparing-the-three-permissive-approaches">Comparing the Three Permissive Approaches</h2>
 <table><thead><tr><th>Approach</th><th>License</th><th>Extra dep</th><th>Speed vs eager full-logits CE + <code>z_loss</code></th><th>Peak VRAM (<code>bs=2, T=8K, V=65K</code>)</th><th><code>z_loss</code> support</th></tr></thead><tbody>
 <tr><td><strong>Pure PyTorch tiled (<code>_forward_chunked</code>)</strong></td><td>Built-in</td><td>None</td><td>~2–6% slower (recomputes each <code>(C, V)</code> tile in backward)</td><td><strong><code>~0.5–1 GiB</code></strong></td><td>Same <code>logsumexp</code> reused inside each tile</td></tr>
 <tr><td><strong>Apple <code>cut-cross-entropy</code> (CCE)</strong></td><td><strong><code>Apache-2.0</code></strong></td><td><code>cut-cross-entropy</code></td><td><strong>Same or faster</strong> (never writes full logits to HBM)</td><td><strong><code>~0.5–1 GiB</code></strong></td><td><code>return_lse=True</code> → <code>z_loss_coeff * (lse²).mean()</code></td></tr>
@@ -78,7 +79,7 @@ Final loss = (CE_1 + CE_2) / valid_count + z_coeff × (z_1 + z_2) / valid_count<
 </tbody></table>
 <p>We selected <strong>Apple <code>cut-cross-entropy</code> (<code>Apache-2.0</code>)</strong> as the preferred CUDA backend for now because Helion already uses <code>use_compile: true</code> to fuse RMSNorm/SwiGLU/RoPE, and CCE focuses purely on the fastest, lowest-VRAM <code>lm_head + CE + LSE</code> kernel. When <code>cut-cross-entropy</code> is not installed (or on CPU / custom float <code>loss_mask</code>), <code>FusedLinearCrossEntropy</code> automatically falls back to the pure-PyTorch checkpoint-tiled path.</p>
 <hr>
-<h2>Exact Math Check (Verified by Unit Tests)</h2>
+<h2 id="exact-math-check-verified-by-unit-tests">Exact Math Check (Verified by Unit Tests)</h2>
 <p>In <a href="../../tests/losses/objectives/test_fused_linear_cross_entropy.py"><code>test_fused_linear_cross_entropy.py</code></a>, we compare <code>FusedLinearCrossEntropy(chunk_size=7)</code> against full-logits <code>F.cross_entropy + z_loss</code> with ignored labels (<code>-100</code>) and uneven final tiles:</p>
 <ul>
 <li>Forward <code>ce_loss</code> matches within <code>atol=1e-5, rtol=1e-5</code>.</li>
@@ -87,14 +88,14 @@ Final loss = (CE_1 + CE_2) / valid_count + z_coeff × (z_1 + z_2) / valid_count<
 <li>Custom float <code>loss_mask</code> weighting matches exactly for both CE and <code>z_loss</code>.</li>
 </ul>
 <hr>
-<h2>How Helion Wires It</h2>
+<h2 id="how-helion-wires-it">How Helion Wires It</h2>
 <ol>
 <li><strong><code>ElrLoopedLM.forward(..., return_hidden=True)</code></strong> skips <code>self.lm_head(hidden)</code> and returns <code>hidden_states: (B, T, D)</code> instead of materializing <code>logits</code>.</li>
 <li><strong><code>StepRunner._micro_step</code></strong> passes <code>hidden_states</code>, <code>self.model.lm_head.weight</code>, <code>labels</code>, <code>loss_mask</code>, and <code>z_loss_coeff</code> directly to <code>FusedLinearCrossEntropy</code> when <code>fused_linear_ce: true</code>.</li>
 <li><strong><code>k1.yaml</code></strong> enables <code>fused_linear_ce: true</code> and restores <code>z_loss_coeff: 0.0001</code> alongside <code>batch_size: 2</code>, <code>grad_accum_steps: 8</code>, <code>use_gradient_checkpointing: true</code>, and <code>checkpoint_every_n_layers: 1</code>.</li>
 </ol>
 <hr>
-<h2>Honest Limits &amp; Open Items</h2>
+<h2 id="honest-limits-open-items">Honest Limits &amp; Open Items</h2>
 <ul>
 <li><strong>No H200 wall-clock benchmark yet:</strong> the <code>~16–24 GiB</code> → <code>~0.5–1 GiB</code> figure is calculated from exact tensor sizes (<code>1.07B</code> floats × <code>4 B</code>). We have not yet recorded side-by-side <code>tok/s</code> numbers for CCE vs eager full-logits on the H200 NVL.</li>
 <li><strong><code>num_errors</code> metric on the CCE path:</strong> <code>cut-cross-entropy</code> intentionally skips returning full logits, so the CCE path reports <code>num_errors = 0</code> to avoid re-allocating <code>(B, T, V)</code> for <code>argmax</code>. (The pure-PyTorch tiled fallback computes exact <code>num_errors</code> inside each tile.)</li>
@@ -103,5 +104,6 @@ Final loss = (CE_1 + CE_2) / valid_count + z_coeff × (z_1 + z_2) / valid_count<
       <nav class="post-nav" aria-label="Post navigation"><a href="../tied_embedding_init_fix/">← Why Our Tied-Embedding Model Started at Loss 1,9</a><a href="../tokenizer_and_special_tokens/">Byte-Level BPE, SuperBPE, and Helion&#x27;s 256-Slot  →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>

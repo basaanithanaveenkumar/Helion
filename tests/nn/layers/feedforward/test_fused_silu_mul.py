@@ -54,3 +54,54 @@ def test_fused_silu_mul_non_contiguous_and_odd_dim_error() -> None:
 
     with pytest.raises(ValueError, match="even last dim"):
         fused_silu_mul(torch.randn(2, 3, 7))
+
+
+def test_triton_kernels_compile_to_sm120_ttir() -> None:
+    """Both Triton JIT kernels have no forbidden annotations and compile to SM120 TTIR."""
+    triton = pytest.importorskip("triton")
+    tc = triton.compiler
+    import importlib
+
+    from triton._C.libtriton import ir
+    from triton.backends.compiler import GPUTarget
+    from triton.backends.nvidia.compiler import CUDABackend
+    from triton.compiler.code_generator import ast_to_ttir
+
+    mod = importlib.import_module("helion.nn.layers.feedforward.fused_silu_mul")
+
+    if not mod._HAS_TRITON:
+        pytest.skip("Triton unavailable")
+    backend = CUDABackend(GPUTarget("cuda", 120, 32))
+    options = backend.parse_options({})
+    specs = [
+        (
+            mod._silu_mul_fwd_kernel,
+            {
+                "gate_up_ptr": "*bf16", "out_ptr": "*bf16", "n_rows": "i32",
+                "hidden": "i32", "stride_in_row": "i32", "stride_out_row": "i32",
+            },
+        ),
+        (
+            mod._silu_mul_bwd_kernel,
+            {
+                "grad_out_ptr": "*bf16", "gate_up_ptr": "*bf16", "grad_in_ptr": "*bf16",
+                "n_rows": "i32", "hidden": "i32", "stride_dy_row": "i32",
+                "stride_in_row": "i32", "stride_dx_row": "i32",
+            },
+        ),
+    ]
+    for fn, sig in specs:
+        ann = getattr(fn.fn, "__annotations__", {})
+        assert set(ann) <= {"BLOCK"}, f"Forbidden Triton JIT annotations on {fn}: {ann}"
+        src = tc.ASTSource(
+            fn=fn, signature={**sig, "BLOCK": "constexpr"}, constexprs={"BLOCK": 1024}
+        )
+        ctx = ir.context()
+        ir.load_dialects(ctx)
+        backend.load_dialects(ctx)
+        ttir = ast_to_ttir(
+            fn, src, context=ctx, options=options,
+            codegen_fns=backend.get_codegen_implementation(options),
+            module_map=backend.get_module_map(),
+        )
+        assert "tt.func" in str(ttir)

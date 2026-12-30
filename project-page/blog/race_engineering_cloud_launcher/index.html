@@ -27,10 +27,11 @@
   <main class="layout">
     <article class="article">
       <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Running Helion Training on Race Engineering GPU Pods (`helion-race`)" loading="eager">
-      <h2>Why</h2>
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#step-by-step-usage-guide">Step-by-step usage guide</a></li><li><a href="#honest-limits-open-items">Honest limits &amp; open items</a></li></ol></nav>
+      <h2 id="why">Why</h2>
 <p>Training multi-billion-parameter looped Transformers (like <code>helion_8b_elr_looped</code> with <code>seq_len = 8192</code>) is slow on a single 12 GB RTX 3060. <strong>Race Engineering</strong> (<code>raceengineering.ai</code>) offers on-demand H100 (80 GB) and H200 (141 GB) pods over SSH, controlled via the official <code>race-cli</code> package.</p>
 <p>Before this integration, launching on Race required manually looking up slice/template IDs, running <code>race deploy</code>, parsing dynamic SSH ports from <code>race status</code>, running <code>helion-train</code>, downloading checkpoints with <code>scp</code>, and remembering to pause the pod before billing kept running.</p>
-<h2>What</h2>
+<h2 id="what">What</h2>
 <p>Helion now includes a registered <strong><code>&quot;race&quot;</code></strong> launcher mirroring <a href="../../src/helion/cloud/gcp/"><code>src/helion/cloud/gcp/</code></a> and exposed via the <strong><code>helion-race</code></strong> CLI entry point:</p>
 <ul>
 <li><a href="../../src/helion/cloud/race/race_config.py"><code>RaceConfig</code></a> — strict Pydantic YAML config (<code>configs/cloud/race.yaml</code>).</li>
@@ -40,16 +41,16 @@
 <li>Unit tests: <code>9 passed in 1.48s</code> (<code>tests/cloud/race/</code> + <code>tests/cli/test_race.py</code>). No live paid Race pod run has been executed yet.</li>
 </ul>
 <hr>
-<h2>How it works</h2>
-<pre><code>flowchart LR
+<h2 id="how-it-works">How it works</h2>
+<div class="mermaid">flowchart LR
     A[&quot;race login --key rk_...&quot;] --&gt; B[&quot;helion-race gpus / templates / storage&quot;]
     B --&gt; C[&quot;helion-race deploy --config configs/cloud/race.yaml&quot;]
     C --&gt; D[&quot;helion-race status &lt;pod_id&gt;\n(parses ssh -p PORT user@HOST)&quot;]
     D --&gt; E[&quot;helion-race train --pod-id &lt;pod_id&gt;\n(runs helion-train over SSH)&quot;]
-    E --&gt; F[&quot;helion-race stop --pod-id &lt;pod_id&gt;\n(1. scp sync outputs -&gt; 2. pause/terminate)&quot;]</code></pre>
+    E --&gt; F[&quot;helion-race stop --pod-id &lt;pod_id&gt;\n(1. scp sync outputs -&gt; 2. pause/terminate)&quot;]</div>
 <p>Every <code>train</code>, <code>sync</code>, and <code>stop</code> call re-reads the pod&#x27;s current SSH host and port from <code>race status &lt;pod_id&gt;</code>, because Race changes the SSH port whenever a paused pod is resumed.</p>
 <hr>
-<h2>Step-by-step usage guide</h2>
+<h2 id="step-by-step-usage-guide">Step-by-step usage guide</h2>
 <pre><code># 1. Install Helion entry points + Race CLI
 uv pip install -e .
 pip install race-cli
@@ -85,7 +86,7 @@ helion-race stop --config configs/cloud/race.yaml --pod-id &lt;pod_id&gt;
 helion-race resume --config configs/cloud/race.yaml --pod-id &lt;pod_id&gt;
 helion-race terminate --config configs/cloud/race.yaml --pod-id &lt;pod_id&gt;</code></pre>
 <hr>
-<h2>Honest limits &amp; open items</h2>
+<h2 id="honest-limits-open-items">Honest limits &amp; open items</h2>
 <ul>
 <li><strong>Not yet tested on a live paid Race pod:</strong> verified with unit tests and <code>--dry-run</code> command generation only.</li>
 <li><strong>Race CLI limitations (upstream):</strong> custom templates (deploy/resume), spot GPU instances, and creating/resizing/deleting persistent storage volumes are not yet supported by <code>race-cli</code> (use the web dashboard or REST API).</li>
@@ -94,5 +95,6 @@ helion-race terminate --config configs/cloud/race.yaml --pod-id &lt;pod_id&gt;</
       <nav class="post-nav" aria-label="Post navigation"><a href="../pure_bf16_kahan_8bit/">← Pure BF16 Low-Memory Training: Kahan Summation +</a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
     </article>
   </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
 </body>
 </html>
