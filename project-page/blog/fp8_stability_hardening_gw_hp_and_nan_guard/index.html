@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Production FP8 Stability Hardening: Non-Finite Step Skip, `rowwise_with_gw_hp` &amp; Watchdog · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/fp8_stability_hardening_gw_hp_and_nan_guard.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Production FP8 Stability Hardening: Non-Finite Step Skip, `rowwise_with_gw_hp` &amp; Watchdog</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Production FP8 Stability Hardening: Non-Finite Step Skip, `rowwise_with_gw_hp` &amp; Watchdog" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-the-four-stability-layers-fit-together">How the Four Stability Layers Fit Together</a></li><li><a href="#two-tiny-worked-examples">Two Tiny Worked Examples</a></li><li><a href="#verbatim-code-snippets">Verbatim Code Snippets</a></li><li><a href="#speed-vs-stability-options-honest-limits">Speed vs Stability Options &amp; Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Our live 7B <strong>Elastic Latent Recurrence (ELR)</strong> run on a single <strong>NVIDIA RTX PRO 6000 Blackwell</strong> trains steadily at <strong><code>4,160 tok/s</code></strong> and <strong><code>71.7 GiB</code> video random-access memory (VRAM)</strong> using dynamic <code>rowwise</code> 8-bit floating-point (<strong>FP8</strong>) precision. However, on long multi-day pretraining runs, four silent stability risks still existed:</p>
+<ol>
+<li><strong>Disabled <code>GradScaler</code> lets bad updates through:</strong> Under 16-bit brain floating-point (<strong>BF16</strong>) autocast, PyTorch disables <code>GradScaler</code>. If a single rare batch ever produces a Not-a-Number (<strong>NaN</strong>) or infinity (<strong>Inf</strong>) loss or gradient, <code>optimizer.step()</code> silently writes NaN into all <strong><code>6.785B</code> weights</strong>, ruining the run.</li>
+<li><strong>Weight-gradient (<code>dW</code>) noise accumulates across tokens and loops:</strong> Standard <code>rowwise</code> FP8 runs all three matrix multiplies (<strong>GEMMs</strong>: forward <code>X @ W.T</code>, input gradient <code>dY @ W</code>, and weight gradient <code>dW = dY.T @ X</code>) in FP8. For <code>dW</code>, every weight update sums across <strong><code>16,384</code> tokens</strong> per microbatch — and across <strong><code>k = 1..8</code> loops</strong> in the shared ELR core.</li>
+<li><strong>Outlier-heavy boundary layers and sigmoid gates:</strong> The very first layer (<code>prelude.g0.0</code>), the final layer (<code>coda.g2.1</code>), and the sigmoid <code>output_gate</code> layers see the sharpest activation spikes.</li>
+<li><strong>No monitoring after step 20:</strong> <code>[FP8 Debug]</code> disabled itself automatically after step 20, leaving late-run spikes or weight drift unflagged.</li>
+</ol>
+<h2 id="what">What</h2>
+<p>On branch <code>feat/fp8-stability-hardening</code> (kept as an open, ready-to-merge safety PR — <strong>not</strong> merged into <code>main</code> until needed), we implemented <strong>4 production FP8 stability hardenings</strong> using only PyTorch/TorchTitan&#x27;s <strong>stable</strong> APIs (no broken prototype microscaling FP8 path):</p>
+<ol>
+<li><strong>Zero-cost non-finite (<code>NaN</code>/<code>Inf</code>) step-skip guard:</strong> <code>StepRunner</code> fuses <code>clip_grad_norm_</code> and loss finiteness into <strong>one</strong> device-to-host (<strong>D2H</strong>) sync, skips <code>optimizer.step()</code> and Mixture-of-Experts (<strong>MoE</strong>) router bias updates on non-finite updates, clears <code>.grad</code> and pending <code>HistogramWatcher</code> state, handles <code>GradScaler</code> + non-finite loss safely, and tracks <code>skipped_step</code> / <code>skipped_steps_total</code>.</li>
+<li><strong><code>rowwise_with_gw_hp</code> FP8 recipe with pre-mutation fallback:</strong> Uses the official stable <code>torchao.float8</code> recipe that keeps <code>dW</code> in BF16 while keeping forward and <code>dX</code> in fast dynamic <code>rowwise</code> FP8. Resolves the recipe config <strong>before</strong> mutating the model and falls back cleanly to <code>rowwise</code> if unavailable.</li>
+<li><strong>Boundary &amp; gate BF16 exclusions:</strong> Adds <code>output_gate</code>, <code>prelude.g0.0</code>, and <code>coda.g2.1</code> to <code>skip_module_patterns</code> in both 7B RTX PRO 6000 configs (<strong><code>216</code> FP8 / <code>562</code> kept linears</strong> on 7B Dense Looped; <strong><code>216</code> FP8 / <code>51</code> kept</strong> on 7B Dense).</li>
+<li><strong>Always-on zero-sync watchdog:</strong> <code>Fp8Diagnostics.watch_step()</code> checks already-computed Python scalars after <code>debug_steps</code> with zero extra GPU syncs, and scans FP8 weight magnitudes (without scanning gradients) every <code>watchdog_weight_interval: 500</code> steps.</li>
+</ol>
+<p><strong>One-line checkpoint-compatible toggle:</strong> All checkpoints share the exact same 32-bit floating-point (<strong>FP32</strong>) <code>state_dict</code> keys and <code>Muon8Bit</code> states. You can switch between <code>fp8_recipe: rowwise_with_gw_hp</code> (<strong>Option B</strong>, max stability) and <code>fp8_recipe: rowwise</code> (<strong>Option A</strong>, max speed keeping all 3 other guards) with a single Yet Another Markup Language (<strong>YAML</strong>) line edit and auto-resume cleanly.</p>
+<hr>
+<h2 id="how-the-four-stability-layers-fit-together">How the Four Stability Layers Fit Together</h2>
+<div class="mermaid">flowchart LR
+    A[&quot;FP8 Layers (216 interior GEMMs)&quot;] --&gt; B[&quot;rowwise_with_gw_hp (BF16 dW)&quot;]
+    C[&quot;Sensitive Layers (562 kept: entry, exit, output_gate, ELR)&quot;] --&gt; D[&quot;High precision (BF16 compute / FP32 masters)&quot;]
+    B --&gt; E[&quot;Fused clip_grad_norm + loss_finite (1 D2H sync)&quot;]
+    D --&gt; E
+    E --&gt;|&quot;finite&quot;| F[&quot;Muon8Bit / AdamW8Bit step()&quot;]
+    E --&gt;|&quot;NaN / Inf&quot;| G[&quot;Skip step + zero_grad + increment counter&quot;]
+    F --&gt; H[&quot;Zero-sync watch_step() + 500-step weight scan&quot;]
+    G --&gt; H</div>
+<p><em>What to notice: Every layer works independently — even if you switch <code>fp8_recipe</code> back to <code>rowwise</code> for full speed, the non-finite step-skip guard, boundary/gate exclusions, and post-step-20 watchdog stay active.</em></p>
+<hr>
+<h2 id="two-tiny-worked-examples">Two Tiny Worked Examples</h2>
+<h3>1. Why a single <code>NaN</code> step kills a <code>bf16</code> + FP8 run without a skip guard</h3>
+<p>In <code>bf16</code> training, <code>GradScaler</code> is turned off (<code>scaler.is_enabled() == False</code>). Suppose step <code>42,100</code> hits one corrupted document and produces <code>g_norm = inf</code>:</p>
+<ul>
+<li><strong>Without the guard:</strong> <code>clip_grad_norm_</code> multiplies every gradient by <code>1.0 / inf = 0.0</code> (or <code>inf / inf = nan</code>). <code>optimizer.step()</code> executes anyway and turns <strong>all <code>6.785B</code> weights into <code>NaN</code></strong>. Recovery requires reverting to the last checkpoint.</li>
+<li><strong>With our guard:</strong> <code>StepRunner</code> checks <code>(not math.isfinite(g_norm)) or (not loss_is_finite)</code> in the <strong>same single D2H sync</strong> as <code>clip_grad_norm_</code>, skips <code>optimizer.step()</code>, clears <code>.grad</code>, logs <code>[FP8 Watchdog]</code>, and moves cleanly to step <code>42,101</code>.</li>
+</ul>
+<h3>2. Why <code>rowwise_with_gw_hp</code> helps looped ELR models specifically</h3>
+<p>In a single linear layer <code>Y = X @ W.T</code>, backward computes two matrix multiplies:</p>
+<ul>
+<li><code>dX = dY @ W</code> (activation gradient) — each output element sums over <code>D = 3,072</code> channels.</li>
+<li><code>dW = dY.T @ X</code> (weight gradient) — each output element sums over <strong><code>B × T = 2 × 8,192 = 16,384</code> tokens</strong> (and in our shared ELR core, <strong>up to <code>8 × 16,384 = 131,072</code> token contributions per step</strong>!).</li>
+</ul>
+<p>FP8 E4M3 only has 3 mantissa bits (~1 decimal digit of precision). Keeping <code>dW</code> in BF16 (7 mantissa bits) eliminates systematic rounding drift during long sums across <code>16K–131K</code> tokens without sacrificing FP8 speed on forward and <code>dX</code>.</p>
+<hr>
+<h2 id="verbatim-code-snippets">Verbatim Code Snippets</h2>
+<h3>Safe non-finite step-skip with <code>GradScaler</code> handling (<code>src/helion/training/engine/step_runner.py</code>)</h3>
+<pre><code>    def _handle_non_finite_step(
+        self, step: int, g_norm: float, loss_is_finite: bool
+    ) -&gt; None:
+        &quot;&quot;&quot;Record, clear pending watchers, and skip optimizer step safely on non-finite updates.&quot;&quot;&quot;
+        self._skipped_non_finite_steps += 1
+        logger.warning(
+            &quot;Step {}: non-finite update (grad_norm={}, loss_finite={}); &quot;
+            &quot;skipping optimizer step (total_skipped={}).&quot;,
+            step, g_norm, loss_is_finite, self._skipped_non_finite_steps,
+        )
+        if self.histogram_watcher is not None:
+            self.histogram_watcher._before.clear()
+            self.histogram_watcher.set_active(False)
+        if not self.scaler.is_enabled():
+            self.optimizer.zero_grad(set_to_none=True)
+            return
+        if not math.isfinite(g_norm):
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
+            return
+        # Finite grads + non-finite loss: scaler.step() would still apply updates.
+        self.optimizer.zero_grad(set_to_none=True)
+        self.scaler.update(new_scale=self.scaler.get_scale() * self.scaler.get_backoff_factor())</code></pre>
+<h3>Pre-mutation <code>rowwise_with_gw_hp</code> config fallback (<code>src/helion/training/engine/torch_titan_fp8_preparer.py</code>)</h3>
+<pre><code>    @classmethod
+    def _resolve_float8_config(cls, recipe: str) -&gt; tuple[str, Any, str]:
+        &quot;&quot;&quot;Resolve ``Float8LinearConfig`` before mutating model; fallback ``gw_hp`` -&gt; rowwise.&quot;&quot;&quot;
+        if recipe == &quot;rowwise_with_gw_hp&quot;:
+            try:
+                return recipe, cls._build_fp8_config(recipe), recipe
+            except (ValueError, KeyError, AttributeError) as exc:
+                logger.warning(
+                    &quot;rowwise_with_gw_hp unavailable ({}); falling back to dynamic rowwise FP8.&quot;,
+                    exc,
+                )
+                return &quot;rowwise&quot;, cls._build_fp8_config(&quot;rowwise&quot;), &quot;rowwise fallback&quot;
+        return recipe, cls._build_fp8_config(recipe), recipe</code></pre>
+<h3>Zero-sync post-debug watchdog (<code>src/helion/training/engine/fp8_diagnostics.py</code>)</h3>
+<pre><code>    @torch.no_grad()
+    def watch_step(
+        self, step: int, loss: float, batch_out: Mapping[str, Any], grad_clip_norm: float,
+    ) -&gt; dict[str, float]:
+        &quot;&quot;&quot;Zero-sync post-debug watchdog reading already-computed loss, grad_norm, and skips.&quot;&quot;&quot;
+        if step &lt;= self._end_step:
+            return {}
+        g_norm = float(batch_out.get(&quot;grad_norm&quot;, 0.0))
+        skipped = float(batch_out.get(&quot;skipped_step&quot;, 0.0)) &gt; 0.0
+        skipped_total = float(batch_out.get(&quot;skipped_steps_total&quot;, 0.0))
+        has_nf = (not math.isfinite(loss)) or (not math.isfinite(g_norm))
+        scalars: dict[str, float] = {}
+        if has_nf or skipped:
+            logger.error(
+                &quot;[FP8 Watchdog] step {}: non-finite/skipped update &quot;
+                &quot;(loss={} gnorm={} skipped={} total_skipped={})&quot;,
+                step, loss, g_norm, skipped, int(skipped_total),
+            )
+            scalars[&quot;fp8_watchdog/skipped_steps_total&quot;] = skipped_total</code></pre>
+<hr>
+<h2 id="speed-vs-stability-options-honest-limits">Speed vs Stability Options &amp; Honest Limits</h2>
+<table><thead><tr><th>Option</th><th><code>fp8_recipe</code></th><th>Extra Safety Guards</th><th>Expected 7B <code>k=1</code> Speed (SM120)</th></tr></thead><tbody>
+<tr><td>Current <code>main</code></td><td><code>rowwise</code> (with <code>mxfp8</code> auto-fallback)</td><td>Debug steps 1–20 only</td><td><strong><code>4,160 tok/s</code> (live measured)</strong></td></tr>
+<tr><td><strong>Option A</strong> (1-line YAML change on PR #128)</td><td><code>rowwise</code></td><td>Non-finite skip + watchdog + layer 0/55/<code>output_gate</code> BF16</td><td><code>~4,000–4,100 tok/s</code> (~<code>-1–4%</code>)</td></tr>
+<tr><td><strong>Option B</strong> (PR #128 default)</td><td><code>rowwise_with_gw_hp</code></td><td>All of Option A + BF16 <code>dW</code> GEMM</td><td><code>~3,550–3,850 tok/s</code> (~<code>-8–15%</code>)</td></tr>
+</tbody></table>
+<ul>
+<li><strong>Verification:</strong> <code>1,271 passed, 0 failed</code>, <code>ruff</code> clean, <code>mypy</code> clean (0 new errors), contract-only blind testing (<code>85/85</code>), and cold read-only code review (0 blockers; both Major findings fixed with regression tests).</li>
+<li><strong>Honest limits:</strong> Live SM120 <code>tok/s</code> with <code>rowwise_with_gw_hp</code> has not yet been measured on the RTX PRO 6000 (<code>torchao</code> is not installed in the local dev venv). The branch is intentionally kept as an <strong>open PR</strong> so <code>main</code> stays at full <code>4,160 tok/s</code> until needed.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fp8_muon_lr_scale_warmup_debugging/">← Debugging a Live 7B FP8 Divergence: WSD LR Clobb</a><a href="../fp8_training_standard/">FP8 Standard Training with Transformer Engine De →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>
