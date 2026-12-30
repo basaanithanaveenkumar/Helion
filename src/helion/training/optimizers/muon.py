@@ -8,6 +8,8 @@ import torch
 from torch import Tensor
 from torch.optim import Optimizer
 
+from helion.training.optimizers.fused_param_splits import FusedParamSplits
+
 
 def _zeropower_via_newton_schulz(gradient: Tensor, steps: int = 5) -> Tensor:
     """Orthogonalize a 2D matrix update using the quintic Newton-Schulz iteration."""
@@ -40,6 +42,7 @@ class Muon(Optimizer):
         adamw_lr: float = 3e-4,
         adamw_betas: tuple[float, float] = (0.9, 0.95),
         adamw_eps: float = 1e-8,
+        param_splits: dict[int, tuple[int, ...]] | None = None,
     ) -> None:
         """Validate hyperparameters and initialize parameter groups."""
         if lr <= 0.0 or adamw_lr <= 0.0:
@@ -53,6 +56,7 @@ class Muon(Optimizer):
             "weight_decay": weight_decay, "use_muon": False,
             "adamw_lr": adamw_lr, "betas": adamw_betas, "eps": adamw_eps,
         }
+        self._param_splits: dict[int, tuple[int, ...]] = dict(param_splits or {})
         super().__init__(params, defaults)
 
     def _muon_step(self, param: Tensor, group: dict[str, Any]) -> None:
@@ -68,6 +72,19 @@ class Muon(Optimizer):
         buf.mul_(group["momentum"]).add_(grad)  # accumulate momentum
         update = grad.add(buf, alpha=group["momentum"]) if group["nesterov"] else buf
         flat = update.view(update.size(0), -1)  # (out, in)
+        if (splits := self._param_splits.get(id(param))) is not None:
+            valid = FusedParamSplits.validate(param, splits)
+            in_dim = flat.size(1)
+            if group["weight_decay"] > 0.0:
+                param.mul_(1.0 - group["lr"] * group["weight_decay"])  # decoupled decay
+            p_flat = param.view(param.size(0), -1)  # (sum(splits), in_dim)
+            for s, chunk, p_slice in zip(
+                valid, flat.split(valid, dim=0), p_flat.split(valid, dim=0), strict=True
+            ):
+                ortho = _zeropower_via_newton_schulz(chunk, steps=group["ns_steps"])  # (s, in_dim)
+                scale_i = math.sqrt(max(1.0, float(s) / float(in_dim)))
+                p_slice.add_(ortho, alpha=-group["lr"] * scale_i)  # match unfused rounding
+            return
         ortho = _zeropower_via_newton_schulz(flat, steps=group["ns_steps"]).view_as(param)
         scale = math.sqrt(max(1.0, float(flat.size(0)) / float(flat.size(1))))
         if group["weight_decay"] > 0.0:

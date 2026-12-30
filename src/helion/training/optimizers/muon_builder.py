@@ -3,6 +3,7 @@
 import torch.nn as nn
 
 from helion.core.registry import OPTIMIZERS
+from helion.training.optimizers.fused_param_splits import FusedParamSplits
 from helion.training.optimizers.muon import Muon
 
 # Exclude embeddings, LM heads, low-rank ELR conditioning/gate heads, and MoE routers from
@@ -36,6 +37,7 @@ class MuonBuilder:
         adamw_lr: float = 3e-4,
         betas: tuple[float, float] = (0.9, 0.95),
         eps: float = 1e-8,
+        split_fused_projections: bool = True,
     ) -> None:
         """Validate and store Muon and auxiliary AdamW hyperparameters."""
         if lr <= 0.0 or adamw_lr <= 0.0:
@@ -47,6 +49,7 @@ class MuonBuilder:
         self.lr, self.momentum, self.nesterov = lr, momentum, nesterov
         self.ns_steps, self.weight_decay = ns_steps, weight_decay
         self.adamw_lr, self.betas, self.eps = adamw_lr, betas, eps
+        self.split_fused_projections = bool(split_fused_projections)
 
     def _is_muon_param(self, name: str, param: nn.Parameter) -> bool:
         """Route only hidden >=2D token-mixing weights to Muon (exclude heads, ELR, routers)."""
@@ -55,8 +58,9 @@ class MuonBuilder:
         low = name.lower()
         return not any(tag in low for tag in _NON_MUON_TAGS)
 
-    def build(self, model: nn.Module) -> Muon:
-        """Partition ``model`` parameters into Muon, AdamW-decay, and AdamW-no-decay groups."""
+    def _partition_params(
+        self, model: nn.Module
+    ) -> tuple[list[nn.Parameter], list[nn.Parameter], list[nn.Parameter]]:
         muon_params, decay_params, nodecay_params = [], [], []
         for name, param in model.named_parameters():
             if not param.requires_grad:
@@ -67,6 +71,11 @@ class MuonBuilder:
                 decay_params.append(param)
             else:
                 nodecay_params.append(param)
+        return muon_params, decay_params, nodecay_params
+
+    def build(self, model: nn.Module) -> Muon:
+        """Partition parameters (call after FP8/FSDP2 wrapping so split IDs match)."""
+        muon_params, decay_params, nodecay_params = self._partition_params(model)
         adamw_scale = self.adamw_lr / self.lr
         groups = []
         if muon_params:
@@ -89,8 +98,15 @@ class MuonBuilder:
             })
         if not groups:
             raise ValueError("Model has no trainable parameters for MuonBuilder.")
+        muon_ids = {id(p) for p in muon_params}
+        param_splits = (
+            {k: v for k, v in FusedParamSplits.discover(model).items() if k in muon_ids}
+            if self.split_fused_projections
+            else {}
+        )
         return Muon(
             groups, lr=self.lr, momentum=self.momentum, nesterov=self.nesterov,
             ns_steps=self.ns_steps, weight_decay=self.weight_decay,
             adamw_lr=self.adamw_lr, adamw_betas=self.betas, adamw_eps=self.eps,
+            param_splits=param_splits,
         )

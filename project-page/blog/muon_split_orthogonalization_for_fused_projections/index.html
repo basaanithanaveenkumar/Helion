@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Component-Wise Muon Orthogonalization for Fused QKV &amp; SwiGLU Projections · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/muon_split_orthogonalization_for_fused_projections.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Component-Wise Muon Orthogonalization for Fused QKV &amp; SwiGLU Projections</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Component-Wise Muon Orthogonalization for Fused QKV &amp; SwiGLU Projections" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-split-muon-works">How Split Muon Works</a></li><li><a href="#worked-example-exact-256-block-quantization-alignment">Worked Example: Exact 256-Block Quantization Alignment</a></li><li><a href="#verbatim-code-snippets">Verbatim Code Snippets</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Fusing attention <code>Q</code>, <code>K</code>, <code>V</code> into one <code>qkv_projection</code> matrix (<code>[5120, 3072]</code> on Helion 7B) and SwiGLU <code>gate</code> + <code>up</code> into one <code>gate_up</code> matrix (<code>[16384, 3072]</code>) speeds up forward and backward general matrix multiplies (<strong>GEMMs</strong>).</p>
+<p>However, when the <strong>Muon</strong> optimizer runs <strong>Newton-Schulz</strong> orthogonalization on those concatenated matrices, two subtle changes happen:</p>
+<ol>
+<li><strong>Cross-component mixing:</strong> <code>Q</code>, <code>K</code>, and <code>V</code> (or <code>gate</code> and <code>up</code>) share singular vectors during orthogonalization instead of orthogonalizing independently.</li>
+<li><strong>Inflated aspect-ratio scaling (<code>sqrt(max(1, out / in))</code>):</strong> The fused matrix is taller than its individual parts, which scales the step size up:</li>
+</ol>
+<table><thead><tr><th>Fused Weight (Helion 7B, <code>D = 3072</code>)</th><th>Unfused <code>scale_i</code></th><th>Joint Fused <code>scale</code></th><th>Difference</th></tr></thead><tbody>
+<tr><td><code>qkv_projection</code> (<code>Q: 3072</code>, <code>K: 1024</code>, <code>V: 1024</code>)</td><td><code>1.00 / 1.00 / 1.00</code></td><td><code>sqrt(5120 / 3072) = 1.29</code></td><td><strong><code>+29%</code> step size</strong></td></tr>
+<tr><td><code>gate_up</code> (<code>gate: 8192</code>, <code>up: 8192</code>)</td><td><code>sqrt(8192 / 3072) = 1.63</code></td><td><code>sqrt(16384 / 3072) = 2.31</code></td><td><strong><code>+41%</code> step size</strong></td></tr>
+</tbody></table>
+<h2 id="what">What</h2>
+<p>On branch <code>feat/muon-split-fused-orthogonalization</code> (kept as <strong>open PR #129</strong>, <strong>not</strong> merged into <code>main</code> so the live run keeps going undisturbed), we added <strong>component-wise split Muon orthogonalization</strong> for both full-precision <code>Muon</code> and <code>Muon8Bit</code>:</p>
+<ul>
+<li><strong><code>FusedParamSplits</code></strong> (<code>src/helion/training/optimizers/fused_param_splits.py</code>): automatically discovers all <code>112</code> fused weights on Helion 7B (<code>56</code> <code>qkv_projection</code> + <code>56</code> <code>gate_up</code>), including 8-bit floating-point (<strong>FP8</strong>) <code>Float8Linear</code> / <code>MXLinear</code> wrappers.</li>
+<li><strong><code>Muon8BitSplitKernels</code></strong> (<code>src/helion/training/optimizers/muon_8bit_split_kernels.py</code>): splits momentum updates along row boundaries, orthogonalizes each component independently with its exact unfused <code>scale_i</code> and <code>transposed</code> flag, packs scales into a 1D 32-bit floating-point (<strong>FP32</strong>) tensor for zero warmup recompiles, and compiles lazily on the graphics processing unit (<strong>GPU</strong>) keyed by <code>(splits, transposed_flags, block_size, nesterov, ns_steps)</code>.</li>
+<li><strong>100% checkpoint compatible:</strong> Zero change to <code>param_groups</code> (still 3 groups) or <code>optimizer.state_dict()</code> keys/shapes.</li>
+</ul>
+<hr>
+<h2 id="how-split-muon-works">How Split Muon Works</h2>
+<div class="mermaid">flowchart LR
+    G[&quot;Fused gate_up [16384, 3072]&quot;] --&gt; M[&quot;Update int8 momentum buffer&quot;]
+    M --&gt; S[&quot;Split rows: gate [8192, 3072] | up [8192, 3072]&quot;]
+    S --&gt; N1[&quot;Newton-Schulz(gate) * sqrt(8192/3072)&quot;]
+    S --&gt; N2[&quot;Newton-Schulz(up) * sqrt(8192/3072)&quot;]
+    N1 --&gt; C[&quot;Concatenate &amp; apply update&quot;]
+    N2 --&gt; C</div>
+<p><em>What to notice: Forward and backward still execute the fast fused GEMM. Only inside the optimizer step are the rows split for independent Newton-Schulz orthogonalization — matching unfused <code>Muon</code> and <code>Muon8Bit</code> mathematically.</em></p>
+<hr>
+<h2 id="worked-example-exact-256-block-quantization-alignment">Worked Example: Exact 256-Block Quantization Alignment</h2>
+<p>In <code>Muon8Bit</code>, the momentum buffer is quantized in flat 256-element <code>int8</code> blocks. On Helion 7B (<code>in_dim = 3,072</code>):</p>
+<ul>
+<li><code>3,072 / 256 = 12</code> exact blocks per row.</li>
+<li>Every row split boundary (<code>3,072 <em> 3,072</code>, <code>4,096 </em> 3,072</code>, <code>8,192 * 3,072</code>) lands on an <strong>exact 256-element block boundary</strong>.</li>
+<li>That means no quantization block ever straddles <code>Q</code>/<code>K</code>, <code>K</code>/<code>V</code>, or <code>gate</code>/<code>up</code> — producing exact parity with unfused <code>Muon8Bit</code>.</li>
+</ul>
+<hr>
+<h2 id="verbatim-code-snippets">Verbatim Code Snippets</h2>
+<h3>Auto-discovery of fused row splits (<code>src/helion/training/optimizers/fused_param_splits.py</code>)</h3>
+<pre><code>    @classmethod
+    def discover(cls, model: nn.Module) -&gt; dict[int, tuple[int, ...]]:
+        &quot;&quot;&quot;Return ``{id(weight): row_splits}`` for all fused QKV and SwiGLU projections.&quot;&quot;&quot;
+        splits: dict[int, tuple[int, ...]] = {}
+        for mod in model.modules():
+            if not bool(getattr(mod, &quot;use_fused_projections&quot;, False)):
+                continue
+            if hasattr(mod, &quot;qkv_projection&quot;):
+                cls._record_qkv(mod, splits)
+            if hasattr(mod, &quot;gate_up&quot;):
+                cls._record_gate_up(mod, splits)
+        return splits</code></pre>
+<h3>Independent per-slice Newton-Schulz (<code>src/helion/training/optimizers/muon_8bit_split_kernels.py</code>)</h3>
+<pre><code>        for idx, (chunk, tr) in enumerate(
+            zip(flat.split(splits, dim=0), transposed_flags, strict=True)
+        ):
+            ortho = _newton_schulz_static(chunk, ns_steps, tr)  # (s_i, in_dim)
+            scaled_orthos.append(scalars[3 + idx] * ortho)  # (s_i, in_dim)
+        delta = (-lr) * torch.cat(scaled_orthos, dim=0).view_as(param)  # (out_dim, in_dim)</code></pre>
+<hr>
+<h2 id="honest-limits">Honest Limits</h2>
+<ul>
+<li><strong>When <code>in_dim % block_size != 0</code>:</strong> A flat 256-element <code>int8</code> quantization block can straddle two component rows and share one scale (does not affect Helion 7B since <code>3,072 % 256 == 0</code>).</li>
+<li><strong>Build ordering:</strong> <code>MuonBuilder.build(model)</code> and <code>Muon8BitBuilder.build(model)</code> key splits by <code>id(param)</code> and must run <em>after</em> FP8 / FSDP2 wrapping (<code>Trainer.__init__</code> already does this).</li>
+<li><strong>Intentionally unmerged:</strong> Switching <code>split_fused_projections=True</code> changes the optimizer trajectory relative to joint fused orthogonalization (<code>+29%</code>/<code>+41%</code> scale change), so PR #129 is left open for clean A/B comparison before merging.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../loss_weighting_and_valid_token_averaging/">← Reference Loss Weighting and Valid-Token Averagi</a><a href="../orthogonality_loss_regularizer/">Soft Orthogonality Regularization in Helion →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>
