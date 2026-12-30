@@ -8,13 +8,7 @@ import torch
 from torch import Tensor
 from torch.optim import Optimizer
 
-from helion.training.optimizers.adamw_8bit import (
-    _dequantize_blockwise,
-    _dequantize_v_uint8,
-    _quantize_blockwise,
-    _quantize_v_uint8,
-)
-from helion.training.optimizers.muon import _zeropower_via_newton_schulz
+from helion.training.optimizers.muon_8bit_kernels import Muon8BitKernels
 
 
 class Muon8Bit(Optimizer):
@@ -33,6 +27,7 @@ class Muon8Bit(Optimizer):
         eps: float = 1e-8,
         block_size: int = 256,
         use_kahan: bool = False,
+        use_compile: bool = True,
     ) -> None:
         """Validate hyperparameters and initialize parameter groups."""
         if lr <= 0.0 or adamw_lr <= 0.0:
@@ -55,6 +50,8 @@ class Muon8Bit(Optimizer):
             "adamw_lr": adamw_lr, "betas": adamw_betas, "eps": eps,
             "block_size": block_size, "use_kahan": use_kahan,
         }
+        self._use_compile = bool(use_compile)
+        self._scalar_cache: dict[tuple[Any, ...], Tensor] = {}
         super().__init__(params, defaults)
 
     def _init_muon_state(self, param: Tensor, block_size: int, use_kahan: bool) -> dict[str, Any]:
@@ -99,31 +96,41 @@ class Muon8Bit(Optimizer):
             param.mul_(1.0 - lr * weight_decay)
         param.add_(delta.to(param.dtype))
 
-    def _muon_step(self, param: Tensor, group: dict[str, Any]) -> None:
+    def _cached_scalars(self, key: tuple[Any, ...], build_fn: Any) -> Tensor:
+        """Return per-step cached device scalar tensor for ``key``."""
+        if (cached := self._scalar_cache.get(key)) is not None:
+            return cached
+        tensor: Tensor = build_fn()
+        self._scalar_cache[key] = tensor
+        return tensor
+
+    def _muon_step(self, param: Tensor, group: dict[str, Any], group_idx: int = 0) -> None:
         """Update one >=2D matrix parameter using int8 momentum and Newton-Schulz."""
-        grad = param.grad
-        if grad is None:
+        if (grad := param.grad) is None:
             return
         block_size, use_kahan = group["block_size"], group["use_kahan"]
         state = self.state[param]
         if not state:
             state = self._init_muon_state(param, block_size, use_kahan)
             self.state[param] = state
-        grad_f = grad.detach().float()
-        buf = _dequantize_blockwise(state["buf_q"], state["buf_scale"], block_size)
-        buf = group["momentum"] * buf + grad_f
-        state["buf_q"], state["buf_scale"] = _quantize_blockwise(buf, block_size)
-        update = grad_f + group["momentum"] * buf if group["nesterov"] else buf
-        flat = update.view(update.size(0), -1)  # (out, in)
-        ortho = _zeropower_via_newton_schulz(flat, steps=group["ns_steps"]).view_as(param)
-        scale = math.sqrt(max(1.0, float(flat.size(0)) / float(flat.size(1))))
-        delta = -group["lr"] * scale * ortho.float()
-        self._apply_update(param, state, delta, group["lr"], group["weight_decay"], use_kahan)
+        out_dim, in_dim = param.size(0), param.numel() // param.size(0)
+        scale = math.sqrt(max(1.0, float(out_dim) / float(in_dim)))
+        scalars = self._cached_scalars(
+            ("m", param.device, group_idx, scale),
+            lambda: Muon8BitKernels.muon_scalars(group, scale, param.device),
+        )
+        args = (param, grad, state["buf_q"], state["buf_scale"], scalars,
+                block_size, bool(group["nesterov"]), int(group["ns_steps"]), out_dim > in_dim)
+        if use_kahan:
+            state["buf_q"], state["buf_scale"], delta = Muon8BitKernels.run_muon_step(self._use_compile, *args)  # noqa: E501
+            self._apply_update(param, state, delta, group["lr"], group["weight_decay"], True)
+            return
+        new_p, state["buf_q"], state["buf_scale"] = Muon8BitKernels.run_muon_apply(self._use_compile, *args)  # noqa: E501
+        param.copy_(new_p)
 
-    def _adamw_step(self, param: Tensor, group: dict[str, Any]) -> None:
+    def _adamw_step(self, param: Tensor, group: dict[str, Any], group_idx: int = 0) -> None:
         """Update one non-Muon parameter using int8 AdamW first and second moments."""
-        grad = param.grad
-        if grad is None:
+        if (grad := param.grad) is None:
             return
         block_size, use_kahan = group["block_size"], group["use_kahan"]
         state = self.state[param]
@@ -131,20 +138,18 @@ class Muon8Bit(Optimizer):
             state = self._init_adamw_state(param, block_size, use_kahan)
             self.state[param] = state
         state["step"] += 1
-        step = state["step"]
-        beta1, beta2 = group["betas"]
-        lr = group.get("lr", group["adamw_lr"])
-        grad_f = grad.detach().float()
-        exp_avg = _dequantize_blockwise(state["m_q"], state["m_scale"], block_size)
-        exp_avg_sq = _dequantize_v_uint8(state["v_q"], state["v_scale"], block_size)
-        exp_avg = beta1 * exp_avg + (1.0 - beta1) * grad_f
-        exp_avg_sq = beta2 * exp_avg_sq + (1.0 - beta2) * (grad_f * grad_f)
-        state["m_q"], state["m_scale"] = _quantize_blockwise(exp_avg, block_size)
-        state["v_q"], state["v_scale"] = _quantize_v_uint8(exp_avg_sq, block_size)
-        step_size = lr / (1.0 - beta1**step)
-        denom = exp_avg_sq.clamp_min(0.0).sqrt() / math.sqrt(1.0 - beta2**step) + group["eps"]
-        delta = -step_size * (exp_avg / denom)
-        self._apply_update(param, state, delta, lr, group["weight_decay"], use_kahan)
+        step_i = int(state["step"])
+        scalars = self._cached_scalars(
+            ("a", param.device, group_idx, step_i),
+            lambda: Muon8BitKernels.adamw_scalars(group, step_i, param.device),
+        )
+        st_args = (grad, state["m_q"], state["m_scale"], state["v_q"], state["v_scale"], scalars, block_size)  # noqa: E501
+        if use_kahan:
+            state["m_q"], state["m_scale"], state["v_q"], state["v_scale"], delta = Muon8BitKernels.run_adamw_step(self._use_compile, *st_args)  # noqa: E501
+            self._apply_update(param, state, delta, group.get("lr", group["adamw_lr"]), group["weight_decay"], True)  # noqa: E501
+            return
+        new_p, state["m_q"], state["m_scale"], state["v_q"], state["v_scale"] = Muon8BitKernels.run_adamw_apply(self._use_compile, param, *st_args)  # noqa: E501
+        param.copy_(new_p)
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         """Load optimizer state while preserving int8 buffers and un-truncated fp32 scales."""
@@ -179,11 +184,12 @@ class Muon8Bit(Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
-        for group in self.param_groups:
+        self._scalar_cache.clear()
+        for group_idx, group in enumerate(self.param_groups):
             use_muon = bool(group.get("use_muon", False))
             for param in group["params"]:
                 if use_muon and param.ndim >= 2:
-                    self._muon_step(param, group)
+                    self._muon_step(param, group, group_idx)
                 else:
-                    self._adamw_step(param, group)
+                    self._adamw_step(param, group, group_idx)
         return loss

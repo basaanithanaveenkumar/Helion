@@ -1,7 +1,9 @@
 """ELR loop-conditioned wrapper for a single bare sublayer."""
 
 from collections.abc import Callable
+from typing import Any
 
+import torch
 import torch.nn as nn
 from torch import Tensor
 
@@ -42,6 +44,24 @@ class LoopConditionedSublayer(nn.Module):
         # Normal-init low-rank matrices so the gated adapter receives immediate gradients.
         nn.init.normal_(self.down.weight, std=0.02)
         nn.init.normal_(self.up.weight, std=0.02)
+        self._pre_fn: Callable[[Tensor, Tensor], Tensor] = self._pre_modulate
+        self._post_fn: Callable[[Tensor, Tensor, Tensor], Tensor] = self._post_modulate
+
+    def _pre_modulate(self, normed: Tensor, cond: Tensor) -> Tensor:
+        """Apply AdaLN scale/shift and gated low-rank adapter to normalized tokens."""
+        h = (1.0 + self.scale(cond)) * normed + self.shift(cond)  # (B, T, D)
+        return h + self.up(self.gate(cond) * self.down(h))  # (B, T, D)
+
+    def _post_modulate(self, tokens: Tensor, op_out: Tensor, cond: Tensor) -> Tensor:
+        """Scale sublayer output by conditioning head and add residual."""
+        return tokens + (1.0 + self.out(cond)) * op_out  # (B, T, D)
+
+    def compile_modulation(self) -> None:
+        """Compile pure-tensor pre/post modulation in-place without tracing ``norm``/``fn``."""
+        pre_compiled: Any = torch.compile(self._pre_modulate)
+        post_compiled: Any = torch.compile(self._post_modulate)
+        self._pre_fn = pre_compiled
+        self._post_fn = post_compiled
 
     def forward(
         self,
@@ -51,7 +71,6 @@ class LoopConditionedSublayer(nn.Module):
         fn: Callable[[Tensor], Tensor],
     ) -> Tensor:
         """Normalize, modulate, adapt, run bare ``fn``, and apply conditioned residual."""
-        h = norm(tokens)  # (B, T, D)
-        h = (1.0 + self.scale(cond)) * h + self.shift(cond)  # (B, T, D)
-        h = h + self.up(self.gate(cond) * self.down(h))  # (B, T, D)
-        return tokens + (1.0 + self.out(cond)) * fn(h)  # (B, T, D)
+        normed = norm(tokens)  # (B, T, D)
+        h = self._pre_fn(normed, cond)  # (B, T, D)
+        return self._post_fn(tokens, fn(h), cond)  # (B, T, D)
