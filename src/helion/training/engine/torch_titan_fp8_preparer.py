@@ -77,6 +77,9 @@ class TorchTitanFp8Preparer:
             if isinstance(block, nn.ModuleList):
                 for idx, child in enumerate(block):
                     targets.append((f"{attr}.{idx}", child, is_core))
+            elif is_core and isinstance((inner := getattr(block, "block", None)), nn.Module):
+                # Compile inner ElrLoopRunner.block once so varying k never recompiles.
+                targets.append(("core.block", inner, True))
             else:
                 targets.append((attr, block, is_core))
         return targets

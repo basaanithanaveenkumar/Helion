@@ -75,3 +75,65 @@ def test_swiglu_dropout_validates_and_is_noop_in_eval() -> None:
     drop.eval()
     x = torch.randn(2, 4, 8)
     torch.testing.assert_close(drop(x), base(x))
+
+
+@pytest.mark.parametrize(
+    ("dtype", "atol", "rtol"),
+    [
+        (torch.float32, 1e-5, 1e-5),
+        (torch.bfloat16, 1e-2, 1e-2),
+    ],
+)
+def test_swiglu_fused_vs_unfused_forward_backward_and_param_parity(
+    dtype: torch.dtype,
+    atol: float,
+    rtol: float,
+) -> None:
+    """Fused gate_up SwiGLU matches unfused forward, backward, and exact parameter count."""
+    torch.manual_seed(423)
+    model_dim, hidden_dim = 16, 32
+    unfused = SwiGLU(
+        model_dim=model_dim, hidden_dim=hidden_dim, use_bias=True, use_fused_projections=False
+    ).to(dtype=dtype)
+    fused = SwiGLU(
+        model_dim=model_dim, hidden_dim=hidden_dim, use_bias=True, use_fused_projections=True
+    ).to(dtype=dtype)
+
+    assert hasattr(fused, "gate_up")
+    assert not hasattr(fused, "gate")
+    assert not hasattr(fused, "up")
+    assert sum(p.numel() for p in fused.parameters()) == sum(
+        p.numel() for p in unfused.parameters()
+    )
+
+    with torch.no_grad():
+        fused.gate_up.weight.copy_(torch.cat([unfused.gate.weight, unfused.up.weight], dim=0))
+        assert fused.gate_up.bias is not None
+        assert unfused.gate.bias is not None and unfused.up.bias is not None
+        fused.gate_up.bias.copy_(torch.cat([unfused.gate.bias, unfused.up.bias], dim=0))
+        fused.down.weight.copy_(unfused.down.weight)
+        assert fused.down.bias is not None and unfused.down.bias is not None
+        fused.down.bias.copy_(unfused.down.bias)
+
+    base_x = torch.randn(2, 6, model_dim, dtype=dtype)
+    x_unfused = base_x.clone().requires_grad_(True)
+    x_fused = base_x.clone().requires_grad_(True)
+
+    out_unfused = unfused(x_unfused)
+    out_fused = fused(x_fused)
+    torch.testing.assert_close(out_fused, out_unfused, atol=atol, rtol=rtol)
+
+    grad_out = torch.randn_like(out_unfused)
+    out_unfused.backward(grad_out)
+    out_fused.backward(grad_out)
+
+    assert x_fused.grad is not None and x_unfused.grad is not None
+    torch.testing.assert_close(x_fused.grad, x_unfused.grad, atol=atol, rtol=rtol)
+    assert fused.gate_up.weight.grad is not None
+    assert unfused.gate.weight.grad is not None and unfused.up.weight.grad is not None
+    expected_gu_grad = torch.cat([unfused.gate.weight.grad, unfused.up.weight.grad], dim=0)
+    torch.testing.assert_close(fused.gate_up.weight.grad, expected_gu_grad, atol=atol, rtol=rtol)
+    assert fused.down.weight.grad is not None and unfused.down.weight.grad is not None
+    torch.testing.assert_close(
+        fused.down.weight.grad, unfused.down.weight.grad, atol=atol, rtol=rtol
+    )

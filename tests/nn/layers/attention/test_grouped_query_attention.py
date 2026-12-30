@@ -299,3 +299,90 @@ def test_invalid_config_and_inputs_raise_value_error(
         valid(torch.randn(2, 5, 16), attention_mask=torch.zeros(2, 5))  # (B, T) float disallowed
     with pytest.raises(ValueError):
         valid(torch.randn(2, 5, 16), attention_mask=torch.zeros(2, 3, 5, 5))  # bad head count
+
+
+def test_gqa_fused_vs_unfused_forward_backward_and_param_parity() -> None:
+    """Fused QKV GQA matches unfused forward, backward, and parameter count with QK-Norm + RoPE."""
+    torch.manual_seed(109)
+    kwargs = {
+        "model_dim": 32,
+        "num_heads": 4,
+        "num_kv_heads": 2,
+        "is_causal": True,
+        "use_bias": True,
+        "use_qk_norm": True,
+        "use_rope": True,
+    }
+    unfused = GroupedQueryAttention(**kwargs, use_fused_projections=False)
+    fused = GroupedQueryAttention(**kwargs, use_fused_projections=True)
+
+    assert hasattr(fused, "qkv_projection")
+    assert not hasattr(fused, "query_projection")
+    assert sum(p.numel() for p in fused.parameters()) == sum(
+        p.numel() for p in unfused.parameters()
+    )
+
+    with torch.no_grad():
+        fused.qkv_projection.weight.copy_(
+            torch.cat(
+                [
+                    unfused.query_projection.weight,
+                    unfused.key_projection.weight,
+                    unfused.value_projection.weight,
+                ],
+                dim=0,
+            )
+        )
+        assert fused.qkv_projection.bias is not None
+        assert (
+            unfused.query_projection.bias is not None
+            and unfused.key_projection.bias is not None
+            and unfused.value_projection.bias is not None
+        )
+        fused.qkv_projection.bias.copy_(
+            torch.cat(
+                [
+                    unfused.query_projection.bias,
+                    unfused.key_projection.bias,
+                    unfused.value_projection.bias,
+                ],
+                dim=0,
+            )
+        )
+        fused.output_projection.load_state_dict(unfused.output_projection.state_dict())
+        assert fused.q_norm is not None and unfused.q_norm is not None
+        assert fused.k_norm is not None and unfused.k_norm is not None
+        fused.q_norm.load_state_dict(unfused.q_norm.state_dict())
+        fused.k_norm.load_state_dict(unfused.k_norm.state_dict())
+
+    base_x = torch.randn(2, 6, 32)
+    x_unfused = base_x.clone().requires_grad_(True)
+    x_fused = base_x.clone().requires_grad_(True)
+
+    out_unfused = unfused(x_unfused)["output"]
+    out_fused = fused(x_fused)["output"]
+    torch.testing.assert_close(out_fused, out_unfused, atol=1e-5, rtol=1e-5)
+
+    grad_out = torch.randn_like(out_unfused)
+    out_unfused.backward(grad_out)
+    out_fused.backward(grad_out)
+
+    assert x_fused.grad is not None and x_unfused.grad is not None
+    torch.testing.assert_close(x_fused.grad, x_unfused.grad, atol=1e-5, rtol=1e-5)
+    assert fused.qkv_projection.weight.grad is not None
+    assert (
+        unfused.query_projection.weight.grad is not None
+        and unfused.key_projection.weight.grad is not None
+        and unfused.value_projection.weight.grad is not None
+    )
+    expected_qkv_grad = torch.cat(
+        [
+            unfused.query_projection.weight.grad,
+            unfused.key_projection.weight.grad,
+            unfused.value_projection.weight.grad,
+        ],
+        dim=0,
+    )
+    torch.testing.assert_close(
+        fused.qkv_projection.weight.grad, expected_qkv_grad, atol=1e-5, rtol=1e-5
+    )

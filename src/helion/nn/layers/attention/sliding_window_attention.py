@@ -39,12 +39,14 @@ class SlidingWindowAttention(AttentionBase):
 
     num_kv_heads: int
     head_dim: int
+    kv_dim: int
     group_size: int
     window_size: int
     use_bias: bool
     use_qk_norm: bool
     use_rope: bool
     use_output_gate: bool
+    use_fused_projections: bool
 
     def __init__(
         self, model_dim: int, num_heads: int, num_kv_heads: int, window_size: int,
@@ -52,6 +54,7 @@ class SlidingWindowAttention(AttentionBase):
         use_qk_norm: bool = False, use_rope: bool = False, max_seq_len: int = 2048,
         rope_base: float = 10000.0, rope: RotaryEmbedding | None = None,
         use_output_gate: bool = False, flash_attention: str | bool = "auto",
+        use_fused_projections: bool = False,
     ) -> None:
         """Initialize projections and optional QK-Norm, shared RoPE, and sigmoid output gate."""
         super().__init__(model_dim=model_dim, num_heads=num_heads, dropout=dropout, is_causal=is_causal)  # noqa: E501
@@ -60,13 +63,18 @@ class SlidingWindowAttention(AttentionBase):
         if window_size < 1:
             raise ValueError(f"window_size must be >= 1, got {window_size}.")
         self.num_kv_heads, self.head_dim = num_kv_heads, model_dim // num_heads
+        self.kv_dim = num_kv_heads * self.head_dim
         self.group_size, self.window_size = num_heads // num_kv_heads, window_size
         self.use_bias, self.use_qk_norm = use_bias, use_qk_norm
         self.use_rope, self.use_output_gate = use_rope, use_output_gate
-        kv_dim = num_kv_heads * self.head_dim
-        self.query_projection = nn.Linear(model_dim, model_dim, bias=use_bias)
-        self.key_projection = nn.Linear(model_dim, kv_dim, bias=use_bias)
-        self.value_projection = nn.Linear(model_dim, kv_dim, bias=use_bias)
+        self.use_fused_projections = use_fused_projections
+        if use_fused_projections:
+            # Fuse Q, K, V into one GEMM [D -> D + 2*kv_dim] (exact math, fewer launches).
+            self.qkv_projection = nn.Linear(model_dim, model_dim + 2 * self.kv_dim, bias=use_bias)
+        else:
+            self.query_projection = nn.Linear(model_dim, model_dim, bias=use_bias)
+            self.key_projection = nn.Linear(model_dim, self.kv_dim, bias=use_bias)
+            self.value_projection = nn.Linear(model_dim, self.kv_dim, bias=use_bias)
         self.output_projection = nn.Linear(model_dim, model_dim, bias=use_bias)
         self.q_norm: RMSNorm | None = RMSNorm(self.head_dim) if use_qk_norm else None
         self.k_norm: RMSNorm | None = RMSNorm(self.head_dim) if use_qk_norm else None
@@ -107,9 +115,13 @@ class SlidingWindowAttention(AttentionBase):
         self, tokens: Tensor, position_offset: int = 0
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Project tokens to query and un-repeated key/value heads."""
-        q_raw = self.query_projection(tokens)  # (B, T, D)
-        k_raw = self.key_projection(tokens)  # (B, T, H_kv * d)
-        v_raw = self.value_projection(tokens)  # (B, T, H_kv * d)
+        if self.use_fused_projections:
+            qkv = self.qkv_projection(tokens)  # (B, T, D + 2*kv_dim)
+            q_raw, k_raw, v_raw = qkv.split((self.model_dim, self.kv_dim, self.kv_dim), dim=-1)
+        else:
+            q_raw = self.query_projection(tokens)  # (B, T, D)
+            k_raw = self.key_projection(tokens)  # (B, T, H_kv * d)
+            v_raw = self.value_projection(tokens)  # (B, T, H_kv * d)
         query = self._split_heads(q_raw, self.num_heads, self.head_dim)  # (B, H_q, T, d)
         key = self._split_heads(k_raw, self.num_kv_heads, self.head_dim)  # (B, H_kv, T, d)
         value = self._split_heads(v_raw, self.num_kv_heads, self.head_dim)  # (B, H_kv, T, d)

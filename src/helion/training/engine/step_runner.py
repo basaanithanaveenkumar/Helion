@@ -171,6 +171,23 @@ class StepRunner:
                 math.ceil(1.0 / frac),
             )
 
+    def _is_k1_warmup_step(self, step: int) -> bool:
+        """Return True when ``step`` is strictly in the ``k = 1`` warmup phase."""
+        if self.config.mixed_depth_mode == "phase_marker":
+            marker = Path(self.config.train_cache_dir) / "phase1.done"
+            return not self._phase2_started and not marker.is_file()
+        if self.config.mixed_depth_mode == "uniform":
+            return False
+        if self.config.mixed_depth_mode == "alternating":
+            return (((step - 1) // self.config.mixed_depth_phase_steps) % 2) == 0
+        if self.config.mixed_depth_warmup_steps is not None:
+            return step <= float(self.config.mixed_depth_warmup_steps)
+        if self.config.mixed_depth_warmup_fraction >= 1.0:
+            return True
+        if self.total_steps is not None:
+            return step <= self.total_steps * self.config.mixed_depth_warmup_fraction
+        return False
+
     def _select_num_loops(self, step: int) -> int | None:
         """Return active loop depth for mixed-depth training, or None when disabled."""
         if self.config.fixed_num_loops is not None and hasattr(self.model, "max_loops"):
@@ -190,23 +207,12 @@ class StepRunner:
                     step,
                     int(self.model.max_loops),
                 )
-        elif self.config.mixed_depth_mode == "uniform":
-            pass  # Always sample k uniformly from step 1 (no separate k=1 phase).
-        elif self.config.mixed_depth_mode == "alternating":
-            phase = ((step - 1) // self.config.mixed_depth_phase_steps) % 2
-            if phase == 0:
-                return 1
         elif self.config.mixed_depth_warmup_steps is not None:
             warmup_end = float(self.config.mixed_depth_warmup_steps)
-            if step <= warmup_end:
-                return 1
-        elif self.config.mixed_depth_warmup_fraction >= 1.0:
-            # Force pure k=1 even when total_steps is None (rolling cache, max_steps: null).
-            return 1
-        elif self.total_steps is not None:
+        elif self.total_steps is not None and self.config.mixed_depth_mode != "uniform":
             warmup_end = self.total_steps * self.config.mixed_depth_warmup_fraction
-            if step <= warmup_end:
-                return 1
+        if self._is_k1_warmup_step(step):
+            return 1
         k_max, p1 = int(self.model.max_loops), self.config.mixed_depth_k1_prob
         if self.config.mixed_depth_stage_steps > 0 and self.config.mixed_depth_mode == "warmup_then_sample":  # noqa: E501
             stage_idx = max(0, int(step - warmup_end - 1) // self.config.mixed_depth_stage_steps)
@@ -451,6 +457,9 @@ class StepRunner:
         """
         if self.config.fixed_num_loops is not None or sampled_k is None or num_micro < 1:
             return [sampled_k] * num_micro
+        # Keep every microbatch strictly at k=1 during warmup/phase-1 even with ensure_these_k.
+        if sampled_k == 1 and self._is_k1_warmup_step(step):
+            return [1] * num_micro
         required = self.config.ensure_these_k_everystep
         if required:
             k_max = int(getattr(self.model, "max_loops", sampled_k))

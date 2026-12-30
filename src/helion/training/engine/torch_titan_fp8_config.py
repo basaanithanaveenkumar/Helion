@@ -25,6 +25,8 @@ class TorchTitanFp8Config(BaseModel):
             "entry_modulation",
             "adaptive_delta",
             "elr_modulator",
+            "attn_cond",
+            "ffn_cond",
             "router",
         ]
     )

@@ -745,3 +745,35 @@ def test_step_runner_warns_zero_effect_when_accum_one_and_choices_none() -> None
     assert len(warnings) == 1
     assert "0 effect" in warnings[0]
     assert "grad_accum_steps=1" in warnings[0]
+
+
+def test_step_runner_warmup_then_sample_warmup_steps_forces_k1_then_samples() -> None:
+    """warmup_then_sample with mixed_depth_warmup_steps=5 forces k=1 on 1..5, samples on 6..10."""
+    model = _build_tiny_model()
+    model.max_loops = 8  # type: ignore[assignment]
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=10,
+        grad_accum_steps=4,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="warmup_then_sample",
+        mixed_depth_warmup_steps=5,
+        mixed_depth_loop_choices=[2, 4, 6, 8],
+        mixed_depth_k1_override_fraction=0.0,
+        ensure_these_k_everystep=[1],
+        seed=42,
+    )
+    runner = _make_runner(model, cfg)
+
+    for step in range(1, 6):
+        selected = runner._select_num_loops(step)
+        loops = [runner._microbatch_loops(step, idx, 4, selected) for idx in range(4)]
+        assert loops == [1, 1, 1, 1], f"step {step} expected [1, 1, 1, 1], got {loops}"
+
+    for step in range(6, 11):
+        selected = runner._select_num_loops(step)
+        loops = [runner._microbatch_loops(step, idx, 4, selected) for idx in range(4)]
+        assert 1 in loops, f"step {step} missing anchored k=1 in {loops}"
+        others = [k for k in loops if k != 1]
+        assert len(others) == 3, f"step {step} expected 3 non-k1 slots, got {loops}"
+        assert set(others).issubset({2, 4, 6, 8}), f"step {step} unexpected loops {loops}"
