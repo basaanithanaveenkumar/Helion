@@ -61,3 +61,20 @@ def test_causal_lm_head_use_norm_false_skips_internal_rms_norm() -> None:
     hidden = torch.randn(2, 4, 16)
     assert torch.equal(head(hidden), head.lm_head(hidden))
     torch.testing.assert_close(head(2.0 * hidden), 2.0 * head(hidden), atol=1e-6, rtol=1e-6)
+
+
+def test_causal_lm_head_weight_property_untied_and_tied_keeps_state_dict() -> None:
+    """CausalLmHead.weight exposes active parameter for both untied and tied modes."""
+    untied = CausalLmHead(model_dim=16, vocab_size=32)
+    assert untied.lm_head is not None
+    assert untied.weight is untied.lm_head.weight
+    assert isinstance(untied.weight, torch.nn.Parameter)
+    assert set(untied.state_dict().keys()) == {"final_norm.weight", "lm_head.weight"}
+
+    emb = TokenEmbedding(vocab_size=32, model_dim=16)
+    tied = CausalLmHead(model_dim=16, vocab_size=32, tie_weight=emb.weight)
+    assert tied.weight is emb.weight
+    assert isinstance(tied.weight, torch.nn.Parameter)
+    assert set(tied.state_dict().keys()) == {"final_norm.weight", "_tied_weight"}
+    assert "weight" not in untied.state_dict()
+    assert "weight" not in tied.state_dict()

@@ -49,7 +49,7 @@ class GraphModule(nn.Module):
         self._build_children(attach_hooks)
 
     def _shared_rope(self, type_name: str, kw: dict[str, Any]) -> RotaryEmbedding | None:
-        if type_name == "grouped_query_attention" and bool(kw.get("use_rope", False)):
+        if type_name in ("grouped_query_attention", "sliding_window_attention") and bool(kw.get("use_rope", False)):  # noqa: E501
             hdim = int(kw["model_dim"]) // int(kw["num_heads"])
         elif type_name == "multi_head_latent_attention":
             hdim = int(kw["qk_rope_head_dim"])
@@ -185,11 +185,27 @@ class GraphModule(nn.Module):
         return cond
 
     def forward(self, *args: Any, num_loops: int | None = None, cond: Tensor | None = None,
-                **inputs: Any) -> dict[str, Any]:
+                return_hidden: bool = False, **inputs: Any) -> dict[str, Any]:
         """Execute validated node graph in topological order and return declared outputs."""
         if self.level == "model":
             self.diagnostics.reset()
         env, elr_cond = self._bind_call_inputs(args, inputs), cond
+        skip_lm_head = (
+            return_hidden and self.level == "model" and bool(self.exec_order)
+            and self.exec_order[-1] == "lm_head" and hasattr(self, "lm_head")
+        )
+        if skip_lm_head:
+            for name in self.exec_order[:-1]:
+                elr_cond = self._run_node(name, env, num_loops=num_loops, cond=elr_cond)
+            lm_in = self.nodes_cfg["lm_head"]["inputs"]
+            hidden = env[lm_in.get("hidden_states", next(iter(lm_in.values())))]
+            fnorm = getattr(self.lm_head, "final_norm", None)
+            if fnorm is not None:
+                hidden = fnorm(hidden)
+            self.last_diagnostics = self.diagnostics.to_dict()
+            out = {n: env[o["from"]] for n, o in self.outputs_cfg.items() if o["from"] in env}
+            out["hidden_states"] = hidden
+            return out
         if cond is not None and hasattr(self, "elr_modulator"):
             self.elr_modulator.run_graph(self, env, cond, self._call_mod)  # type: ignore[operator]
         else:

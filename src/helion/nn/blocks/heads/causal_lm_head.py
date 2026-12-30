@@ -37,6 +37,14 @@ class CausalLmHead(nn.Module):
             None if tie_weight is not None else nn.Linear(model_dim, vocab_size, bias=False)
         )
 
+    @property
+    def weight(self) -> Tensor:
+        """Return active projection weight (tied or untied) for fused linear cross-entropy."""
+        if self._tied_weight is not None:
+            return self._tied_weight
+        assert self.lm_head is not None
+        return self.lm_head.weight
+
     def forward(self, hidden_states: Tensor) -> Tensor:
         """Return next-token logits of shape ``(B, T, vocab_size)``."""
         # Step 1: apply final RMSNorm unless already normalized by upstream OutputNorm.
