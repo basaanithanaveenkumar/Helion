@@ -1,5 +1,7 @@
 """Unit tests for ``HfRunSyncer``."""
 
+import json
+import os
 import time
 from pathlib import Path
 
@@ -104,3 +106,110 @@ def test_push_configs_async_returns_false_when_ineligible(tmp_path: Path) -> Non
         tmp_path,
         HfSyncConfig(enabled=True, repo_id="org/helion", allow_patterns=["latest.pt", "tb/**"]),
     ).push_configs_async()
+
+
+def _test_worker(
+    folder_str: str,
+    repo_id: str,
+    path_in_repo: str,
+    private: bool,
+    allow_patterns: list[str],
+) -> None:
+    """Picklable subprocess worker recording PID, CUDA env, and allow_patterns."""
+    payload = {
+        "pid": os.getpid(),
+        "cuda": os.environ.get("CUDA_VISIBLE_DEVICES"),
+        "patterns": allow_patterns,
+    }
+    (Path(folder_str) / "worker_result.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+
+
+def _failing_worker(
+    folder_str: str,
+    repo_id: str,
+    path_in_repo: str,
+    private: bool,
+    allow_patterns: list[str],
+) -> None:
+    """Picklable subprocess worker that exits with a non-zero status code."""
+    raise SystemExit(1)
+
+
+def test_push_once_spawns_separate_cpu_subprocess(tmp_path: Path) -> None:
+    """``push_once`` spawns a separate OS process with CUDA disabled and passes allow_patterns."""
+    cfg = HfSyncConfig(
+        enabled=True,
+        repo_id="org/helion",
+        allow_patterns=["latest.pt", "*.yaml"],
+    )
+    syncer = HfRunSyncer(tmp_path, cfg, worker_fn=_test_worker)
+    assert syncer.push_once() is True
+
+    result = json.loads((tmp_path / "worker_result.json").read_text(encoding="utf-8"))
+    assert result["pid"] != os.getpid()
+    assert result["cuda"] == ""
+    assert result["patterns"] == cfg.allow_patterns
+
+
+def test_push_configs_async_spawns_subprocess_with_yaml_only(tmp_path: Path) -> None:
+    """``push_configs_async`` spawns a real subprocess passing only ``['*.yaml']``."""
+    cfg = HfSyncConfig(
+        enabled=True,
+        repo_id="org/helion",
+        allow_patterns=["latest.pt", "*.yaml", "tb/**"],
+    )
+    syncer = HfRunSyncer(tmp_path, cfg, worker_fn=_test_worker)
+    assert syncer.push_configs_async() is True
+
+    result_path = tmp_path / "worker_result.json"
+    deadline = time.time() + 10.0
+    while not result_path.exists() and time.time() < deadline:
+        time.sleep(0.05)
+
+    assert result_path.exists()
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    assert result["pid"] != os.getpid()
+    assert result["patterns"] == ["*.yaml"]
+
+
+def test_push_once_returns_false_when_subprocess_fails(tmp_path: Path) -> None:
+    """``push_once`` returns False cleanly when the upload subprocess exits non-zero."""
+    cfg = HfSyncConfig(enabled=True, repo_id="org/helion")
+    syncer = HfRunSyncer(tmp_path, cfg, worker_fn=_failing_worker)
+    assert syncer.push_once() is False
+
+
+def _slow_worker(
+    folder_str: str,
+    repo_id: str,
+    path_in_repo: str,
+    private: bool,
+    allow_patterns: list[str],
+) -> None:
+    """Picklable subprocess worker that records its PID and sleeps for 30s."""
+    (Path(folder_str) / "slow_pid.txt").write_text(str(os.getpid()), encoding="utf-8")
+    time.sleep(30.0)
+
+
+def test_stop_terminates_active_subprocess_promptly(tmp_path: Path) -> None:
+    """``stop`` terminates an in-flight upload subprocess promptly without waiting 30s."""
+    cfg = HfSyncConfig(enabled=True, repo_id="org/helion")
+    syncer = HfRunSyncer(tmp_path, cfg, worker_fn=_slow_worker)
+    assert syncer.trigger_push() is True
+
+    pid_path = tmp_path / "slow_pid.txt"
+    deadline = time.time() + 10.0
+    while not pid_path.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert pid_path.exists()
+
+    start_time = time.monotonic()
+    syncer.stop(final_push=False, join_timeout=2.0)
+    elapsed = time.monotonic() - start_time
+
+    assert elapsed < 3.0
+    assert syncer._active_proc is None
+    assert syncer._thread is None
+    assert syncer._aux_threads == []

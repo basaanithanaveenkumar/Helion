@@ -1,10 +1,10 @@
-# Helion 7B MoE 17E (1+16) ELR Looped k=1..6 (15+30+15=60L symmetric G/W/L).
+# Helion 7B MoE 17E (1+16) ELR Looped k=1..6 (14+28+14=56L symmetric G/W/L).
 defaults:
   model_dim: 3072
   vocab_size: 65536
   max_seq_len: 8192
-  num_layers: 60
-  effective_depth: 90
+  num_layers: 56
+  effective_depth: 84
   positional_encoding:
     type: rope
     theta: 10000.0
@@ -106,7 +106,7 @@ blocks:
       type: swa_2048_dense
     - name: l1
       type: swa_1024_dense
-      stack: 4
+      stack: 3
     - name: w2
       type: swa_2048_dense
     - name: g1
@@ -143,7 +143,7 @@ blocks:
       type: swa_2048_core
     - name: l1
       type: swa_1024_core
-      stack: 4
+      stack: 3
       collect:
       - aux_loss
     - name: w2
@@ -176,13 +176,16 @@ blocks:
       type: swa_2048_core
     - name: l4
       type: swa_1024_core
-      stack: 5
+      stack: 3
       collect:
       - aux_loss
     - name: w8
       type: swa_2048_core
     - name: g4
       type: gqa_core
+      stack: 2
+      collect:
+      - aux_loss
     outputs:
       tokens:
         from: g4.tokens
@@ -202,7 +205,7 @@ blocks:
       l1_aux_loss:
         from: l1.aux_loss
         shape:
-        - 4
+        - 3
         dtype: floating
       w2_aux_loss:
         from: w2.aux_loss
@@ -253,7 +256,7 @@ blocks:
       l4_aux_loss:
         from: l4.aux_loss
         shape:
-        - 5
+        - 3
         dtype: floating
       w8_aux_loss:
         from: w8.aux_loss
@@ -261,7 +264,8 @@ blocks:
         dtype: floating
       g4_aux_loss:
         from: g4.aux_loss
-        shape: []
+        shape: 
+        - 2
         dtype: floating
   coda_block:
     inputs:
@@ -287,7 +291,7 @@ blocks:
       type: swa_2048_dense
     - name: l2
       type: swa_1024_dense
-      stack: 4
+      stack: 3
     - name: w4
       type: swa_2048_dense
     - name: g2
@@ -352,7 +356,7 @@ models:
       l1_aux_loss:
         from: core.l1_aux_loss
         shape:
-        - 4
+        - 3
         dtype: floating
       w2_aux_loss:
         from: core.w2_aux_loss
@@ -403,7 +407,7 @@ models:
       l4_aux_loss:
         from: core.l4_aux_loss
         shape:
-        - 5
+        - 3
         dtype: floating
       w8_aux_loss:
         from: core.w8_aux_loss
@@ -411,5 +415,6 @@ models:
         dtype: floating
       g4_aux_loss:
         from: core.g4_aux_loss
-        shape: []
+        shape: 
+        - 2
         dtype: floating

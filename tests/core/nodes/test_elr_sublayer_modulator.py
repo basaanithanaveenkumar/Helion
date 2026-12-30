@@ -168,7 +168,7 @@ def _has_finite_nonzero_grad(module: nn.Module) -> bool:
 
 
 def test_symmetric_gwl_elr_conditioning_and_adaptive_delta_end_to_end() -> None:
-    """Tiny CPU 15+30+15 symmetric G/W/L ELR model: counts, step-0 id, grads, k-distinction."""
+    """Tiny CPU 14+28+14 symmetric G/W/L ELR model: counts, step-0 id, grads, k-distinction."""
     from pathlib import Path
 
     import yaml
@@ -200,13 +200,13 @@ def test_symmetric_gwl_elr_conditioning_and_adaptive_delta_end_to_end() -> None:
     _, spec, blocks = SequentialModelExpander().expand(raw)
     model = GraphModule(spec, level="model", block_defs=blocks)
 
-    # (a) Exact ElrSublayerModulator counts: 0 / 30 / 15.
+    # (a) Exact ElrSublayerModulator counts: 0 / 28 / 14.
     assert isinstance(model.core, ElrLoopRunner)
     counts = tuple(
         sum(1 for m in stage.modules() if isinstance(m, ElrSublayerModulator))
         for stage in (model.prelude, model.core.block, model.coda)
     )
-    assert counts == (0, 30, 15)
+    assert counts == (0, 28, 14)
 
     # (b) Step-0 zero-init identity across k=1, 4, 8.
     tokens = torch.randint(0, 64, (2, 8))
