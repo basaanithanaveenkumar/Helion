@@ -8,26 +8,20 @@ import torch
 from torch import Tensor
 from torch.optim import Optimizer
 
+from helion.training.optimizers.fused_param_splits import FusedParamSplits
 from helion.training.optimizers.muon_8bit_kernels import Muon8BitKernels
+from helion.training.optimizers.muon_8bit_split_kernels import Muon8BitSplitKernels
 
 
 class Muon8Bit(Optimizer):
     """Muon with int8 quantized momentum and int8 AdamW moments for non-Muon parameters."""
 
     def __init__(
-        self,
-        params: Iterable[Any],
-        lr: float = 0.02,
-        momentum: float = 0.95,
-        nesterov: bool = True,
-        ns_steps: int = 5,
-        weight_decay: float = 0.01,
-        adamw_lr: float = 3e-4,
-        adamw_betas: tuple[float, float] = (0.9, 0.95),
-        eps: float = 1e-8,
-        block_size: int = 256,
-        use_kahan: bool = False,
-        use_compile: bool = True,
+        self, params: Iterable[Any], lr: float = 0.02, momentum: float = 0.95,
+        nesterov: bool = True, ns_steps: int = 5, weight_decay: float = 0.01,
+        adamw_lr: float = 3e-4, adamw_betas: tuple[float, float] = (0.9, 0.95),
+        eps: float = 1e-8, block_size: int = 256, use_kahan: bool = False,
+        use_compile: bool = True, param_splits: dict[int, tuple[int, ...]] | None = None,
     ) -> None:
         """Validate hyperparameters and initialize parameter groups."""
         if lr <= 0.0 or adamw_lr <= 0.0:
@@ -51,6 +45,7 @@ class Muon8Bit(Optimizer):
             "block_size": block_size, "use_kahan": use_kahan,
         }
         self._use_compile = bool(use_compile)
+        self._param_splits: dict[int, tuple[int, ...]] = dict(param_splits or {})
         self._scalar_cache: dict[tuple[Any, ...], Tensor] = {}
         super().__init__(params, defaults)
 
@@ -114,6 +109,16 @@ class Muon8Bit(Optimizer):
             state = self._init_muon_state(param, block_size, use_kahan)
             self.state[param] = state
         out_dim, in_dim = param.size(0), param.numel() // param.size(0)
+        if (splits := self._param_splits.get(id(param))) is not None:
+            valid = FusedParamSplits.validate(param, splits)
+            sc = self._cached_scalars(
+                ("ms", param.device, group_idx, valid, in_dim),
+                lambda: Muon8BitSplitKernels.split_scalars(group, valid, in_dim, param.device),
+            )
+            Muon8BitSplitKernels.execute(
+                self._use_compile, param, grad, state, sc, group, valid, in_dim, self._apply_update
+            )
+            return
         scale = math.sqrt(max(1.0, float(out_dim) / float(in_dim)))
         scalars = self._cached_scalars(
             ("m", param.device, group_idx, scale),

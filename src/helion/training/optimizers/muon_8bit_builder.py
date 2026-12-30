@@ -3,6 +3,7 @@
 import torch.nn as nn
 
 from helion.core.registry import OPTIMIZERS
+from helion.training.optimizers.fused_param_splits import FusedParamSplits
 from helion.training.optimizers.muon_8bit import Muon8Bit
 
 # Exclude embeddings, LM heads, low-rank ELR conditioning/gate heads, and MoE routers from
@@ -38,6 +39,7 @@ class Muon8BitBuilder:
         eps: float = 1e-8,
         block_size: int = 256,
         use_kahan: bool = False,
+        split_fused_projections: bool = True,
     ) -> None:
         """Validate and store 8-bit Muon and auxiliary 8-bit AdamW hyperparameters."""
         if lr <= 0.0 or adamw_lr <= 0.0:
@@ -50,6 +52,7 @@ class Muon8BitBuilder:
         self.ns_steps, self.weight_decay = ns_steps, weight_decay
         self.adamw_lr, self.betas, self.eps = adamw_lr, betas, eps
         self.block_size, self.use_kahan = block_size, use_kahan
+        self.split_fused_projections = bool(split_fused_projections)
 
     def _is_muon_param(self, name: str, param: nn.Parameter) -> bool:
         """Route only hidden >=2D token-mixing weights to Muon (exclude heads, ELR, routers)."""
@@ -59,7 +62,7 @@ class Muon8BitBuilder:
         return not any(tag in low for tag in _NON_MUON_TAGS)
 
     def build(self, model: nn.Module) -> Muon8Bit:
-        """Partition ``model`` parameters into Muon, AdamW-decay, and AdamW-no-decay groups."""
+        """Partition parameters (call after FP8/FSDP2 wrapping so split IDs match)."""
         muon_params, decay_params, nodecay_params = [], [], []
         for name, param in model.named_parameters():
             if not param.requires_grad:
@@ -90,9 +93,16 @@ class Muon8BitBuilder:
             groups.append({**adamw_common, "params": nodecay_params, "weight_decay": 0.0})
         if not groups:
             raise ValueError("Model has no trainable parameters for Muon8BitBuilder.")
+        muon_ids = {id(p) for p in muon_params}
+        param_splits = (
+            {k: v for k, v in FusedParamSplits.discover(model).items() if k in muon_ids}
+            if self.split_fused_projections
+            else {}
+        )
         return Muon8Bit(
             groups, lr=self.lr, momentum=self.momentum, nesterov=self.nesterov,
             ns_steps=self.ns_steps, weight_decay=self.weight_decay,
             adamw_lr=self.adamw_lr, adamw_betas=self.betas, eps=self.eps,
             block_size=self.block_size, use_kahan=self.use_kahan,
+            param_splits=param_splits,
         )
