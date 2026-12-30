@@ -4,6 +4,7 @@ import torch
 import torch.nn as nn
 from loguru import logger
 
+from helion.training.engine.compile_targets import CompileTargets
 from helion.training.engine.train_config import TrainConfig
 
 
@@ -12,28 +13,11 @@ class ModelPreparer:
 
     @staticmethod
     def _apply_compile(moved: nn.Module) -> None:
-        """Compile model stages in-place (preserving state_dict keys and dynamic loop counts)."""
-        targets: list[tuple[str, nn.Module]] = []
-        if hasattr(moved, "core"):
-            for name in ("prelude", "core", "coda"):
-                sub = getattr(moved, name, None)
-                if not isinstance(sub, nn.Module):
-                    continue
-                inner = getattr(sub, "block", None)
-                if name == "core" and isinstance(inner, nn.Module):
-                    targets.append(("core.block", inner))
-                else:
-                    targets.append((name, sub))
-        if not targets:
-            moved.compile()
-            logger.info("Compiled model root with torch.compile (in-place).")
+        """Compile attention/SwiGLU leaves in-place (state_dict keys and loop counts unchanged)."""
+        if CompileTargets.compile_leaves(moved) > 0:
             return
-        for _, sub in targets:
-            sub.compile()
-        logger.info(
-            "Compiled model targets {} with torch.compile (in-place).",
-            [name for name, _ in targets],
-        )
+        moved.compile()
+        logger.info("Compiled model root with torch.compile (in-place).")
 
     @staticmethod
     def prepare(model: nn.Module, config: TrainConfig, device: torch.device) -> nn.Module:

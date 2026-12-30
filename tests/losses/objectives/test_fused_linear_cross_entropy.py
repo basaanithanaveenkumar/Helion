@@ -140,28 +140,39 @@ def test_fused_linear_ce_cce_disables_itself_when_lse_is_not_differentiable() ->
 
 
 def test_fused_linear_ce_falls_back_when_cce_lacks_return_lse() -> None:
-    """Older CCE builds without ``return_lse`` fall back to the exact tiled path, not crash."""
+    """CCE builds without ``return_lse`` keep the CCE path and rebuild exact lse for z-loss."""
     torch.manual_seed(7)
     h = torch.randn(2, 5, 8, requires_grad=True)
     w = torch.randn(16, 8, requires_grad=True)
     labels = torch.randint(0, 16, (2, 5))
+    labels[0, 1] = -100
 
     def old_cce(e, c, y, ignore_index=-100, reduction="mean"):
         logits = F.linear(e, c).float()
         return F.cross_entropy(logits, y, ignore_index=ignore_index, reduction=reduction)
 
     crit = FusedLinearCrossEntropy(prefer_cce=True)
-    assert crit._forward_cce(old_cce, h, w, labels, z_loss_coeff=1e-5) is None
-    assert crit._cce_disabled is True
+    out = crit._forward_cce(old_cce, h, w, labels, z_loss_coeff=1e-3)
+    assert out is not None and crit._cce_disabled is False and crit._cce_has_lse is False
+
+    # Exact reference: tiled path computes CE and z-loss from the true logsumexp.
+    h_ref = h.detach().clone().requires_grad_(True)
+    w_ref = w.detach().clone().requires_grad_(True)
+    ref = FusedLinearCrossEntropy(prefer_cce=False)._forward_chunked(
+        h_ref, w_ref, labels, None, 1e-3
+    )
+    torch.testing.assert_close(out["loss"], ref["loss"], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(out["z_loss"], ref["z_loss"], atol=1e-6, rtol=1e-5)
+    (out["loss"] + out["z_loss"]).backward()
+    (ref["loss"] + ref["z_loss"]).backward()
+    torch.testing.assert_close(h.grad, h_ref.grad, atol=1e-5, rtol=1e-4)
+    torch.testing.assert_close(w.grad, w_ref.grad, atol=1e-5, rtol=1e-4)
 
     # Without z-loss, the same old build is used directly (no return_lse requested).
     crit_no_z = FusedLinearCrossEntropy(prefer_cce=True)
-    out = crit_no_z._forward_cce(old_cce, h, w, labels, z_loss_coeff=0.0)
-    assert out is not None and crit_no_z._cce_disabled is False
-    torch.testing.assert_close(
-        out["per_token_loss"], _reference_per_token(h, w, labels).detach(), atol=1e-5, rtol=1e-5
-    )
-    assert float(out["z_loss"]) == 0.0
+    out_no_z = crit_no_z._forward_cce(old_cce, h, w, labels, z_loss_coeff=0.0)
+    assert out_no_z is not None and crit_no_z._cce_has_lse is None
+    assert float(out_no_z["z_loss"]) == 0.0
 
 
 def test_fused_linear_ce_cce_reraises_unrelated_type_errors() -> None:

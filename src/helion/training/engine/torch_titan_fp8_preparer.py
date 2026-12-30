@@ -9,6 +9,7 @@ import torch
 import torch.nn as nn
 from loguru import logger
 
+from helion.training.engine.compile_targets import CompileTargets
 from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
 
 
@@ -88,15 +89,16 @@ class TorchTitanFp8Preparer:
     def _apply_regional_compile(
         cls, model: nn.Module, config: TorchTitanFp8Config
     ) -> int:
-        """Step 2: Compile each unique block once so varying ``num_loops`` never recompiles."""
+        """Step 2: Compile attention/SwiGLU leaves (FP8 casts fuse; checkpoints never recompile)."""
         if not config.regional_compile:
             return 0
-        count = 0
-        for name, block, _ in cls._find_block_containers(model):
-            block.compile()
-            count += 1
-            logger.debug("Enabled regional torch.compile on block '{}'", name)
-        logger.info("Enabled regional torch.compile on {} block(s).", count)
+        count = CompileTargets.compile_leaves(model)
+        if count == 0:
+            for name, block, _ in cls._find_block_containers(model):
+                block.compile()
+                count += 1
+                logger.debug("Enabled regional torch.compile on block '{}'", name)
+            logger.info("Enabled regional torch.compile on {} block(s).", count)
         return count
 
     @classmethod
