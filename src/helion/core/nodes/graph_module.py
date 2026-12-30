@@ -14,6 +14,7 @@ from helion.core.nodes.elr_loop_runner import ElrLoopRunner
 from helion.core.nodes.elr_sublayer_modulator import ElrSublayerModulator
 from helion.core.nodes.graph_diagnostics import GraphDiagnostics
 from helion.core.nodes.graph_validator import GraphValidator
+from helion.core.nodes.segment_checkpointer import SegmentCheckpointer
 from helion.core.ports.port_spec import PortSpec
 from helion.core.ports.port_validator import PortValidator
 from helion.core.registry import BLOCKS, LAYERS, MODELS
@@ -42,6 +43,8 @@ class GraphModule(nn.Module):
         self.rope_cache: _ROPE_CACHE_T = rope_cache if rope_cache is not None else {}
         self.diagnostics = diagnostics if diagnostics is not None else GraphDiagnostics()
         self.last_diagnostics: dict[str, Any] = {}
+        self._port_hook_handles: list[Any] = []
+        self._ckpt_override: bool | None = None
         self.exec_order = GraphValidator(self.block_defs).validate(spec, level, node_path)
         self.nodes_cfg, self.outputs_cfg = spec["nodes"], spec.get("outputs", {})
         self.input_ports = tuple(PortSpec(n, tuple(p["shape"]), p["dtype"], bool(p.get("optional", False))) for n, p in spec.get("inputs", {}).items())  # noqa: E501
@@ -58,13 +61,25 @@ class GraphModule(nn.Module):
         key = (hdim, int(kw.get("max_seq_len", 2048)), float(kw.get("rope_base", 10000.0)))
         return self.rope_cache.setdefault(key, RotaryEmbedding(*key))
 
+    def _maybe_attach_hooks(
+        self, mod: nn.Module, in_p: tuple[PortSpec, ...], out_p: tuple[PortSpec, ...],
+        child_path: str, attach_hooks: bool,
+    ) -> None:
+        if attach_hooks and (in_p or out_p):
+            self._port_hook_handles.extend(PortValidator.attach_hooks(mod, in_p, out_p, child_path))
+
     def _instantiate_one(
         self, cfg: dict[str, Any], child_path: str, attach_hooks: bool
     ) -> nn.Module:
         type_name = str(cfg["type"])
         kwargs = {k: v for k, v in cfg.items() if k not in _RESERVED}
         if type_name in self.block_defs:
-            sub_ckpt = bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
+            is_stage = self.level == "block" and self.spec.get("norm_position") is None
+            sub_ckpt = (
+                False
+                if is_stage
+                else bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
+            )
             sub_mod = GraphModule(
                 self.block_defs[type_name], level="block", node_path=child_path,
                 block_defs=self.block_defs, attach_hooks=attach_hooks,
@@ -72,8 +87,7 @@ class GraphModule(nn.Module):
                 checkpoint_every_n_layers=self.checkpoint_every_n_layers,
                 rope_cache=self.rope_cache, diagnostics=self.diagnostics,
             )
-            if attach_hooks and (sub_mod.input_ports or sub_mod.output_ports):
-                PortValidator.attach_hooks(sub_mod, sub_mod.input_ports, sub_mod.output_ports, child_path)  # noqa: E501
+            self._maybe_attach_hooks(sub_mod, sub_mod.input_ports, sub_mod.output_ports, child_path, attach_hooks)  # noqa: E501
             return sub_mod
         for reg in (BLOCKS, LAYERS, MODELS):
             if type_name in reg:
@@ -85,9 +99,9 @@ class GraphModule(nn.Module):
                 mod = reg.build({"type": type_name, **kwargs})
                 if (shared := self._shared_rope(type_name, kwargs)) is not None:
                     mod.rope = shared
-                in_p, out_p = getattr(mod, "input_ports", ()), getattr(mod, "output_ports", ())
-                if attach_hooks and (in_p or out_p):
-                    PortValidator.attach_hooks(mod, tuple(in_p), tuple(out_p), child_path)
+                in_p = tuple(getattr(mod, "input_ports", ()))
+                out_p = tuple(getattr(mod, "output_ports", ()))
+                self._maybe_attach_hooks(mod, in_p, out_p, child_path, attach_hooks)
                 return mod
         raise UnknownTypeError(f"{child_path}: unknown node type '{type_name}'.")
 
@@ -114,10 +128,32 @@ class GraphModule(nn.Module):
             self.add_module(name, child)
 
     def set_gradient_checkpointing(self, enabled: bool, every_n_layers: int = 1) -> None:
-        """Recursively configure activation checkpointing on nested GraphModules."""
+        """Configure single-level activation checkpointing on stage blocks (or self if flat)."""
+        every_n = max(1, int(every_n_layers))
+        stages: list[GraphModule] = []
         for mod in self.modules():
             if isinstance(mod, GraphModule):
-                mod.use_gradient_checkpointing, mod.checkpoint_every_n_layers = bool(enabled), max(1, int(every_n_layers))  # noqa: E501
+                mod.use_gradient_checkpointing = False
+                mod.checkpoint_every_n_layers = every_n
+                mod._ckpt_override = bool(enabled)
+                if SegmentCheckpointer.can_checkpoint(mod):
+                    stages.append(mod)
+        if stages:
+            for stage in stages:
+                stage.use_gradient_checkpointing = bool(enabled)
+        else:
+            self.use_gradient_checkpointing = bool(enabled)
+
+    def detach_port_hooks(self) -> int:
+        """Remove all attached PortValidator forward pre/post hooks across nested graphs."""
+        removed = 0
+        for mod in self.modules():
+            if isinstance(mod, GraphModule) and mod._port_hook_handles:
+                for handle in mod._port_hook_handles:
+                    handle.remove()
+                removed += len(mod._port_hook_handles)
+                mod._port_hook_handles.clear()
+        return removed
 
     def update_router_biases(self, expert_loads: list[Tensor], rate: float) -> None:
         """Delegate auxiliary-loss-free router bias updates to nested DeepSeekMoE modules."""
@@ -162,10 +198,22 @@ class GraphModule(nn.Module):
         return env
 
     def _run_node(self, name: str, env: dict[str, Any], num_loops: int | None = None,
-                  cond: Tensor | None = None) -> Tensor | None:
+                  cond: Tensor | None = None, allow_ckpt: bool = True) -> Tensor | None:
         cfg, child = self.nodes_cfg[name], getattr(self, name)
         call_kw = {p: env[r] for p, r in cfg.get("inputs", {}).items()}
-        use_ckpt = bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
+        if self._ckpt_override is not None:
+            use_ckpt = allow_ckpt and self.use_gradient_checkpointing
+        else:
+            child_handles = (
+                isinstance(child, GraphModule)
+                and child.use_gradient_checkpointing
+                and SegmentCheckpointer.can_checkpoint(child)
+            )
+            use_ckpt = (
+                allow_ckpt
+                and bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
+                and not child_handles
+            )
         if isinstance(child, ElrLoopRunner):
             raw, elr_cond = child(**call_kw, num_loops=num_loops, return_cond=True)
             self._store_outputs(name, child, raw, env)
@@ -185,7 +233,8 @@ class GraphModule(nn.Module):
         return cond
 
     def forward(self, *args: Any, num_loops: int | None = None, cond: Tensor | None = None,
-                return_hidden: bool = False, **inputs: Any) -> dict[str, Any]:
+                return_hidden: bool = False, skip_segment_ckpt: bool = False,
+                **inputs: Any) -> dict[str, Any]:
         """Execute validated node graph in topological order and return declared outputs."""
         if self.level == "model":
             self.diagnostics.reset()
@@ -207,10 +256,21 @@ class GraphModule(nn.Module):
             out["hidden_states"] = hidden
             return out
         if cond is not None and hasattr(self, "elr_modulator"):
-            self.elr_modulator.run_graph(self, env, cond, self._call_mod)  # type: ignore[operator]
+            self.elr_modulator.run_graph(self, env, cond, self._call_mod)  # type: ignore[operator, union-attr]  # noqa: E501
+        elif (
+            self.use_gradient_checkpointing
+            and not skip_segment_ckpt
+            and self.training
+            and torch.is_grad_enabled()
+            and SegmentCheckpointer.can_checkpoint(self)
+        ):
+            SegmentCheckpointer.run(self, env, elr_cond, self.checkpoint_every_n_layers)
         else:
             for name in self.exec_order:
-                elr_cond = self._run_node(name, env, num_loops=num_loops, cond=elr_cond)
+                elr_cond = self._run_node(
+                    name, env, num_loops=num_loops, cond=elr_cond,
+                    allow_ckpt=not skip_segment_ckpt,
+                )
         if self.level == "model":
             self.last_diagnostics = self.diagnostics.to_dict()
         return {n: env[o["from"]] for n, o in self.outputs_cfg.items()}

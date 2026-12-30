@@ -1,5 +1,6 @@
 """Periodic, latest, and best-metric checkpoint manager."""
 
+import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -36,6 +37,19 @@ class CheckpointManager:
         torch.save(payload, tmp)
         tmp.replace(target)
 
+    def _atomic_hardlink_or_save(
+        self, src: Path, target: Path, payload: dict[str, Any]
+    ) -> None:
+        """Atomically hardlink ``target`` to ``src``; fall back to full save on ``OSError``."""
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        try:
+            tmp.unlink(missing_ok=True)
+            os.link(src, tmp)
+            tmp.replace(target)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            self._atomic_save(payload, target)
+
     def save_step(
         self,
         step: int,
@@ -49,7 +63,7 @@ class CheckpointManager:
         step_path = self.ckpt_dir / f"step_{step:07d}.pt"
         latest_path = self.ckpt_dir / "latest.pt"
         self._atomic_save(payload, step_path)
-        self._atomic_save(payload, latest_path)
+        self._atomic_hardlink_or_save(step_path, latest_path, payload)
         if resolved_config is not None:
             cfg_path = self.ckpt_dir / "resolved_config.yaml"
             tmp_cfg = cfg_path.with_suffix(".yaml.tmp")

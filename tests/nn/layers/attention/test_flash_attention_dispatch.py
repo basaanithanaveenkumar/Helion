@@ -7,11 +7,13 @@ import pytest
 import torch
 from loguru import logger
 
+from helion.nn.layers.attention import flash_attention_dispatch as fad
 from helion.nn.layers.attention.flash_attention_dispatch import FlashAttentionDispatch
 
 
 def test_select_backend_cpu_uses_sdpa_and_runs_causal() -> None:
     """CPU always selects SDPA fallback and preserves (B, H, T, d) shape."""
+    fad._LOGGED_MESSAGES.clear()
     messages: list[str] = []
     hid = logger.add(messages.append, format="{message}")
     try:
@@ -49,6 +51,7 @@ def test_sdpa_bool_attn_mask_matches_causal() -> None:
 
 def test_swa_masked_sdpa_warns_once() -> None:
     """SWA masked fallback logs a warning once when standalone FA2/FA4 is unavailable."""
+    fad._LOGGED_MESSAGES.clear()
     messages: list[str] = []
     hid = logger.add(messages.append, format="{message}")
     try:

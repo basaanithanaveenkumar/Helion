@@ -1,6 +1,6 @@
 # Helion 7B Dense ELR Looped — k=1..8, single RTX PRO 6000 Blackwell (96 GB, SM120) FP8.
-# Uses fused QKV/SwiGLU projections, dynamic torchao FP8 (rowwise; or mxfp8 on SM120),
-# regional torch.compile after FP8 conversion, FA4 auto-dispatch, and 20k-step k=1 warmup.
+# Uses fused QKV/SwiGLU projections, native Blackwell MXFP8 (auto-fallback to rowwise),
+# regional torch.compile after FP8 conversion, FA4 auto-dispatch, and 10k-step k=1 warmup.
 pipeline:
   generate: {enabled: false}
   preprocess: {after: [generate]}
@@ -31,7 +31,7 @@ training:
   flash_attention: auto
   torch_titan_fp8:
     enabled: true
-    fp8_recipe: rowwise  # SM90+/SM120 safe default; switch to "mxfp8" if installed torchao supports it.
+    fp8_recipe: mxfp8  # Native Blackwell SM100+/SM120 MXFP8; auto-falls back to rowwise if unavailable.
     regional_compile: true
     use_fsdp2: false
     core_reshard_after_forward: false
@@ -62,12 +62,12 @@ training:
   fused_linear_ce: true
   use_gradient_checkpointing: true
   checkpoint_every_n_layers: 4
-  # Pure k=1 for the first 20,000 steps (~1.31B tokens / ~1.9% of 70B mix), then shuffled-bag [1] + [2,4,6,8].
+  # Pure k=1 for the first 10,000 steps (~655M tokens), then shuffled-bag [1] + [2,4,6,8].
   use_mixed_depth_loops: true
   fixed_num_loops: null
   mixed_depth_mode: warmup_then_sample
   mixed_depth_warmup_fraction: 0.0
-  mixed_depth_warmup_steps: 20000
+  mixed_depth_warmup_steps: 10000
   mixed_depth_k1_prob: null
   mixed_depth_k1_override_fraction: 0.0
   mixed_depth_loop_choices: [2, 4, 6, 8]
@@ -77,7 +77,8 @@ training:
   use_compile: false  # Regional compile is handled by torch_titan_fp8 after FP8 conversion.
   strict_grad_flow: false
   eval_every_steps: 8000
-  save_every_steps: 500
+  save_every_steps: 1000
+  histogram_every_steps: 0
   save_only_best: false
   hf_sync:
     enabled: true

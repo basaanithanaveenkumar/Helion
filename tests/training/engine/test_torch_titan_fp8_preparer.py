@@ -130,3 +130,150 @@ def test_regional_compile_uses_leaves_and_falls_back_to_blocks(
     monkeypatch.setattr(nn.Module, "compile", lambda self, *a, **k: compiled.append("x"))
     assert TorchTitanFp8Preparer._apply_regional_compile(_TinyLooped(), cfg) == 3
     assert len(compiled) == 3
+
+
+def test_mxfp8_recipe_uses_mx_linear_config_and_quantize_with_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fp8_recipe='mxfp8' calls MXLinearConfig.from_recipe_name('mxfp8_rceil') and quantize_."""
+    import sys
+    import types
+
+    calls: dict[str, object] = {}
+    seen_filter: dict[str, bool] = {}
+
+    class _FakeMXLinearConfig:
+        @classmethod
+        def from_recipe_name(cls, name: str) -> object:
+            calls["recipe_name"] = name
+            return ("fake_mx_cfg", name)
+
+    def _fake_quantize_(model: nn.Module, cfg: object, filter_fn=None) -> nn.Module:  # type: ignore[no-untyped-def]
+        calls["quantize_cfg"] = cfg
+        assert filter_fn is not None
+        for fqn, sub in model.named_modules():
+            if fqn:
+                seen_filter[fqn] = bool(filter_fn(sub, fqn))
+        return model
+
+    fake_mx_mod = types.ModuleType("torchao.prototype.mx_formats")
+    fake_mx_mod.MXLinearConfig = _FakeMXLinearConfig  # type: ignore[attr-defined]
+    fake_quant_mod = types.ModuleType("torchao.quantization")
+    fake_quant_mod.quantize_ = _fake_quantize_  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "torchao.prototype.mx_formats", fake_mx_mod)
+    monkeypatch.setitem(sys.modules, "torchao.quantization", fake_quant_mod)
+
+    model = _TinyLooped()
+    cfg = TorchTitanFp8Config(
+        enabled=True, fp8_recipe="mxfp8", regional_compile=False, use_fsdp2=False
+    )
+    TorchTitanFp8Preparer.prepare(model, cfg)
+
+    assert calls["recipe_name"] == "mxfp8_rceil"
+    assert calls["quantize_cfg"] == ("fake_mx_cfg", "mxfp8_rceil")
+    assert seen_filter["prelude.0"] is True
+    assert seen_filter["core.0"] is True
+    assert seen_filter["coda.0"] is True
+    assert seen_filter["embed"] is False
+    assert seen_filter["lm_head"] is False
+    assert seen_filter["adaptive_delta"] is False
+
+
+@pytest.mark.parametrize("failure_mode", ["import_error", "runtime_error", "pre_blackwell"])
+def test_mxfp8_falls_back_to_rowwise_float8_with_warning(
+    monkeypatch: pytest.MonkeyPatch, failure_mode: str
+) -> None:
+    """mxfp8 falls back to rowwise Float8Linear + WARNING on import/runtime error or <SM100."""
+    import sys
+    import types
+
+    import torch
+    from loguru import logger
+
+    warnings: list[str] = []
+    sink_id = logger.add(
+        lambda msg: warnings.append(msg.record["message"])
+        if msg.record["level"].name == "WARNING"
+        else None,
+        level="WARNING",
+    )
+
+    fallback_calls: list[dict[str, object]] = []
+
+    class _FakeFloat8Config:
+        @classmethod
+        def from_recipe_name(cls, name: str) -> object:
+            return ("float8_cfg", name)
+
+    def _fake_convert_to_float8_training(
+        model: nn.Module, *, config: object = None, module_filter_fn=None  # type: ignore[no-untyped-def]
+    ) -> nn.Module:
+        fallback_calls.append({"config": config, "filter_fn": module_filter_fn})
+        return model
+
+    fake_float8_mod = types.ModuleType("torchao.float8")
+    fake_float8_mod.Float8LinearConfig = _FakeFloat8Config  # type: ignore[attr-defined]
+    fake_float8_mod.convert_to_float8_training = _fake_convert_to_float8_training  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torchao.float8", fake_float8_mod)
+
+    if failure_mode == "import_error":
+        monkeypatch.setitem(sys.modules, "torchao.prototype.mx_formats", None)
+    elif failure_mode == "runtime_error":
+        fake_mx_mod = types.ModuleType("torchao.prototype.mx_formats")
+
+        class _BoomMXConfig:
+            @classmethod
+            def from_recipe_name(cls, name: str) -> object:
+                raise RuntimeError("unsupported mxfp8")
+
+        fake_mx_mod.MXLinearConfig = _BoomMXConfig  # type: ignore[attr-defined]
+        fake_quant_mod = types.ModuleType("torchao.quantization")
+        fake_quant_mod.quantize_ = lambda m, c, filter_fn=None: m  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "torchao.prototype.mx_formats", fake_mx_mod)
+        monkeypatch.setitem(sys.modules, "torchao.quantization", fake_quant_mod)
+    else:
+        # Simulate CUDA pre-Blackwell (SM90) device.
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (9, 0))
+
+    try:
+        model = _TinyLooped()
+        cfg = TorchTitanFp8Config(
+            enabled=True, fp8_recipe="mxfp8", regional_compile=False, use_fsdp2=False
+        )
+        TorchTitanFp8Preparer.prepare(model, cfg)
+    finally:
+        logger.remove(sink_id)
+
+    assert len(fallback_calls) == 1
+    assert fallback_calls[0]["config"] == ("float8_cfg", "rowwise")
+    assert len(warnings) >= 1
+    assert getattr(model, "_helion_fp8_recipe", None) == "rowwise"
+
+
+def test_should_convert_module_skips_already_converted_and_diagnostics_uses_effective_recipe(
+) -> None:
+    """Already-converted MXLinear/Float8Linear are skipped; audit logs effective recipe."""
+    import torch
+
+    from helion.training.engine.fp8_diagnostics import Fp8Diagnostics
+
+    class MXLinear(nn.Linear):
+        pass
+
+    class Float8Linear(nn.Linear):
+        pass
+
+    assert TorchTitanFp8Preparer.should_convert_module("core.0.proj", MXLinear(4, 4), []) is False
+    assert (
+        TorchTitanFp8Preparer.should_convert_module("core.0.proj", Float8Linear(4, 4), []) is False
+    )
+
+    toy = nn.Module()
+    toy.proj = Float8Linear(4, 4)
+    setattr(toy, "_helion_fp8_recipe", "rowwise")  # noqa: B010
+    audit = Fp8Diagnostics(
+        toy, TorchTitanFp8Config(enabled=True, fp8_recipe="mxfp8"), torch.device("cpu")
+    ).log_startup_audit()
+    assert audit["fp8_recipe"] == "rowwise"

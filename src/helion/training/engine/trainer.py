@@ -374,6 +374,14 @@ class Trainer:
                         f"(epochs_done={self._stream_epochs_done})."
                     )
                     break
+                if step == start_step + 1 and hasattr(self.model, "detach_port_hooks"):
+                    detached = int(self.model.detach_port_hooks())  # type: ignore[operator]
+                    if detached > 0:
+                        logger.info(
+                            "Detached {} PortValidator hooks after step {} contract check.",
+                            detached,
+                            step,
+                        )
                 if fp8_diag is not None and fp8_diag.is_active(step):
                     fp8_s = fp8_diag.inspect_step(
                         step, loss_val, batch_out, self.config.grad_clip_norm

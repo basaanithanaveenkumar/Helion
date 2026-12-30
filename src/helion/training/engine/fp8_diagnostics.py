@@ -50,7 +50,7 @@ class Fp8Diagnostics:
         for fqn, mod in self.model.named_modules():
             if not fqn:
                 continue
-            if type(mod).__name__ == "Float8Linear":
+            if type(mod).__name__ in ("Float8Linear", "MXLinear"):
                 self._fp8_modules.append((fqn, mod))
             elif isinstance(mod, nn.Linear):
                 self._kept_modules.append((fqn, mod))
@@ -77,8 +77,9 @@ class Fp8Diagnostics:
             fqn for fqn, _ in self._fp8_modules
             if self._matches_any(fqn, self.config.skip_module_patterns)
         ]
+        effective_recipe = str(getattr(self.model, "_helion_fp8_recipe", self.config.fp8_recipe))
         audit: dict[str, Any] = {
-            "device": dev_info, "fp8_recipe": self.config.fp8_recipe,
+            "device": dev_info, "fp8_recipe": effective_recipe,
             "regional_compile": self.config.regional_compile,
             "debug_steps": self.config.debug_steps,
             "fp8_linear_count": len(self._fp8_modules),
@@ -91,12 +92,15 @@ class Fp8Diagnostics:
         logger.info(
             "[FP8 Audit] device={} recipe={} regional_compile={} debug_steps={} "
             "converted={} kept={} dtypes={} sample_fp8={} sample_kept={}",
-            dev_info, self.config.fp8_recipe, self.config.regional_compile,
+            dev_info, effective_recipe, self.config.regional_compile,
             self.config.debug_steps, len(self._fp8_modules), len(self._kept_modules),
             dtypes, audit["sample_converted"], audit["sample_skipped"],
         )
         if self.config.enabled and not self._fp8_modules:
-            logger.error("[FP8 Audit] 0 Float8Linear modules found — FP8 conversion did not apply!")
+            logger.error(
+                "[FP8 Audit] 0 Float8Linear (or MXLinear) modules found — "
+                "FP8 conversion did not apply!"
+            )
         if bad:
             logger.error("[FP8 Audit] Sensitive module(s) converted to FP8: {}", bad[:8])
         return audit

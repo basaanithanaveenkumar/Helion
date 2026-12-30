@@ -223,3 +223,33 @@ def test_model_preparer_use_compile_plain_and_elr_graph_module() -> None:
         comp_k2 = compiled_elr(token_ids=tokens, num_loops=2)["logits"]
     torch.testing.assert_close(comp_k1, eager_k1, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(comp_k2, eager_k2, atol=1e-5, rtol=1e-5)
+
+
+def test_model_preparer_enables_tf32_only_on_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ModelPreparer enables TF32 + high matmul precision on CUDA, leaving CPU untouched."""
+    precision_calls: list[str] = []
+    monkeypatch.setattr(
+        torch, "set_float32_matmul_precision", lambda prec: precision_calls.append(prec)
+    )
+    orig_cuda_tf32 = torch.backends.cuda.matmul.allow_tf32
+    orig_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+
+    try:
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+
+        # CPU: must NOT call set_float32_matmul_precision or flip allow_tf32.
+        ModelPreparer.prepare(nn.Linear(4, 4), TrainConfig(precision="fp32"), torch.device("cpu"))
+        assert precision_calls == []
+        assert torch.backends.cuda.matmul.allow_tf32 is False
+        assert torch.backends.cudnn.allow_tf32 is False
+
+        # Mock nn.Module.to so CUDA device move succeeds on CPU-only test runners.
+        monkeypatch.setattr(nn.Module, "to", lambda self, *a, **k: self)
+        ModelPreparer.prepare(nn.Linear(4, 4), TrainConfig(precision="fp32"), torch.device("cuda"))
+        assert precision_calls == ["high"]
+        assert torch.backends.cuda.matmul.allow_tf32 is True
+        assert torch.backends.cudnn.allow_tf32 is True
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = orig_cuda_tf32
+        torch.backends.cudnn.allow_tf32 = orig_cudnn_tf32

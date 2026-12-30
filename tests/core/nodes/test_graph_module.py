@@ -327,3 +327,80 @@ def test_step_runner_fused_linear_ce_matches_unfused_on_tiny_elr_graph_module() 
     assert set(grads_fused.keys()) == set(grads_unfused.keys())
     for name in grads_unfused:
         torch.testing.assert_close(grads_fused[name], grads_unfused[name], atol=1e-5, rtol=1e-5)
+
+
+def test_graph_module_detach_port_hooks_removes_all_and_is_idempotent() -> None:
+    """detach_port_hooks() removes all pre/post hooks, is idempotent, and preserves output."""
+    torch.manual_seed(11)
+    spec = _tiny_model_spec(repeat=2, share_weights=False, use_moe_and_mtp=False)
+    gm = GraphModule(spec, block_defs=_tiny_block_defs(), attach_hooks=True)
+    gm.eval()
+
+    ids = torch.randint(0, 32, (2, 6), dtype=torch.int64)
+    with torch.no_grad():
+        out_before = gm(ids)["logits"]
+
+    removed_first = gm.detach_port_hooks()
+    assert removed_first > 0
+    for mod in gm.modules():
+        assert len(mod._forward_pre_hooks) == 0
+        assert len(mod._forward_hooks) == 0
+
+    removed_second = gm.detach_port_hooks()
+    assert removed_second == 0
+
+    with torch.no_grad():
+        out_after = gm(ids)["logits"]
+    torch.testing.assert_close(out_after, out_before)
+
+
+def test_trainer_keeps_port_hooks_during_step_1_and_detaches_after_step_1(tmp_path) -> None:
+    """Trainer validates step 1 with hooks active, then detaches all port hooks after step 1."""
+    from torch.utils.data import DataLoader, Dataset
+
+    from helion.training.engine.train_config import TrainConfig
+    from helion.training.engine.trainer import Trainer
+
+    class _TinyDataset(Dataset):
+        def __len__(self) -> int:
+            return 4
+
+        def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+            return {
+                "input_ids": torch.randint(0, 32, (6,), dtype=torch.int64),
+                "labels": torch.randint(0, 32, (6,), dtype=torch.int64),
+            }
+
+    torch.manual_seed(19)
+    gm = GraphModule(_tiny_model_spec(repeat=1), block_defs=_tiny_block_defs(), attach_hooks=True)
+    hook_counts_per_forward: list[int] = []
+    orig_forward = gm.forward
+
+    def _spy_forward(*args: Any, **kwargs: Any) -> Any:
+        total_hooks = sum(
+            len(m._forward_pre_hooks) + len(m._forward_hooks) for m in gm.modules()
+        )
+        hook_counts_per_forward.append(total_hooks)
+        return orig_forward(*args, **kwargs)
+
+    gm.forward = _spy_forward  # type: ignore[method-assign]
+
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=2,
+        grad_accum_steps=1,
+        eval_every_steps=100,
+        save_every_steps=100,
+        output_dir=str(tmp_path / "run_out"),
+        hf_sync={"enabled": False},
+    )
+    loader = DataLoader(_TinyDataset(), batch_size=2)
+    loader.last_wait_seconds = 0.0  # type: ignore[attr-defined]
+    loader.state_dict = lambda: {}  # type: ignore[attr-defined]
+    trainer = Trainer(cfg, gm, loader, device="cpu")
+    trainer.train()
+
+    assert len(hook_counts_per_forward) >= 2
+    assert hook_counts_per_forward[0] >= 8
+    assert hook_counts_per_forward[1] < hook_counts_per_forward[0]
+    assert gm.detach_port_hooks() == 0

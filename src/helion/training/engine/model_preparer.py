@@ -20,8 +20,18 @@ class ModelPreparer:
         logger.info("Compiled model root with torch.compile (in-place).")
 
     @staticmethod
+    def _configure_cuda_math(device: torch.device) -> None:
+        """Enable TF32 tensor-core math for remaining FP32 matmuls/convs on CUDA."""
+        if device.type != "cuda":
+            return
+        torch.set_float32_matmul_precision("high")
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    @staticmethod
     def prepare(model: nn.Module, config: TrainConfig, device: torch.device) -> nn.Module:
         """Return ``model`` configured on ``device`` according to ``config``."""
+        ModelPreparer._configure_cuda_math(device)
         if config.pure_bf16 and config.precision != "bf16":
             raise ValueError(
                 f"pure_bf16=True requires precision='bf16', got {config.precision!r}."
