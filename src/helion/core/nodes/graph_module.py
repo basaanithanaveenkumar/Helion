@@ -14,6 +14,7 @@ from helion.core.nodes.elr_loop_runner import ElrLoopRunner
 from helion.core.nodes.elr_sublayer_modulator import ElrSublayerModulator
 from helion.core.nodes.graph_diagnostics import GraphDiagnostics
 from helion.core.nodes.graph_validator import GraphValidator
+from helion.core.nodes.layer_loop_runner import LayerLoopRunner
 from helion.core.ports.port_spec import PortSpec
 from helion.core.ports.port_validator import PortValidator
 from helion.core.registry import BLOCKS, LAYERS, MODELS
@@ -103,6 +104,12 @@ class GraphModule(nn.Module):
                 self.max_loops, self.num_loops = runner.max_loops, runner.num_loops
                 active_elr = (runner.model_dim, runner.d_cond, runner.low_rank)
                 continue
+            if cfg.get("loop_mode") == "layer_loop":
+                block = self._instantiate_one(cfg, f"{self.node_path}.{name}.block", attach_hooks)
+                ll_runner = LayerLoopRunner.from_node_cfg(block, cfg, loop_n)
+                self.add_module(name, ll_runner)
+                self.max_loops, self.num_loops = ll_runner.max_loops, ll_runner.num_loops
+                continue
             if loop_n is not None or repeat <= 1:
                 child: nn.Module = self._instantiate_one(cfg, f"{self.node_path}.{name}", attach_hooks)  # noqa: E501
             elif bool(cfg.get("share_weights", False)):
@@ -111,6 +118,13 @@ class GraphModule(nn.Module):
                 child = nn.ModuleList([self._instantiate_one(cfg, f"{self.node_path}.{name}.{i}", attach_hooks) for i in range(repeat)])  # noqa: E501
             if name == "coda" and active_elr is not None:
                 ElrSublayerModulator.attach(child, *active_elr)
+            if isinstance(child, GraphModule) and hasattr(child, "max_loops"):
+                self.max_loops, self.num_loops = child.max_loops, child.num_loops
+            elif isinstance(child, nn.ModuleList):
+                for item in child:
+                    if isinstance(item, GraphModule) and hasattr(item, "max_loops"):
+                        self.max_loops, self.num_loops = item.max_loops, item.num_loops
+                        break
             self.add_module(name, child)
 
     def set_gradient_checkpointing(self, enabled: bool, every_n_layers: int = 1) -> None:
@@ -137,10 +151,13 @@ class GraphModule(nn.Module):
             env.update({f"{node_name}.{p.name}": v for p, v in zip(out_ports, raw, strict=True)})
 
     def _call_mod(
-        self, mod: nn.Module, kwargs: dict[str, Any], use_ckpt: bool, cond: Tensor | None = None
+        self, mod: nn.Module, kwargs: dict[str, Any], use_ckpt: bool, cond: Tensor | None = None,
+        num_loops: int | None = None,
     ) -> Any:
         if cond is not None and ElrSublayerModulator.is_modulated(mod):
             kwargs = {**kwargs, "cond": cond}
+        if num_loops is not None and isinstance(mod, GraphModule) and hasattr(mod, "max_loops"):
+            kwargs = {**kwargs, "num_loops": num_loops}
         if use_ckpt and self.training and torch.is_grad_enabled() and kwargs:
             keys, vals = tuple(kwargs.keys()), tuple(kwargs[k] for k in kwargs)
             raw = checkpoint(lambda *vs, m=mod, ks=keys: m(**dict(zip(ks, vs, strict=True))),
@@ -166,18 +183,22 @@ class GraphModule(nn.Module):
         cfg, child = self.nodes_cfg[name], getattr(self, name)
         call_kw = {p: env[r] for p, r in cfg.get("inputs", {}).items()}
         use_ckpt = bool(cfg.get("use_gradient_checkpointing", self.use_gradient_checkpointing))
+        if isinstance(child, LayerLoopRunner):
+            raw = child(**call_kw, num_loops=num_loops)
+            self._store_outputs(name, child, raw, env)
+            return cond
         if isinstance(child, ElrLoopRunner):
             raw, elr_cond = child(**call_kw, num_loops=num_loops, return_cond=True)
             self._store_outputs(name, child, raw, env)
             return elr_cond
         if not isinstance(child, nn.ModuleList) and cfg.get("loop") is None:
-            self._store_outputs(name, child, self._call_mod(child, call_kw, use_ckpt, cond), env)
+            self._store_outputs(name, child, self._call_mod(child, call_kw, use_ckpt, cond, num_loops), env)  # noqa: E501
             return cond
         iters = child if isinstance(child, nn.ModuleList) else [child] * int(cfg.get("loop", 0))
         collected: dict[str, list[Tensor]] = {p: [] for p in (cfg.get("collect") or ())}
         for idx, sub in enumerate(iters):
             do_ckpt = use_ckpt and (idx % self.checkpoint_every_n_layers == 0)
-            self._store_outputs(name, sub, self._call_mod(sub, call_kw, do_ckpt, cond), env)
+            self._store_outputs(name, sub, self._call_mod(sub, call_kw, do_ckpt, cond, num_loops), env)  # noqa: E501
             for port in collected:
                 collected[port].append(env[f"{name}.{port}"])
             call_kw = {k: env.get(f"{name}.{k}", v) for k, v in call_kw.items()}

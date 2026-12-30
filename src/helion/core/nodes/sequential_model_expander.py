@@ -10,6 +10,7 @@ from helion.core.errors.cycle_error import CycleError
 from helion.core.errors.unknown_type_error import UnknownTypeError
 from helion.core.nodes.elr_loop_runner import ElrLoopRunner
 from helion.core.nodes.layer_expander import LayerExpander
+from helion.core.nodes.layer_loop_runner import LayerLoopRunner
 from helion.core.registry import BLOCKS, LAYERS
 
 _VAR_EXACT = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
@@ -107,7 +108,10 @@ class SequentialModelExpander:
             raise ConfigSchemaError(f"{path}: 'stack' must be an integer >= 1.")
         if loop_n is not None and (not isinstance(loop_n, int) or loop_n < 1):
             raise ConfigSchemaError(f"{path}: 'loop' must be an integer >= 1.")
-        ElrLoopRunner.validate_config(entry, loop_n, path)
+        if entry.get("loop_mode") == "layer_loop":
+            LayerLoopRunner.validate_config(entry, loop_n, path)
+        else:
+            ElrLoopRunner.validate_config(entry, loop_n, path)
         return stack_n, loop_n
 
     def _expand_sequence(
@@ -139,7 +143,7 @@ class SequentialModelExpander:
             for k in ("stack", "loop", "loop_mode", "max_loops", "d_cond", "low_rank", "collect", "use_gradient_checkpointing", "entry_shift", "loop1_scale"):  # noqa: E501
                 if k in entry:
                     node[k] = entry[k]
-            if entry.get("loop_mode") == "elr" and "model_dim" in defs:
+            if entry.get("loop_mode") in ("elr", "layer_loop") and "model_dim" in defs:
                 node["elr_model_dim"] = int(defs["model_dim"])
             nodes[n_name] = node
             if out_port == "tokens" or n_type in b_defs:
