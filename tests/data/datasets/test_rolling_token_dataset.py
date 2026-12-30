@@ -188,3 +188,66 @@ def test_validate_budget_for_checkpoint_raises_or_passes() -> None:
         min_lookahead_shards=2,
         bytes_per_token=2,
     )
+
+
+def test_in_memory_manifest_cache_avoids_redundant_load_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading multiple batches across cached ready shards calls load_entries only once."""
+    producer = RollingProducer(
+        cache_dir=tmp_path,
+        budget_gb=0.01,
+        shard_tokens=10,
+        poll_seconds=0.002,
+        dtype="uint16",
+    )
+    producer.produce(sources=[_source_from_tokens(list(range(30)))], encode_fn=_encode_csv)
+
+    ds = RollingTokenDataset(
+        cache_dir=tmp_path,
+        seq_len=4,
+        batch_size=1,
+        poll_seconds=0.002,
+        dtype="uint16",
+    )
+
+    call_count = 0
+    original_load = ds.manifest.load_entries
+
+    def _counting_load() -> list[dict[str, object]]:
+        nonlocal call_count
+        call_count += 1
+        return original_load()
+
+    monkeypatch.setattr(ds.manifest, "load_entries", _counting_load)
+
+    for step in range(7):  # tokens [0, 28) across all 3 shards
+        batch = ds.batch(step)
+        assert batch.tolist() == [list(range(step * 4, (step + 1) * 4))]
+
+    assert call_count == 1
+
+
+def test_on_checkpoint_invalidates_evicted_shards_from_cache(tmp_path: Path) -> None:
+    """on_checkpoint removes evicted shards from the cache so re-reading raises RuntimeError."""
+    producer = RollingProducer(
+        cache_dir=tmp_path,
+        budget_gb=0.01,
+        shard_tokens=10,
+        poll_seconds=0.002,
+        dtype="uint16",
+    )
+    producer.produce(sources=[_source_from_tokens(list(range(30)))], encode_fn=_encode_csv)
+
+    ds = RollingTokenDataset(
+        cache_dir=tmp_path,
+        seq_len=4,
+        batch_size=1,
+        poll_seconds=0.002,
+        dtype="uint16",
+    )
+    assert ds.batch(0).tolist() == [[0, 1, 2, 3]]
+    assert ds.on_checkpoint(next_step=3) == 1  # cursor=12 -> evicts shard 0 [0, 10)
+
+    with pytest.raises(RuntimeError, match="evicted shard 0"):
+        ds.batch(0)

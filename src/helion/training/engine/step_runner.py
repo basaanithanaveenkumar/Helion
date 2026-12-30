@@ -248,8 +248,14 @@ class StepRunner:
     def _micro_step(
         self, batch: dict[str, Tensor], micro_weight: float, num_loops: int | None = None
     ) -> dict[str, Any]:
-        input_ids, labels = batch["input_ids"].to(self.device), batch["labels"].to(self.device)
-        mask = batch["loss_mask"].to(self.device) if "loss_mask" in batch else None
+        non_blocking = self.device.type == "cuda"
+        input_ids = batch["input_ids"].to(self.device, non_blocking=non_blocking)
+        labels = batch["labels"].to(self.device, non_blocking=non_blocking)
+        mask = (
+            batch["loss_mask"].to(self.device, non_blocking=non_blocking)
+            if "loss_mask" in batch
+            else None
+        )
         valid = (labels != -100).float() if mask is None else (labels != -100).float() * mask
         mtp_offsets, z_val, logits = None, None, None
         use_fused = self.config.fused_linear_ce and hasattr(self.model, "lm_head")

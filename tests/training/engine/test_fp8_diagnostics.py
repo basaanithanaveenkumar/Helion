@@ -226,3 +226,31 @@ def test_inspect_step_logs_sample_dead_layer_names_for_none_and_zero_grads() -> 
         diag.inspect_step(3, 2.0, batch_out, grad_clip_norm=1.0)
     warn_zero = [msg for lvl, msg in logs_zero if lvl == "WARNING"]
     assert any("fp8_zero_grad_frac=" in m and "sample=['proj']" in m for m in warn_zero)
+
+
+def test_inspect_step_logs_data_wait_seconds_default_and_explicit() -> None:
+    """[FP8 Debug] INFO line includes wait=0.00s by default and explicit data_wait_seconds."""
+    model = _ToyModel()
+    with torch.no_grad():
+        model.proj.weight.fill_(1.0)
+        model.proj.weight.grad = torch.full_like(model.proj.weight, 0.1)
+
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=5)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0)
+
+    with _capture_logs() as logs_default:
+        diag.inspect_step(1, 2.0, {"grad_norm": 1.0, "weight_norm": 2.0}, grad_clip_norm=1.0)
+    info_default = [msg for lvl, msg in logs_default if lvl == "INFO" and "[FP8 Debug " in msg]
+    assert len(info_default) == 1
+    assert "wait=0.00s" in info_default[0]
+
+    with _capture_logs() as logs_explicit:
+        diag.inspect_step(
+            2,
+            2.0,
+            {"grad_norm": 1.0, "weight_norm": 2.0, "data_wait_seconds": 1.25},
+            grad_clip_norm=1.0,
+        )
+    info_explicit = [msg for lvl, msg in logs_explicit if lvl == "INFO" and "[FP8 Debug " in msg]
+    assert len(info_explicit) == 1
+    assert "wait=1.25s" in info_explicit[0]

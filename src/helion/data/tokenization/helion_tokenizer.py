@@ -1,6 +1,7 @@
 """Thread-safe wrapper around ``tokenizers.Tokenizer`` enforcing Helion special-token safety."""
 
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,16 @@ class HelionTokenizer:
             self._backend.encode_special_tokens = not allow_special
             ids = list(self._backend.encode(text, add_special_tokens=False).ids)
         return ids
+
+    def encode_batch(self, texts: Sequence[str], allow_special: bool = False) -> list[list[int]]:
+        """Batch-encode ``texts`` via the multi-threaded Rust backend."""
+        if not texts:
+            return []
+        with self._lock:
+            # In HF tokenizers, encode_special_tokens=True forces special strings through BPE.
+            self._backend.encode_special_tokens = not allow_special
+            encodings = self._backend.encode_batch(list(texts), add_special_tokens=False)
+        return [list(enc.ids) for enc in encodings]
 
     def encode_special(self, name: str) -> int:
         """Return the exact integer ID for special token ``name``."""
