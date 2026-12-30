@@ -1,30 +1,26 @@
 # Config-driven 3-tier staggered metric selection for Helion pretraining.
 # Every metric is registered in METRICS and explicitly declares console vs TensorBoard logging.
-# Tier 1 (every 10 steps): hot-loop heartbeat.
+# Tier 1 (every 25 steps): core pretraining quality (CE Loss, PPL, BPB).
 # Tier 2 (every 200-500 steps): internal stability & quantization probes.
 # Conditional tags (every 100-250 steps): MoE / MTP / loop stats.
 metrics:
-  # --- Tier 1: Training Losses & Quality (every 50 steps) ---
+  # --- Tier 1: Core Pretraining Quality (every 25 steps: CE Loss, PPL, BPB) ---
   - type: loss_ce
     log_console: true
     log_tensorboard: true
-    every_n_steps: 50
-  - type: next_token_error_rate
-    log_console: true
-    log_tensorboard: true
-    every_n_steps: 50
+    every_n_steps: 25
   - type: perplexity
     log_console: true
     log_tensorboard: true
-    every_n_steps: 50
+    every_n_steps: 25
   - type: perplexity_by_loop
     log_console: true
     log_tensorboard: true
-    every_n_steps: 50
+    every_n_steps: 25
   - type: bits_per_byte
     log_console: true
     log_tensorboard: true
-    every_n_steps: 50
+    every_n_steps: 25
   - type: learning_rate
     log_console: true
     log_tensorboard: true

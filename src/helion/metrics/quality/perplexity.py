@@ -26,10 +26,13 @@ class Perplexity(Metric):
         self._total_weight = 0.0
 
     def update(self, batch_outputs: dict[str, Any]) -> None:
-        """Accumulate scalar ``loss`` weighted by optional ``num_tokens``."""
-        if "loss" not in batch_outputs or batch_outputs["loss"] is None:
+        """Accumulate cross-entropy ``main_loss`` (fallback ``loss``) weighted by ``num_tokens``."""
+        raw_loss = batch_outputs.get("main_loss")
+        if raw_loss is None:
+            raw_loss = batch_outputs.get("loss")
+        if raw_loss is None:
             return
-        loss_val = _as_float(batch_outputs["loss"])
+        loss_val = _as_float(raw_loss)
         if not math.isfinite(loss_val):
             return
         weight = _as_float(batch_outputs.get("num_tokens", 1.0))

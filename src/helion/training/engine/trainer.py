@@ -149,9 +149,9 @@ class Trainer:
     def _default_metric_suite(self, path: str) -> MetricSuite:
         if (cfg_path := Path(path)).is_file():
             return MetricSuite.from_yaml(cfg_path)
-        defaults = [("bits_per_byte", True), ("perplexity", False),
-                    ("next_token_error_rate", False), ("gradient_norm", True),
-                    ("non_finite_count", True), ("throughput", True), ("peak_memory", True)]
+        defaults = [("loss_ce", True), ("bits_per_byte", True), ("perplexity", True),
+                    ("gradient_norm", True), ("non_finite_count", True),
+                    ("throughput", True), ("peak_memory", True)]
         return MetricSuite([
             {"type": n, "log_console": c, "log_tensorboard": True} for n, c in defaults
         ])

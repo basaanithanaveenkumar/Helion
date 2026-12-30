@@ -57,3 +57,48 @@ def test_bpb_reset_clears_accumulators() -> None:
     assert metric.compute()["bits_per_byte"] == pytest.approx(2.0, rel=1e-6)
     metric.reset()
     assert metric.compute() == {}
+
+
+def test_bpb_end_to_end_with_rolling_batch_loader_num_bytes(tmp_path) -> None:
+    """Exact BPB formula sum(L_nats) / (bytes * ln(2)) using RollingBatchLoader num_bytes."""
+    from collections.abc import Iterable
+    from pathlib import Path
+
+    from helion.data.datasets.rolling_token_dataset import RollingTokenDataset
+    from helion.data.loaders.rolling_batch_loader import RollingBatchLoader
+    from helion.data.packing.rolling_producer import RollingProducer
+
+    cache_dir = Path(tmp_path)
+    tokens = list(range(20))
+
+    def _source(_temp_dir: Path) -> Iterable[str]:
+        yield ",".join(str(t) for t in tokens)
+
+    producer = RollingProducer(
+        cache_dir=cache_dir,
+        budget_gb=0.01,
+        shard_tokens=10,
+        poll_seconds=0.002,
+        dtype="uint16",
+    )
+    producer.produce(sources=[_source], encode_fn=lambda doc: [int(x) for x in doc.split(",")])
+
+    byte_lut = torch.tensor([(i % 5) + 1 for i in range(32)], dtype=torch.int64)
+    dataset = RollingTokenDataset(
+        cache_dir=cache_dir,
+        seq_len=5,
+        batch_size=2,
+        poll_seconds=0.002,
+        dtype="uint16",
+    )
+    loader = RollingBatchLoader(dataset, prefetch_batches=0, token_byte_lengths=byte_lut)
+
+    metric = BitsPerByte()
+    nll_per_batch = [12.5, 19.25]
+    total_bytes = 0
+    for batch, nll in zip(loader, nll_per_batch, strict=True):
+        total_bytes += int(batch["num_bytes"].sum().item())
+        metric.update({"total_nll": nll, "num_bytes": batch["num_bytes"]})
+
+    expected_bpb = sum(nll_per_batch) / (total_bytes * math.log(2.0))
+    assert metric.compute()["bits_per_byte"] == pytest.approx(expected_bpb, rel=1e-6)

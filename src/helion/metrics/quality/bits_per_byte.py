@@ -31,12 +31,15 @@ class BitsPerByte(Metric):
             return
         if "total_nll" in batch_outputs and batch_outputs["total_nll"] is not None:
             nll = _as_float(batch_outputs["total_nll"])
-        elif "loss" in batch_outputs and batch_outputs["loss"] is not None:
-            loss_val = _as_float(batch_outputs["loss"])
+        else:
+            raw_loss = batch_outputs.get("main_loss")
+            if raw_loss is None:
+                raw_loss = batch_outputs.get("loss")
+            if raw_loss is None:
+                return
+            loss_val = _as_float(raw_loss)
             num_tokens = _as_float(batch_outputs.get("num_tokens", 1.0))
             nll = loss_val * num_tokens
-        else:
-            return
         if not math.isfinite(nll):
             return
         self._total_nll += nll

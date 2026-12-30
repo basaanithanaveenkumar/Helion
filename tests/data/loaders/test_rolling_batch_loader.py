@@ -96,3 +96,73 @@ def test_eviction_happens_only_on_checkpoint_and_state_resumes(tmp_path: Path) -
     assert torch.equal(next_batch["input_ids"], expected)
     with pytest.raises(ValueError, match="epoch"):
         resumed.set_epoch(-1)
+
+
+@pytest.mark.parametrize("prefetch_batches", [0, 2])
+def test_rolling_batch_loader_emits_num_bytes_when_lut_provided(
+    tmp_path: Path,
+    prefetch_batches: int,
+) -> None:
+    """Loader emits (B,) num_bytes matching byte_lut[labels] in sync and async modes."""
+    target_seq_len = 4
+    batch_size = 2
+    tokens = list(range(20))
+    _produce_tokens(tmp_path, tokens, shard_tokens=8)
+
+    byte_lut = torch.tensor([(i % 7) + 1 for i in range(32)], dtype=torch.int64)
+    dataset = RollingTokenDataset(
+        cache_dir=tmp_path,
+        seq_len=target_seq_len + 1,
+        batch_size=batch_size,
+        poll_seconds=0.002,
+        dtype="uint16",
+    )
+    loader = RollingBatchLoader(
+        dataset,
+        prefetch_batches=prefetch_batches,
+        token_byte_lengths=byte_lut,
+    )
+    batches = list(loader)
+    assert len(batches) == 2
+    for batch in batches:
+        assert "num_bytes" in batch
+        assert batch["num_bytes"].shape == (batch_size,)
+        expected_bytes = byte_lut[batch["labels"]].sum(dim=-1)
+        assert torch.equal(batch["num_bytes"], expected_bytes)
+
+
+def test_rolling_batch_loader_omits_num_bytes_by_default_and_handles_negative_labels(
+    tmp_path: Path,
+) -> None:
+    """Default token_byte_lengths=None omits num_bytes; negative labels contribute 0 bytes."""
+    _produce_tokens(tmp_path, list(range(10)), shard_tokens=10)
+    dataset = RollingTokenDataset(
+        cache_dir=tmp_path,
+        seq_len=5,
+        batch_size=2,
+        poll_seconds=0.002,
+        dtype="uint16",
+    )
+    default_batch = next(iter(RollingBatchLoader(dataset)))
+    assert "num_bytes" not in default_batch
+
+    class _NegativeLabelDataset:
+        seq_len = 5
+        stall_s = 0.0
+
+        def batch(self, step: int) -> torch.Tensor:
+            if step == 0:
+                return torch.tensor([[1, 2, -100, 3, -1], [4, -100, 5, 6, 7]], dtype=torch.int64)
+            raise EOFError
+
+    byte_lut = torch.tensor([0, 1, 2, 3, 4, 5, 6, 7], dtype=torch.int64)
+    loader = RollingBatchLoader(
+        _NegativeLabelDataset(),  # type: ignore[arg-type]
+        prefetch_batches=0,
+        token_byte_lengths=byte_lut,
+    )
+    batch = next(iter(loader))
+    assert batch["num_bytes"].shape == (2,)
+    # Row 0 labels: [2, -100, 3, -1] -> 2 + 0 + 3 + 0 = 5
+    # Row 1 labels: [-100, 5, 6, 7] -> 0 + 5 + 6 + 7 = 18
+    assert torch.equal(batch["num_bytes"], torch.tensor([5, 18], dtype=batch["num_bytes"].dtype))

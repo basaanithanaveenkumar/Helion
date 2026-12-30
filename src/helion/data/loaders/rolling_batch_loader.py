@@ -5,9 +5,10 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
+import torch
 from torch import Tensor
 
 from helion.core.registry import LOADERS
@@ -28,6 +29,7 @@ class RollingBatchLoader:
         dataset: RollingTokenDataset,
         prefetch_batches: int = 8,
         pin_memory: bool = False,
+        token_byte_lengths: Sequence[int] | Tensor | None = None,
     ) -> None:
         """Bind a ``RollingTokenDataset`` configured with ``seq_len = target_seq_len + 1``."""
         if dataset.seq_len < 2:
@@ -40,6 +42,11 @@ class RollingBatchLoader:
         self.dataset = dataset
         self.prefetch_batches = int(prefetch_batches)
         self.pin_memory = bool(pin_memory)
+        self._byte_lut: Tensor | None = (
+            torch.as_tensor(token_byte_lengths, dtype=torch.long).detach().cpu()
+            if token_byte_lengths is not None
+            else None
+        )
         self._epoch = 0
         self._step = 0
         self.last_wait_seconds = 0.0
@@ -84,13 +91,18 @@ class RollingBatchLoader:
         self._thread = None
 
     def _prepare_batch(self, tokens: Tensor) -> dict[str, Tensor]:
-        """Slice shifted ``input_ids``/``labels`` and optionally pin them for async H2D copy."""
+        """Slice shifted ``input_ids``/``labels``, optional exact ``num_bytes``, and pin."""
         input_ids = tokens[:, :-1].contiguous()  # (B, T)
         labels = tokens[:, 1:].contiguous()  # (B, T)
-        if self.pin_memory:
-            input_ids = input_ids.pin_memory()
-            labels = labels.pin_memory()
-        return {"input_ids": input_ids, "labels": labels}
+        batch: dict[str, Tensor] = {
+            "input_ids": input_ids.pin_memory() if self.pin_memory else input_ids,
+            "labels": labels.pin_memory() if self.pin_memory else labels,
+        }
+        if self._byte_lut is not None and self._byte_lut.numel() > 0:
+            safe_ids = labels.clamp(min=0, max=self._byte_lut.numel() - 1)  # (B, T)
+            num_bytes = self._byte_lut[safe_ids].masked_fill(labels < 0, 0).sum(dim=-1)  # (B,)
+            batch["num_bytes"] = num_bytes.pin_memory() if self.pin_memory else num_bytes
+        return batch
 
     def _iter_sync(self) -> Iterator[dict[str, Tensor]]:
         """Synchronously read batches on the caller thread until EOF."""

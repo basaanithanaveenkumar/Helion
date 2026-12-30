@@ -132,3 +132,33 @@ def test_encode_batch_matches_encode_for_both_special_modes_and_empty(
         expected = [trained_tokenizer.encode(t, allow_special=allow_special) for t in texts]
         actual = trained_tokenizer.encode_batch(texts, allow_special=allow_special)
         assert actual == expected
+
+
+def test_token_byte_lengths_super_bpe_64k_utf8_exactness() -> None:
+    """token_byte_lengths() matches vocab_size, zeros specials, and sums to exact UTF-8 bytes."""
+    tok_path = Path("artifacts/tokenizer/super_bpe_64k/tokenizer.json")
+    assert tok_path.is_file(), f"Missing tokenizer artifact: {tok_path}"
+    tok = HelionTokenizer.load(tok_path)
+    byte_lut = tok.token_byte_lengths()
+
+    assert len(byte_lut) == tok.vocab_size
+    for special in tok.special_tokens.all_tokens:
+        tid = tok.special_tokens.id_of(special)
+        assert byte_lut[tid] == 0, f"Expected 0 bytes for special token {special!r} (id={tid})"
+
+    samples = [
+        "The quick brown fox jumps over the lazy dog in a sunlit meadow.",
+        (
+            "def fib(n: int) -> int:\n"
+            "    if n <= 1:\n"
+            "        return n\n"
+            "    return fib(n - 1) + fib(n - 2)\n"
+        ),
+        r"\int_{0}^{\infty} e^{-x^2} \, dx = \frac{\sqrt{\pi}}{2}",
+        "Café naïve résumé über façade — crêpe & piñata",
+        "Rocket launch 🚀🔥 and family 👨‍👩‍👧‍👦 plus math 🧮✨",
+    ]
+    for text in samples:
+        ids = tok.encode(text)
+        total_bytes = sum(int(byte_lut[tid]) for tid in ids)
+        assert total_bytes == len(text.encode("utf-8")), f"Byte mismatch for {text!r}"

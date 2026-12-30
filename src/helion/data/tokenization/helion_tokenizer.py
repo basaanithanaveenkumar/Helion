@@ -1,5 +1,6 @@
 """Thread-safe wrapper around ``tokenizers.Tokenizer`` enforcing Helion special-token safety."""
 
+import json
 import threading
 from collections.abc import Sequence
 from pathlib import Path
@@ -59,6 +60,27 @@ class HelionTokenizer:
     def encode_special(self, name: str) -> int:
         """Return the exact integer ID for special token ``name``."""
         return self.special_tokens.id_of(name)
+
+    def token_byte_lengths(self) -> list[int]:
+        """Return exact UTF-8 byte length for every token ID (0 for special/reserved tokens)."""
+        special_ids = {self.special_tokens.id_of(tok) for tok in self.special_tokens.all_tokens}
+        dec_cfg = json.loads(self._backend.to_str()).get("decoder") or {}
+        dec_type = dec_cfg.get("type")
+        is_byte_level = dec_type == "ByteLevel" or (
+            dec_type == "Sequence"
+            and any(d.get("type") == "ByteLevel" for d in dec_cfg.get("decoders", ()))
+        )
+        lengths: list[int] = []
+        for tid in range(self.vocab_size):
+            if tid in special_ids:
+                lengths.append(0)
+            elif is_byte_level:
+                tok_str = self._backend.id_to_token(tid)
+                lengths.append(len(tok_str) if tok_str is not None else 0)
+            else:
+                decoded = self._backend.decode([tid], skip_special_tokens=True)
+                lengths.append(len(decoded.encode("utf-8")))
+        return lengths
 
     def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
         """Decode token IDs back to UTF-8 text."""

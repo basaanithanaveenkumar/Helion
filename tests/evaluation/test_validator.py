@@ -56,7 +56,7 @@ def _make_validation_batches() -> list[dict[str, torch.Tensor]]:
 
 
 def test_validator_computes_overall_and_per_domain_metrics() -> None:
-    """Requirement: M4 Validator — emits val/loss, perplexity, error_rate, bpb, domain_loss."""
+    """Requirement: M4 Validator — emits val/loss, perplexity, bpb, domain_loss."""
     torch.manual_seed(42)
     model = _TinyCausalModel(vocab_size=32, hidden_dim=16)
     model.train()
@@ -73,7 +73,7 @@ def test_validator_computes_overall_and_per_domain_metrics() -> None:
 
     assert "val/loss" in metrics and math.isfinite(metrics["val/loss"])
     assert metrics["val/perplexity"] == pytest.approx(math.exp(metrics["val/loss"]), rel=1e-4)
-    assert 0.0 <= metrics["val/next_token_error_rate"] <= 1.0
+    assert "val/next_token_error_rate" not in metrics
     assert metrics["val/bits_per_byte"] > 0.0
     assert "val/domain_loss/english" in metrics
     assert "val/domain_loss/code" in metrics
