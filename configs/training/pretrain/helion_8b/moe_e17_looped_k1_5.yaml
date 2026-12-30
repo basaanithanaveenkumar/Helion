@@ -44,7 +44,7 @@ training:
   max_steps: null
   num_epochs: 1
   batch_size: 2
-  grad_accum_steps: 2
+  grad_accum_steps: 4
   grad_clip_norm: 1.0
   router_bias_rate: 0.001
   moe_aux_coeff: 0.001
@@ -58,8 +58,8 @@ training:
   mixed_depth_mode: uniform
   mixed_depth_warmup_fraction: 0.0
   mixed_depth_k1_prob: null
-  mixed_depth_k1_override_fraction: 0.5
-  mixed_depth_loop_choices: [1, 2, 4, 8]
+  mixed_depth_k1_override_fraction: 0.0
+  mixed_depth_loop_choices: [2, 4, 5]
   ensure_these_k_everystep: [1]
   mixed_depth_phase_steps: 1000
   truncated_bptt_steps: null

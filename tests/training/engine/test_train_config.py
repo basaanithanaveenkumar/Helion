@@ -206,17 +206,53 @@ def test_train_config_rejects_accum_one_when_k1_excluded_from_loop_choices() -> 
     assert cfg_frac_one.mixed_depth_k1_override_fraction == 1.0
 
 
+_EXPECTED_LOOP_CHOICES: dict[str, list[int]] = {
+    "k1_4": [2, 4],
+    "k1_5": [2, 4, 5],
+    "k1_6": [2, 4, 6],
+    "k1_8": [2, 4, 8],
+}
+
+
+def _expected_loop_choices(filename: str) -> list[int] | None:
+    """Return expected mixed_depth_loop_choices for a helion_7b/8b config filename."""
+    stem = Path(filename).stem
+    for suffix, choices in _EXPECTED_LOOP_CHOICES.items():
+        if stem.endswith(suffix):
+            return choices
+    return None
+
+
 def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> None:
-    """All 8B configs use save_every_steps=500, [1, 2, 4, 8], and ensure_these_k_everystep."""
+    """All 8B configs use save_every_steps=500 and normalized shuffled-bag loop choices."""
     from helion.core.nodes.recipe_runner import RecipeRunner
 
-    config_paths = sorted(Path("configs/training/pretrain/helion_8b").glob("*.yaml"))
-    config_paths += sorted(Path("configs/training/pretrain/helion_8b_looped").glob("*.yaml"))
-    config_paths.append(Path("configs/training/pretrain/helion_8b_elr_looped.yaml"))
-    assert len(config_paths) > 1
+    suite_8b = sorted(Path("configs/training/pretrain/helion_8b").glob("*.yaml"))
+    assert len(suite_8b) == 10
 
     runner = RecipeRunner()
-    for path in config_paths:
+    for path in suite_8b:
+        raw = runner.load_recipe(str(path))
+        cfg = TrainConfig(**raw["training"])
+        assert cfg.save_every_steps == 500, str(path)
+        assert cfg.eval_every_steps == 8000, str(path)
+        assert cfg.grad_accum_steps == 4, str(path)
+        assert cfg.mixed_depth_k1_override_fraction == 0.0, str(path)
+        expected = _expected_loop_choices(path.name)
+        if expected is None:
+            assert path.name in ("dense.yaml", "moe_e17.yaml"), str(path)
+            assert cfg.use_mixed_depth_loops is False, str(path)
+            assert cfg.mixed_depth_loop_choices is None, str(path)
+            assert cfg.ensure_these_k_everystep is None, str(path)
+        else:
+            assert cfg.use_mixed_depth_loops is True, str(path)
+            assert cfg.mixed_depth_loop_choices == expected, str(path)
+            assert cfg.ensure_these_k_everystep == [1], str(path)
+
+    legacy_paths = sorted(Path("configs/training/pretrain/helion_8b_looped").glob("*.yaml"))
+    legacy_paths.append(Path("configs/training/pretrain/helion_8b_elr_looped.yaml"))
+    assert len(legacy_paths) > 1
+    for path in legacy_paths:
         raw = runner.load_recipe(str(path))
         cfg = TrainConfig(**raw["training"])
         assert cfg.save_every_steps == 500, str(path)
@@ -224,11 +260,52 @@ def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> 
             assert cfg.fixed_num_loops == 4, str(path)
             assert cfg.mixed_depth_loop_choices is None, str(path)
             assert cfg.ensure_these_k_everystep is None, str(path)
-        elif path.name == "dense_looped_k1_8.yaml":
-            assert cfg.grad_accum_steps == 4, str(path)
-            assert cfg.mixed_depth_k1_override_fraction == 0.0, str(path)
-            assert cfg.mixed_depth_loop_choices == [2, 4, 8], str(path)
-            assert cfg.ensure_these_k_everystep == [1], str(path)
         else:
             assert cfg.mixed_depth_loop_choices in ([1, 2, 4, 8], [2, 4, 8]), str(path)
             assert cfg.ensure_these_k_everystep == [1], str(path)
+
+
+def test_7b_pretrain_and_model_configs_mirror_8b() -> None:
+    """All 10 helion_7b pretrain and model configs validate and mirror the 8B suite."""
+    import yaml
+
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    pretrain_7b = sorted(Path("configs/training/pretrain/helion_7b").glob("*.yaml"))
+    models_7b = sorted(Path("configs/models/helion_7b").glob("*.yaml"))
+    pretrain_8b = sorted(Path("configs/training/pretrain/helion_8b").glob("*.yaml"))
+    assert len(pretrain_7b) == 10
+    assert len(models_7b) == 10
+    assert [p.name for p in pretrain_7b] == [p.name for p in pretrain_8b]
+    assert [p.name for p in models_7b] == [p.name for p in pretrain_7b]
+
+    runner = RecipeRunner()
+    for path in pretrain_7b:
+        raw = runner.load_recipe(str(path))
+        runner.validate_recipe(raw)
+        cfg = TrainConfig(**raw["training"])
+        assert cfg.model_config_path == f"configs/models/helion_7b/{path.name}", str(path)
+        assert cfg.save_every_steps == 500, str(path)
+        assert cfg.eval_every_steps == 8000, str(path)
+        assert cfg.grad_accum_steps == 4, str(path)
+        assert cfg.mixed_depth_k1_override_fraction == 0.0, str(path)
+        expected = _expected_loop_choices(path.name)
+        if expected is None:
+            assert path.name in ("dense.yaml", "moe_e17.yaml"), str(path)
+            assert cfg.use_mixed_depth_loops is False, str(path)
+            assert cfg.mixed_depth_loop_choices is None, str(path)
+            assert cfg.ensure_these_k_everystep is None, str(path)
+        else:
+            assert cfg.use_mixed_depth_loops is True, str(path)
+            assert cfg.mixed_depth_loop_choices == expected, str(path)
+            assert cfg.ensure_these_k_everystep == [1], str(path)
+
+    for model_path in models_7b:
+        if "moe_e17" not in model_path.name:
+            continue
+        model_raw = yaml.safe_load(model_path.read_text(encoding="utf-8"))
+        ffn = model_raw["blocks"]["swa_1024_core"]["overrides"]["ops.ffn"]
+        assert ffn["type"] == "moe_ffn", str(model_path)
+        assert ffn["num_shared_experts"] == 1, str(model_path)
+        assert ffn["num_routed_experts"] == 16, str(model_path)
+        assert ffn["top_k"] == 2, str(model_path)
