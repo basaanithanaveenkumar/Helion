@@ -29,6 +29,17 @@ from helion.training.engine.train_config import TrainConfig
 from helion.training.schedules.warmup_cosine import WarmupCosine
 
 
+def _shuffle_deterministic(items: list[Any], seed: int) -> None:
+    """In-place Fisher-Yates shuffle seeded via SplitMix64 (zero MT19937 allocation)."""
+    x = seed & 0xFFFFFFFFFFFFFFFF
+    for i in range(len(items) - 1, 0, -1):
+        x = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+        z = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+        j = (z ^ (z >> 31)) % (i + 1)
+        items[i], items[j] = items[j], items[i]
+
+
 class StepRunner:
     """Runs one mixed-precision, gradient-accumulated training step with diagnostics."""
 
@@ -104,7 +115,15 @@ class StepRunner:
                     max_loops,
                     valid_req,
                 )
-            if valid_req and accum >= 2 and accum > len(valid_req) and 1 in valid_req:
+            if valid_req and accum >= 2 and 1 in valid_req:
+                if accum < len(valid_req):
+                    logger.warning(
+                        "ensure_these_k_everystep={} exceeds grad_accum_steps={}; "
+                        "required depths are distributed equally across steps via a "
+                        "shuffled bag (not all in a single step).",
+                        valid_req,
+                        accum,
+                    )
                 if frac > 0.0:
                     logger.warning(
                         "Both ensure_these_k_everystep={} and "
@@ -116,13 +135,12 @@ class StepRunner:
                         accum,
                     )
                 return
-            if valid_req and accum <= len(valid_req):
+            if valid_req and accum < 2:
                 logger.warning(
-                    "ensure_these_k_everystep={} cannot fit alongside sampled_k with "
-                    "grad_accum_steps={}; only {} slot(s) will be forced per step.",
+                    "ensure_these_k_everystep={} cannot fit in full with "
+                    "grad_accum_steps={}; only 0 slot(s) will be forced per step.",
                     valid_req,
                     accum,
-                    max(0, accum - 1),
                 )
         choices = self.config.mixed_depth_loop_choices
         if accum <= 1 and frac < 1.0 and choices is not None and 1 not in choices:
@@ -403,38 +421,88 @@ class StepRunner:
                 scale *= s0 + (1.0 - s0) * (float(pos + 1) / float(rw))
         return scale
 
-    def _microbatch_loops(
-        self, step: int, micro_idx: int, num_micro: int, sampled_k: int | None
-    ) -> int | None:
-        """Apply rotating within-step overrides for ``ensure_these_k_everystep`` or ``f``."""
+    def _draw_shuffled_bag(
+        self, salt: int, items: list[int], start: int, count: int
+    ) -> list[int]:
+        """Draw ``count`` depths from deterministic shuffled bags over ``items``."""
+        if not items or count <= 0:
+            return []
+        m = len(items)
+        base = ((self.config.seed + 1) * 0x9E3779B97F4A7C15 ^ salt) & 0xFFFFFFFFFFFFFFFF
+        last_idx = -1
+        bag: list[int] = []
+        out: list[int] = []
+        for offset_i in range(count):
+            bag_idx, pos = divmod(start + offset_i, m)
+            if bag_idx != last_idx:
+                bag = list(items)
+                _shuffle_deterministic(bag, base + bag_idx)
+                last_idx = bag_idx
+            out.append(bag[pos])
+        return out
+
+    def _step_microbatch_plan(
+        self, step: int, num_micro: int, sampled_k: int | None
+    ) -> list[int | None]:
+        """Compute loop depth for every microbatch in ``step`` (once per optimizer step).
+
+        Draws from deterministic shuffled bags so every depth is equally sampled, intermixed
+        across all slots, and decorrelated from periodic domain streams.
+        """
         if self.config.fixed_num_loops is not None or sampled_k is None or num_micro < 1:
-            return sampled_k
+            return [sampled_k] * num_micro
         required = self.config.ensure_these_k_everystep
         if required:
             k_max = int(getattr(self.model, "max_loops", sampled_k))
             valid_req = [int(k) for k in required if int(k) <= k_max]
             if valid_req and num_micro >= 2:
-                # Assign each required k to a rotating slot, capped at num_micro - 1 so
-                # sampled_k still executes on at least one microbatch per step.
-                max_slots = min(len(valid_req), num_micro - 1)
-                offset = (step - 1) % num_micro
-                slot = (micro_idx - offset) % num_micro
-                if slot < max_slots:
-                    return valid_req[slot]
-                return sampled_k
+                step_seed = ((self.config.seed + 1) * 0x9E3779B97F4A7C15 ^ 0x33333333) + step
+                valid_choices = [
+                    int(c) for c in (self.config.mixed_depth_loop_choices or ()) if int(c) <= k_max
+                ]
+                use_bag = len(valid_req) >= 2 and (
+                    len(valid_req) >= num_micro
+                    or (bool(valid_choices) and set(valid_req) == set(valid_choices))
+                )
+                if use_bag:
+                    drawn = self._draw_shuffled_bag(
+                        0x11111111, valid_req, (step - 1) * num_micro, num_micro
+                    )
+                    plan: list[int | None] = list(drawn)
+                    if num_micro > len(valid_req):
+                        _shuffle_deterministic(plan, step_seed)
+                    return plan
+                rem = num_micro - len(valid_req)
+                if valid_choices and rem > 0:
+                    extra: list[int | None] = list(
+                        self._draw_shuffled_bag(0x22222222, valid_choices, (step - 1) * rem, rem)
+                    )
+                else:
+                    extra = [sampled_k] * rem
+                plan = list(valid_req) + extra
+                _shuffle_deterministic(plan, step_seed)
+                return plan
         frac = self.config.mixed_depth_k1_override_fraction
         if sampled_k == 1 or frac <= 0.0:
-            return sampled_k
+            return [sampled_k] * num_micro
         if frac >= 1.0:
-            return 1
+            return [1] * num_micro
         quota = num_micro * frac
         n_override = int(step * quota + 1e-9) - int((step - 1) * quota + 1e-9)
         n_override = min(num_micro - 1, n_override)
         if n_override <= 0:
-            return sampled_k
+            return [sampled_k] * num_micro
         offset = int((step - 1) * quota + 1e-9) % num_micro
-        slot = (micro_idx - offset) % num_micro
-        return 1 if slot < n_override else sampled_k
+        return [
+            1 if ((i - offset) % num_micro) < n_override else sampled_k
+            for i in range(num_micro)
+        ]
+
+    def _microbatch_loops(
+        self, step: int, micro_idx: int, num_micro: int, sampled_k: int | None
+    ) -> int | None:
+        """Return loop depth for ``micro_idx`` in ``step`` from ``_step_microbatch_plan``."""
+        return self._step_microbatch_plan(step, num_micro, sampled_k)[micro_idx]
 
     def run_step(
         self, step: int, next_batch_fn: Callable[[], dict[str, Tensor]],
@@ -460,9 +528,7 @@ class StepRunner:
         # Weight micro-batches by valid token share so unequal masks match a single full batch.
         counts = [self._valid_count(b) for b in batches]
         weights = [c / sum(counts) if sum(counts) > 0 else 1.0 / len(batches) for c in counts]
-        micro_loops = [
-            self._microbatch_loops(step, i, len(batches), num_loops) for i in range(len(batches))
-        ]
+        micro_loops = self._step_microbatch_plan(step, len(batches), num_loops)
         records = [
             self._micro_step(b, w, k)
             for b, w, k in zip(batches, weights, micro_loops, strict=True)

@@ -224,6 +224,11 @@ def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> 
             assert cfg.fixed_num_loops == 4, str(path)
             assert cfg.mixed_depth_loop_choices is None, str(path)
             assert cfg.ensure_these_k_everystep is None, str(path)
+        elif path.name == "dense_looped_k1_8.yaml":
+            assert cfg.grad_accum_steps == 4, str(path)
+            assert cfg.mixed_depth_k1_override_fraction == 0.0, str(path)
+            assert cfg.mixed_depth_loop_choices == [2, 4, 8], str(path)
+            assert cfg.ensure_these_k_everystep == [1], str(path)
         else:
             assert cfg.mixed_depth_loop_choices in ([1, 2, 4, 8], [2, 4, 8]), str(path)
             assert cfg.ensure_these_k_everystep == [1], str(path)
