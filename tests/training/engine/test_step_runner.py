@@ -426,3 +426,63 @@ def test_step_runner_k1_override_matches_fraction_even_below_one_microbatch() ->
     assert all(
         sum(runner._microbatch_loops(s, i, 2, 4) == 1 for i in range(2)) <= 1 for s in range(1, 101)
     )
+
+
+def test_step_runner_select_num_loops_custom_choices_and_max_loops_filtering() -> None:
+    """mixed_depth_loop_choices samples uniformly, filters by max_loops, and errors if empty."""
+    model = _build_tiny_model()
+    model.max_loops = 8  # type: ignore[assignment]
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=200,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        mixed_depth_loop_choices=[1, 2, 4, 8],
+        seed=42,
+    )
+    runner = _make_runner(model, cfg)
+    draws = [runner._select_num_loops(step) for step in range(1, 201)]
+    assert set(draws) == {1, 2, 4, 8}
+
+    model.max_loops = 4  # type: ignore[assignment]
+    filtered_draws = [runner._select_num_loops(step) for step in range(1, 201)]
+    assert set(filtered_draws) == {1, 2, 4}
+
+    cfg_too_high = TrainConfig(
+        precision="fp32",
+        max_steps=10,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        mixed_depth_loop_choices=[6, 8],
+        seed=42,
+    )
+    runner_too_high = _make_runner(model, cfg_too_high)
+    with pytest.raises(ValueError, match="mixed_depth_loop_choices"):
+        runner_too_high._select_num_loops(1)
+
+
+@pytest.mark.parametrize("grad_accum", [2, 4])
+@pytest.mark.parametrize("frac", [0.0, 0.1])
+def test_step_runner_ensure_k1_every_step_guarantees_and_rotates(
+    grad_accum: int, frac: float
+) -> None:
+    """ensure_k1_every_step guarantees >=1 k=1 microbatch every step and rotates slots."""
+    model = _build_tiny_model()
+    model.max_loops = 8  # type: ignore[assignment]
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=40,
+        grad_accum_steps=grad_accum,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        mixed_depth_k1_override_fraction=frac,
+        ensure_k1_every_step=True,
+    )
+    runner = _make_runner(model, cfg)
+    k1_slots: set[int] = set()
+    for step in range(1, 41):
+        loops = [runner._microbatch_loops(step, idx, grad_accum, 8) for idx in range(grad_accum)]
+        k1_indices = [idx for idx, k in enumerate(loops) if k == 1]
+        assert 1 <= len(k1_indices) <= grad_accum - 1
+        k1_slots.update(k1_indices)
+    assert k1_slots == set(range(grad_accum))

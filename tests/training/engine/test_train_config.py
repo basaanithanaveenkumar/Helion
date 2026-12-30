@@ -10,12 +10,12 @@ from helion.training.engine.train_config import TrainConfig
 
 
 def test_train_config_defaults_match_spec() -> None:
-    """Requirement: M4 TrainConfig — bf16 default, save_every_steps=2000, z_loss off."""
+    """Requirement: M4 TrainConfig — bf16 default, save_every_steps=500, z_loss off."""
     cfg = TrainConfig()
     assert cfg.precision == "bf16"
     assert cfg.pure_bf16 is False
     assert cfg.eval_every_steps == 10000
-    assert cfg.save_every_steps == 2000
+    assert cfg.save_every_steps == 500
     assert cfg.save_only_best is False
     assert cfg.hf_sync.enabled is True
     assert cfg.hf_sync.repo_id == "basaanithanaveenkumar/helion"
@@ -31,6 +31,8 @@ def test_train_config_defaults_match_spec() -> None:
     assert cfg.num_epochs is None
     assert cfg.mixed_depth_mode == "uniform"
     assert cfg.mixed_depth_phase_steps == 1000
+    assert cfg.mixed_depth_loop_choices is None
+    assert cfg.ensure_k1_every_step is False
     assert cfg.best_metrics["val/next_token_error_rate"] == "min"
     assert cfg.best_metrics["val/loss"] == "min"
 
@@ -59,7 +61,7 @@ def test_train_config_loads_pretrain_yaml() -> None:
     assert cfg.use_gradient_checkpointing is True
     assert cfg.optimizer is not None and cfg.optimizer["type"] == "muon"
     assert cfg.eval_every_steps == 10000
-    assert cfg.save_every_steps == 2000
+    assert cfg.save_every_steps == 500
     assert cfg.moe_aux_coeff == 0.01
     assert cfg.z_loss_coeff == 0.0001
     assert cfg.best_metrics["val/domain_loss/code"] == "min"
@@ -130,8 +132,45 @@ def test_elr_looped_pretrain_configs_full_epoch_and_ckpt_intervals() -> None:
         assert cfg.num_epochs == 1, name
         assert cfg.use_rolling_cache is True, name
         assert cfg.eval_every_steps == 10_000, name
-        assert cfg.save_every_steps == 2_000, name
+        assert cfg.save_every_steps == 500, name
     raw_5b = RecipeRunner().load_recipe("configs/training/pretrain/helion_5b_elr_looped.yaml")
     raw_8b = RecipeRunner().load_recipe("configs/training/pretrain/helion_8b_elr_looped.yaml")
     assert TrainConfig(**raw_5b["training"]).checkpoint_every_n_layers == 2
     assert TrainConfig(**raw_8b["training"]).checkpoint_every_n_layers == 1
+
+
+def test_train_config_mixed_depth_loop_choices_and_ensure_k1_validation() -> None:
+    """Validates mixed_depth_loop_choices and ensure_k1_every_step fields."""
+    cfg = TrainConfig(mixed_depth_loop_choices=[1, 2, 4, 8], ensure_k1_every_step=True)
+    assert cfg.mixed_depth_loop_choices == [1, 2, 4, 8]
+    assert cfg.ensure_k1_every_step is True
+
+    for bad_choices in ([], [0], [-1], [True], [1, 1, 4]):
+        with pytest.raises((ValidationError, ConfigSchemaError)):
+            TrainConfig(mixed_depth_loop_choices=bad_choices)  # type: ignore[arg-type]
+
+    with pytest.raises((ValidationError, ConfigSchemaError)):
+        TrainConfig(fixed_num_loops=4, ensure_k1_every_step=True)
+
+
+def test_8b_pretrain_configs_have_loop_choices_ensure_k1_and_save_500() -> None:
+    """All 8B pretrain configs use save_every_steps=500, [1, 2, 4, 8], and ensure_k1_every_step."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    config_paths = sorted(Path("configs/training/pretrain/helion_8b").glob("*.yaml"))
+    config_paths += sorted(Path("configs/training/pretrain/helion_8b_looped").glob("*.yaml"))
+    config_paths.append(Path("configs/training/pretrain/helion_8b_elr_looped.yaml"))
+    assert len(config_paths) > 1
+
+    runner = RecipeRunner()
+    for path in config_paths:
+        raw = runner.load_recipe(str(path))
+        cfg = TrainConfig(**raw["training"])
+        assert cfg.save_every_steps == 500, str(path)
+        if path.name == "k4.yaml":
+            assert cfg.fixed_num_loops == 4, str(path)
+            assert cfg.mixed_depth_loop_choices is None, str(path)
+            assert cfg.ensure_k1_every_step is False, str(path)
+        else:
+            assert cfg.mixed_depth_loop_choices == [1, 2, 4, 8], str(path)
+            assert cfg.ensure_k1_every_step is True, str(path)
