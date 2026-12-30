@@ -536,3 +536,45 @@ def test_7b_rtx6000_fp8_config_and_fused_projections() -> None:
             assert hasattr(mod, "gate_up")
     assert attn_count > 0
     assert swiglu_count > 0
+
+
+def test_7b_fp8_non_looped_config_and_launch_scripts() -> None:
+    """Validates 7B non-looped FP8 pretrain config and both 7B FP8 launch scripts."""
+    import os
+
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    runner = RecipeRunner()
+    raw = runner.load_recipe("configs/training/pretrain/helion_7b/dense_fp8_rtx6000.yaml")
+    runner.validate_recipe(raw)
+    cfg = TrainConfig(**raw["training"])
+    assert cfg.model_config_path == "configs/models/helion_7b/dense.yaml"
+    assert cfg.torch_titan_fp8.enabled is True
+    assert cfg.torch_titan_fp8.fp8_recipe == "rowwise"
+    assert cfg.torch_titan_fp8.regional_compile is True
+    assert cfg.use_compile is False
+    assert cfg.use_mixed_depth_loops is False
+    assert cfg.checkpoint_every_n_layers == 4
+    assert cfg.optimizer is not None
+    assert cfg.optimizer["type"] == "muon_8bit"
+    assert cfg.optimizer["lr"] == pytest.approx(0.015)
+    assert cfg.z_loss_coeff == pytest.approx(1e-5)
+
+    expected_scripts = (
+        (
+            Path("scripts/fp8_7B_looped.sh"),
+            "configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml",
+        ),
+        (
+            Path("scripts/fp8_7B_non_looped.sh"),
+            "configs/training/pretrain/helion_7b/dense_fp8_rtx6000.yaml",
+        ),
+    )
+    for script_path, expected_cfg in expected_scripts:
+        assert script_path.is_file(), str(script_path)
+        assert os.access(script_path, os.X_OK), str(script_path)
+        text = script_path.read_text(encoding="utf-8")
+        assert expected_cfg in text, str(script_path)
+        assert "torchao" in text, str(script_path)
+        assert "helion-train" in text, str(script_path)
+        assert "SKIP_DEPS" in text, str(script_path)
