@@ -56,6 +56,30 @@ class StepRunner:
         self._phase2_started = False
         self._warn_if_k1_override_inactive()
 
+    def _warn_k1_accum_one(self, max_loops: int, accum: int, frac: float) -> None:
+        """Raise when ``k=1`` can never run; otherwise warn fractional overrides are no-ops."""
+        choices = self.config.mixed_depth_loop_choices
+        if choices is not None and 1 not in choices:
+            raise ValueError(
+                f"grad_accum_steps={accum} with mixed_depth_loop_choices={choices} "
+                f"(excluding 1) and mixed_depth_k1_override_fraction={frac} would "
+                f"never run k=1 (0% of steps). Set grad_accum_steps >= 2 or include 1 in "
+                f"mixed_depth_loop_choices."
+            )
+        min_accum = max(2, math.ceil(1.0 / frac))
+        logger.warning(
+            "Looped training (max_loops={}) cannot mix k=1 and k>1 gradients within a step "
+            "because grad_accum_steps={} (batch_size={}). mixed_depth_k1_override_fraction={} "
+            "has 0 effect when grad_accum_steps=1 (it does NOT run k=1 on {:.0%} of steps). "
+            "Increase grad_accum_steps >= {} for per-step mixing.",
+            max_loops,
+            accum,
+            self.config.batch_size,
+            frac,
+            frac,
+            min_accum,
+        )
+
     def _warn_if_k1_override_inactive(self) -> None:
         """Warn when within-step k=1 + k>1 gradient mixing cannot run every step."""
         if not self.config.use_mixed_depth_loops or self.config.fixed_num_loops is not None:
@@ -63,11 +87,10 @@ class StepRunner:
         max_loops = int(getattr(self.model, "max_loops", 0))
         if max_loops <= 1:
             return
-        is_pure_k1 = (
+        if (
             self.config.mixed_depth_mode == "warmup_then_sample"
             and self.config.mixed_depth_warmup_fraction >= 1.0
-        )
-        if is_pure_k1:
+        ):
             return
         frac = float(self.config.mixed_depth_k1_override_fraction)
         accum = int(self.config.grad_accum_steps)
@@ -82,6 +105,16 @@ class StepRunner:
                     valid_req,
                 )
             if valid_req and accum >= 2 and accum > len(valid_req) and 1 in valid_req:
+                if frac > 0.0:
+                    logger.warning(
+                        "Both ensure_these_k_everystep={} and "
+                        "mixed_depth_k1_override_fraction={} are set with grad_accum_steps={}; "
+                        "ensure_these_k_everystep takes precedence and "
+                        "mixed_depth_k1_override_fraction is ignored.",
+                        valid_req,
+                        frac,
+                        accum,
+                    )
                 return
             if valid_req and accum <= len(valid_req):
                 logger.warning(
@@ -91,6 +124,9 @@ class StepRunner:
                     accum,
                     max(0, accum - 1),
                 )
+        choices = self.config.mixed_depth_loop_choices
+        if accum <= 1 and frac < 1.0 and choices is not None and 1 not in choices:
+            self._warn_k1_accum_one(max_loops, accum, frac)
         if frac <= 0.0:
             logger.warning(
                 "Looped training (max_loops={}) has mixed_depth_k1_override_fraction=0.0; "
@@ -99,15 +135,7 @@ class StepRunner:
             )
             return
         if accum <= 1 and frac < 1.0:
-            logger.warning(
-                "Looped training (max_loops={}) cannot mix k=1 and k>1 gradients within a step "
-                "because grad_accum_steps={} (batch_size={}). Increase grad_accum_steps >= {} "
-                "for per-step mixing.",
-                max_loops,
-                accum,
-                self.config.batch_size,
-                max(2, math.ceil(1.0 / frac)),
-            )
+            self._warn_k1_accum_one(max_loops, accum, frac)
             return
         quota = accum * frac
         if 0.0 < frac < 1.0 and quota < 1.0:

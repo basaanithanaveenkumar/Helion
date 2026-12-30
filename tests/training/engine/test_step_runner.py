@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import torch
 import torch.nn as nn
+from loguru import logger
 
 import helion.losses
 import helion.nn
@@ -451,6 +452,7 @@ def test_step_runner_select_num_loops_custom_choices_and_max_loops_filtering() -
     cfg_too_high = TrainConfig(
         precision="fp32",
         max_steps=10,
+        grad_accum_steps=2,
         use_mixed_depth_loops=True,
         mixed_depth_mode="uniform",
         mixed_depth_loop_choices=[6, 8],
@@ -524,3 +526,94 @@ def test_step_runner_ensure_these_k_everystep_multi_guarantees_rotates_and_caps(
         loops = [runner2._microbatch_loops(step, idx, 2, 8) for idx in range(2)]
         assert loops.count(8) == 1
         assert loops.count(1) == 1
+
+
+def _capture_init_warnings(cfg: TrainConfig) -> list[str]:
+    """Instantiate StepRunner with a looped tiny model and return captured WARNING messages."""
+    model = _build_tiny_model()
+    model.max_loops = 8  # type: ignore[assignment]
+    messages: list[str] = []
+    sink_id = logger.add(lambda msg: messages.append(str(msg)), level="WARNING")
+    try:
+        _make_runner(model, cfg)
+    finally:
+        logger.remove(sink_id)
+    return messages
+
+
+def test_step_runner_warns_when_ensure_k_takes_precedence_over_k1_fraction() -> None:
+    """Precedence warning fires when ensure_these_k_everystep and k1_override_fraction coexist."""
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=10,
+        grad_accum_steps=2,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        ensure_these_k_everystep=[1],
+        mixed_depth_k1_override_fraction=0.5,
+    )
+    warnings = _capture_init_warnings(cfg)
+    assert len(warnings) == 1
+    assert "takes precedence" in warnings[0]
+    assert "ignored" in warnings[0]
+
+
+def test_step_runner_no_warning_when_ensure_k_active_and_k1_fraction_zero() -> None:
+    """No warning fires when ensure_these_k_everystep=[1] is active with k1_override_fraction=0."""
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=10,
+        grad_accum_steps=2,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        ensure_these_k_everystep=[1],
+        mixed_depth_k1_override_fraction=0.0,
+    )
+    assert _capture_init_warnings(cfg) == []
+
+
+@pytest.mark.parametrize("frac", [0.5, 0.0])
+def test_step_runner_raises_zero_percent_k1_when_accum_one_and_k1_absent(frac: float) -> None:
+    """Raises ValueError in TrainConfig and StepRunner when grad_accum_steps=1 excludes k=1."""
+    with pytest.raises(ValueError, match=r"never run k=1.*0% of steps"):
+        TrainConfig(
+            precision="fp32",
+            max_steps=10,
+            grad_accum_steps=1,
+            use_mixed_depth_loops=True,
+            mixed_depth_mode="uniform",
+            mixed_depth_k1_override_fraction=frac,
+            mixed_depth_loop_choices=[2, 4, 8],
+        )
+
+    valid_cfg = TrainConfig(
+        precision="fp32",
+        max_steps=10,
+        grad_accum_steps=2,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        mixed_depth_k1_override_fraction=frac,
+        mixed_depth_loop_choices=[2, 4, 8],
+    )
+    bypassed_cfg = valid_cfg.model_copy(update={"grad_accum_steps": 1})
+    model = _build_tiny_model()
+    model.max_loops = 8  # type: ignore[assignment]
+    with pytest.raises(ValueError, match=r"never run k=1.*0% of steps"):
+        _make_runner(model, bypassed_cfg)
+
+
+def test_step_runner_warns_zero_effect_when_accum_one_and_choices_none() -> None:
+    """Warning clarifies 0 effect of mixed_depth_k1_override_fraction when grad_accum_steps=1."""
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=10,
+        grad_accum_steps=1,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        mixed_depth_k1_override_fraction=0.5,
+        mixed_depth_loop_choices=None,
+    )
+    warnings = _capture_init_warnings(cfg)
+    assert len(warnings) == 1
+    assert "0 effect" in warnings[0]
+    assert "grad_accum_steps=1" in warnings[0]
