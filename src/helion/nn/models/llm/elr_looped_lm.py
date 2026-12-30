@@ -31,7 +31,7 @@ class ElrLoopedLM(nn.Module):
         self, vocab_size: int, model_dim: int, num_heads: int, num_kv_heads: int,
         ffn_hidden_dim: int, num_prelude_layers: int = 3, num_core_layers: int = 10,
         num_coda_layers: int = 3, num_loops: int = 2, max_loops: int = 4,
-        d_cond: int = 128, low_rank: int = 16, prelude_use_moe: bool = False,
+        d_cond: int = 128, low_rank: int = 256, prelude_use_moe: bool = False,
         core_use_moe: bool = True, coda_use_moe: bool = False,
         num_routed_experts: int = 16, num_shared_experts: int = 1, top_k: int = 2,
         expert_hidden_dim: int = 1024, max_seq_len: int = 4096,

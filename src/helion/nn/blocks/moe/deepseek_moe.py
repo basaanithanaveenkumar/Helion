@@ -55,6 +55,29 @@ class DeepSeekMoE(nn.Module):
                 for _ in range(num_shared_experts)
             ]
         )
+        # Runtime-only cross-loop route replay state (not parameters/buffers).
+        self._replay_mode: str = "off"
+        self._replay_scale: float = 1.0
+        self._cached_route: tuple[Tensor, Tensor, Tensor, Tensor] | None = None
+
+    def set_route_replay(self, mode: str, scale: float = 1.0) -> None:
+        """Set cross-loop replay mode (``'off'``, ``'record'``, or ``'replay'``)."""
+        if mode not in ("off", "record", "replay"):
+            raise ValueError(f"route replay mode must be off/record/replay, got {mode!r}.")
+        self._replay_mode = mode
+        self._replay_scale = float(scale)
+        if mode != "replay":
+            self._cached_route = None
+
+    def get_cached_route(self) -> tuple[Tensor, Tensor, Tensor, Tensor] | None:
+        """Return detached loop-1 routing tuple for checkpoint recompute snapshots."""
+        return self._cached_route
+
+    def load_cached_route(
+        self, route: tuple[Tensor, Tensor, Tensor, Tensor] | None
+    ) -> None:
+        """Load a snapshotted loop-1 routing tuple for replay execution."""
+        self._cached_route = route
 
     def update_router_bias(self, load: Tensor, rate: float) -> None:
         """Delegate auxiliary-loss-free bias update to the internal ``TopKRouter``."""
@@ -71,11 +94,25 @@ class DeepSeekMoE(nn.Module):
 
     def forward(self, tokens: Tensor) -> dict[str, Tensor]:
         """Return ``{"output", "router_logits", "expert_load", "seq_aux_loss"}``."""
-        # Step 1: route tokens to top-k experts.
+        # Step 1: route tokens or replay loop-1 expert assignments/weights.
         batch_size, seq_len, model_dim = tokens.shape
-        routed = self.router(tokens)
-        gates = routed["gates"]  # (B, T, K)
-        indices = routed["indices"]  # (B, T, K)
+        replaying = self._replay_mode == "replay" and self._cached_route is not None
+        if replaying:
+            assert self._cached_route is not None
+            gates, indices, router_logits, expert_load = self._cached_route
+        else:
+            routed = self.router(tokens)
+            gates = routed["gates"]  # (B, T, K)
+            indices = routed["indices"]  # (B, T, K)
+            router_logits = routed["router_logits"]  # (B, T, E)
+            expert_load = routed["expert_load"]  # (E,)
+            if self._replay_mode == "record":
+                self._cached_route = (
+                    gates.detach(),
+                    indices.detach(),
+                    router_logits.detach(),
+                    expert_load.detach(),
+                )
         # Step 2: deterministically dispatch tokens per expert using index_select/index_add.
         flat_tokens = tokens.reshape(-1, model_dim)  # (N, D)
         flat_indices = indices.reshape(-1, self.top_k)  # (N, K)
@@ -93,11 +130,16 @@ class DeepSeekMoE(nn.Module):
         # Step 3: add always-on shared expert outputs and compute sequence aux loss.
         for shared in self.shared_experts:
             output = output + shared(tokens)  # (B, T, D)
-        seq_aux_loss = self._compute_seq_aux_loss(routed["router_logits"], indices)  # ()
-        seq_aux_loss = seq_aux_loss + self.router.compute_router_z_loss(routed["router_logits"])
+        if replaying:
+            seq_aux_loss = tokens.new_zeros(())  # () already accounted for on loop 1
+        else:
+            seq_aux_loss = self._compute_seq_aux_loss(router_logits, indices)  # ()
+            seq_aux_loss = seq_aux_loss + self.router.compute_router_z_loss(router_logits)
+            if self._replay_mode == "record":
+                seq_aux_loss = seq_aux_loss * self._replay_scale  # () paper §3.4 scale by k
         return {
             "output": output,
-            "router_logits": routed["router_logits"],
-            "expert_load": routed["expert_load"],
+            "router_logits": router_logits,
+            "expert_load": expert_load,
             "seq_aux_loss": seq_aux_loss,
         }

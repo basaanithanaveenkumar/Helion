@@ -103,3 +103,123 @@ def test_train_config_rejects_bool_truncated_bptt_steps() -> None:
     """TrainConfig rejects boolean values for truncated_bptt_steps."""
     with pytest.raises(ValidationError):
         TrainConfig(truncated_bptt_steps=True)  # type: ignore[arg-type]
+
+
+def test_model_preparer_propagates_route_replay() -> None:
+    """route_replay=True and route_replay=False propagate from TrainConfig onto ElrLoopRunner."""
+    model = _NestedElrModel()
+    assert model.core.route_replay is False
+
+    ModelPreparer.prepare(model, TrainConfig(route_replay=True), torch.device("cpu"))
+    assert model.core.route_replay is True
+
+    ModelPreparer.prepare(model, TrainConfig(route_replay=False), torch.device("cpu"))
+    assert model.core.route_replay is False
+
+
+def test_model_preparer_use_compile_plain_and_elr_graph_module() -> None:
+    """use_compile=True compiles in-place, preserves state_dict keys, and matches eager."""
+    from helion.core.nodes.graph_module import GraphModule
+    from helion.core.nodes.sequential_model_expander import SequentialModelExpander
+
+    # 1. Plain nn.Module
+    torch.manual_seed(11)
+    plain = nn.Sequential(nn.Linear(8, 8), nn.ReLU(), nn.Linear(8, 4))
+    plain.eval()
+    x_plain = torch.randn(2, 8)
+    with torch.no_grad():
+        eager_plain = plain(x_plain)
+    plain_keys_before = list(plain.state_dict().keys())
+
+    compiled_plain = ModelPreparer.prepare(
+        plain, TrainConfig(use_compile=True), torch.device("cpu")
+    )
+    assert list(compiled_plain.state_dict().keys()) == plain_keys_before
+    assert not any("_orig_mod." in k for k in compiled_plain.state_dict())
+    with torch.no_grad():
+        actual_plain = compiled_plain(x_plain)
+    torch.testing.assert_close(actual_plain, eager_plain, atol=1e-5, rtol=1e-5)
+
+    # 2. ELR GraphModule (prelude / core.block / coda)
+    raw = {
+        "defaults": {
+            "model_dim": 16,
+            "vocab_size": 32,
+            "max_seq_len": 16,
+            "num_layers": 3,
+            "effective_depth": 4,
+            "positional_encoding": {"type": "rope", "theta": 10000.0},
+        },
+        "blocks": {
+            "dense_layer": {
+                "type": "transformer_layer",
+                "operation_order": ["norm", "self_attn", "norm", "ffn"],
+                "ops": {
+                    "norm": {"type": "rms_norm", "eps": 1e-6},
+                    "self_attn": {
+                        "type": "grouped_query_attention",
+                        "num_heads": 2,
+                        "num_kv_heads": 2,
+                        "is_causal": True,
+                        "qk_norm": {"type": "rms_norm", "eps": 1e-6},
+                        "bias": False,
+                        "dropout": 0.0,
+                    },
+                    "ffn": {
+                        "type": "swiglu_ffn",
+                        "hidden_dim": 32,
+                        "bias": False,
+                        "dropout": 0.0,
+                    },
+                },
+            },
+        },
+        "models": {
+            "tiny_elr": {
+                "inputs": {"token_ids": {"shape": ["B", "T"], "dtype": "int64"}},
+                "sequence": [
+                    {"name": "embed", "type": "token_embedding_block"},
+                    {"name": "prelude", "type": "dense_layer", "stack": 1},
+                    {
+                        "name": "core",
+                        "type": "dense_layer",
+                        "loop": 2,
+                        "loop_mode": "elr",
+                        "max_loops": 2,
+                        "d_cond": 8,
+                        "low_rank": 4,
+                    },
+                    {"name": "coda", "type": "dense_layer", "stack": 1},
+                    {"name": "final_norm", "type": "output_norm", "eps": 1e-6},
+                    {"name": "lm_head", "type": "causal_lm_head", "tie_embeddings": True},
+                ],
+                "outputs": {
+                    "logits": {
+                        "from": "lm_head.logits",
+                        "shape": ["B", "T", "V"],
+                        "dtype": "floating",
+                    },
+                },
+            },
+        },
+    }
+    torch.manual_seed(22)
+    _, spec, blocks = SequentialModelExpander().expand(raw)
+    elr = GraphModule(spec, level="model", block_defs=blocks)
+    elr.eval()
+    tokens = torch.randint(0, 32, (2, 5))
+    with torch.no_grad():
+        eager_k1 = elr(token_ids=tokens, num_loops=1)["logits"]
+        eager_k2 = elr(token_ids=tokens, num_loops=2)["logits"]
+    elr_keys_before = list(elr.state_dict().keys())
+
+    compiled_elr = ModelPreparer.prepare(
+        elr, TrainConfig(use_compile=True), torch.device("cpu")
+    )
+    assert list(compiled_elr.state_dict().keys()) == elr_keys_before
+    assert not any("_orig_mod." in k for k in compiled_elr.state_dict())
+    with torch.no_grad():
+        comp_k1 = compiled_elr(token_ids=tokens, num_loops=1)["logits"]
+        comp_k2 = compiled_elr(token_ids=tokens, num_loops=2)["logits"]
+    torch.testing.assert_close(comp_k1, eager_k1, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(comp_k2, eager_k2, atol=1e-5, rtol=1e-5)

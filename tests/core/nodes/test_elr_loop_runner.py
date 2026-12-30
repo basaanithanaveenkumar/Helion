@@ -268,3 +268,125 @@ def test_elr_loop_runner_checkpointing_preserves_aux_loss_and_grads() -> None:
     assert set(grads_ckpt.keys()) == set(grads_plain.keys())
     for name in grads_plain:
         torch.testing.assert_close(grads_ckpt[name], grads_plain[name], atol=1e-5, rtol=1e-5)
+
+
+def test_elr_loop_runner_route_replay_eager_and_checkpointed() -> None:
+    """Cross-loop route replay calls router once, runs experts k times, scales aux, and resets."""
+    from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
+
+    class _MoECoreBlock(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.moe = DeepSeekMoE(
+                model_dim=16,
+                expert_hidden_dim=20,
+                num_routed_experts=4,
+                top_k=2,
+                num_shared_experts=1,
+            )
+            self.use_gradient_checkpointing = False
+
+        def forward(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+            res = self.moe(tokens)
+            return {"tokens": res["output"], "seq_aux_loss": res["seq_aux_loss"]}
+
+    torch.manual_seed(99)
+    block = _MoECoreBlock()
+    runner = ElrLoopRunner(
+        block, model_dim=16, num_loops=4, max_loops=4, d_cond=8, low_rank=4, route_replay=True
+    )
+    with torch.no_grad():
+        for p in runner.adaptive_delta.parameters():
+            p.normal_(mean=0.0, std=0.1)
+
+    router_calls = 0
+    expert_inputs: list[torch.Tensor] = []
+    orig_router_fwd = block.moe.router.forward
+    orig_shared_fwd = block.moe.shared_experts[0].forward
+
+    def _counting_router(*args: object, **kwargs: object) -> dict[str, torch.Tensor]:
+        nonlocal router_calls
+        router_calls += 1
+        return orig_router_fwd(*args, **kwargs)
+
+    def _recording_shared(x: torch.Tensor) -> torch.Tensor:
+        expert_inputs.append(x.detach().clone())
+        return orig_shared_fwd(x)
+
+    block.moe.router.forward = _counting_router  # type: ignore[method-assign]
+    block.moe.shared_experts[0].forward = _recording_shared  # type: ignore[method-assign]
+
+    x = torch.randn(2, 5, 16)
+    runner.train()
+
+    # Baseline loop-1 unscaled aux loss (k=1).
+    out_k1 = runner(tokens=x, num_loops=1)
+    loop1_aux = out_k1["seq_aux_loss"].detach()
+
+    # Eager k=4 with route_replay=True.
+    router_calls = 0
+    expert_inputs.clear()
+    block.use_gradient_checkpointing = False
+    out_eager = runner(tokens=x, num_loops=4)
+    assert router_calls == 1
+    assert len(expert_inputs) == 4
+    assert not torch.allclose(expert_inputs[0], expert_inputs[1])
+    torch.testing.assert_close(out_eager["seq_aux_loss"], loop1_aux * 4.0, atol=1e-5, rtol=1e-5)
+    assert block.moe._replay_mode == "off"
+    assert block.moe._cached_route is None
+
+    (out_eager["tokens"].pow(2).mean() + 0.1 * out_eager["seq_aux_loss"]).backward()
+    grads_eager = {
+        n: p.grad.detach().clone() for n, p in runner.named_parameters() if p.grad is not None
+    }
+
+    # Gradient-checkpointed k=4 with route_replay=True.
+    runner.zero_grad(set_to_none=True)
+    router_calls = 0
+    expert_inputs.clear()
+    block.use_gradient_checkpointing = True
+    out_ckpt = runner(tokens=x, num_loops=4)
+    assert router_calls == 1
+    assert block.moe._replay_mode == "off"
+    assert block.moe._cached_route is None
+    torch.testing.assert_close(out_ckpt["tokens"], out_eager["tokens"], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(
+        out_ckpt["seq_aux_loss"], out_eager["seq_aux_loss"], atol=1e-5, rtol=1e-5
+    )
+
+    (out_ckpt["tokens"].pow(2).mean() + 0.1 * out_ckpt["seq_aux_loss"]).backward()
+    grads_ckpt = {
+        n: p.grad.detach().clone() for n, p in runner.named_parameters() if p.grad is not None
+    }
+    assert set(grads_ckpt.keys()) == set(grads_eager.keys())
+    for name in grads_eager:
+        torch.testing.assert_close(grads_ckpt[name], grads_eager[name], atol=1e-5, rtol=1e-5)
+
+
+def test_elr_default_low_rank_256_and_7b_configs_and_route_replay_validation() -> None:
+    """Default low_rank is 256, 7B configs set low_rank=256 (+ route_replay on MoE)."""
+
+    class _IdBlock(torch.nn.Module):
+        def forward(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+            return {"tokens": tokens}
+
+    runner = ElrLoopRunner(_IdBlock(), model_dim=8, num_loops=2)
+    assert runner.low_rank == 256
+
+    with pytest.raises(ConfigSchemaError, match="route_replay"):
+        ElrLoopRunner.validate_config(
+            {"loop_mode": "elr", "route_replay": "yes"}, loop_n=2, path="core"
+        )
+
+    dense_7b = yaml.safe_load(
+        Path("configs/models/helion_7b/dense_looped_k1_8.yaml").read_text(encoding="utf-8")
+    )
+    _, dense_spec, _ = SequentialModelExpander().expand(dense_7b)
+    assert dense_spec["nodes"]["core"]["low_rank"] == 256
+
+    moe_7b = yaml.safe_load(
+        Path("configs/models/helion_7b/moe_e17_looped_k1_8.yaml").read_text(encoding="utf-8")
+    )
+    _, moe_spec, _ = SequentialModelExpander().expand(moe_7b)
+    assert moe_spec["nodes"]["core"]["low_rank"] == 256
+    assert moe_spec["nodes"]["core"]["route_replay"] is True

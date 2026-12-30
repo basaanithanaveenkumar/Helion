@@ -16,7 +16,7 @@ class LoopConditionedSublayer(nn.Module):
     d_cond: int
     rank: int
 
-    def __init__(self, model_dim: int, d_cond: int = 256, rank: int = 16) -> None:
+    def __init__(self, model_dim: int, d_cond: int = 256, rank: int = 256) -> None:
         """Initialize zero-init conditioning projections and normal-init low-rank factors."""
         super().__init__()
         if model_dim <= 0:

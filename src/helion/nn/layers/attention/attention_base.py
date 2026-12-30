@@ -121,6 +121,34 @@ class AttentionBase(nn.Module):
         mask = torch.zeros(seq_len, seq_len, device=device, dtype=dtype)  # (T, T)
         return mask.masked_fill(upper, float("-inf"))[None, None, :, :]  # (1, 1, T, T)
 
+    def _build_offset_mask(
+        self,
+        q_len: int,
+        kv_len: int,
+        device: torch.device,
+        dtype: torch.dtype,
+        window_size: int | None = None,
+    ) -> Tensor | None:
+        """Build additive mask for KV-cached attention where query starts at ``kv_len - q_len``."""
+        if q_len == 1:
+            return None
+        if not self.is_causal and window_size is None:
+            return None
+        offset = kv_len - q_len
+        q_pos = torch.arange(offset, kv_len, device=device)[:, None]  # (T_q, 1)
+        k_pos = torch.arange(kv_len, device=device)[None, :]  # (1, T_kv)
+        diff = q_pos - k_pos  # (T_q, T_kv)
+        if window_size is not None:
+            allowed = (
+                (diff >= 0) & (diff < window_size)
+                if self.is_causal
+                else diff.abs() < window_size
+            )  # (T_q, T_kv)
+        else:
+            allowed = diff >= 0  # (T_q, T_kv)
+        mask = torch.zeros(q_len, kv_len, device=device, dtype=dtype)  # (T_q, T_kv)
+        return mask.masked_fill(~allowed, float("-inf"))[None, None, :, :]  # (1, 1, T_q, T_kv)
+
     def _compute_attention_with_stats(
         self,
         query: Tensor,
