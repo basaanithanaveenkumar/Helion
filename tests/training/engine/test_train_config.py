@@ -24,6 +24,7 @@ def test_train_config_defaults_match_spec() -> None:
         "latest.pt",
         "best_*.pt",
         "dataloader_state.json",
+        "*.yaml",
         "tb/**",
     ]
     assert cfg.z_loss_coeff == 0.0
@@ -246,10 +247,7 @@ def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> 
             assert cfg.ensure_these_k_everystep is None, str(path)
         else:
             assert cfg.use_mixed_depth_loops is True, str(path)
-            if path.name == "dense_looped_k1_8.yaml":
-                assert cfg.mixed_depth_loop_choices in ([2, 4, 8], [2, 4, 6, 8]), str(path)
-            else:
-                assert cfg.mixed_depth_loop_choices == expected, str(path)
+            assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
             assert cfg.ensure_these_k_everystep == [1], str(path)
 
     legacy_paths = sorted(Path("configs/training/pretrain/helion_8b_looped").glob("*.yaml"))
@@ -264,8 +262,9 @@ def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> 
             assert cfg.mixed_depth_loop_choices is None, str(path)
             assert cfg.ensure_these_k_everystep is None, str(path)
         else:
-            assert cfg.mixed_depth_loop_choices in ([1, 2, 4, 8], [2, 4, 8]), str(path)
+            assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
             assert cfg.ensure_these_k_everystep == [1], str(path)
+            assert cfg.mixed_depth_k1_override_fraction == 0.0, str(path)
 
 
 def test_7b_pretrain_and_model_configs_mirror_8b() -> None:
@@ -300,10 +299,7 @@ def test_7b_pretrain_and_model_configs_mirror_8b() -> None:
             assert cfg.ensure_these_k_everystep is None, str(path)
         else:
             assert cfg.use_mixed_depth_loops is True, str(path)
-            if path.name == "dense_looped_k1_8.yaml":
-                assert cfg.mixed_depth_loop_choices in ([2, 4, 8], [2, 4, 6, 8]), str(path)
-            else:
-                assert cfg.mixed_depth_loop_choices == expected, str(path)
+            assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
             assert cfg.ensure_these_k_everystep == [1], str(path)
 
     for model_path in models_7b:
@@ -402,7 +398,7 @@ def test_1b_2b_5b_pretrain_and_model_configs() -> None:
                 assert cfg.ensure_these_k_everystep is None, str(path)
             else:
                 assert cfg.use_mixed_depth_loops is True, str(path)
-                assert cfg.mixed_depth_loop_choices == expected, str(path)
+                assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
                 assert cfg.ensure_these_k_everystep == [1], str(path)
 
         for model_path in model_paths:
@@ -414,3 +410,19 @@ def test_1b_2b_5b_pretrain_and_model_configs() -> None:
             assert ffn["num_shared_experts"] == 1, str(model_path)
             assert ffn["num_routed_experts"] == 16, str(model_path)
             assert ffn["top_k"] == 2, str(model_path)
+
+
+def test_700m_looped_pretrain_configs_default_2468_loop_choices() -> None:
+    """All helion_700m looped pretrain configs default to [2, 4, 6, 8] anchored with k=1."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    looped_700m = sorted(Path("configs/training/pretrain/helion_700m").glob("*_looped_*.yaml"))
+    assert len(looped_700m) == 8
+    runner = RecipeRunner()
+    for path in looped_700m:
+        raw = runner.load_recipe(str(path))
+        cfg = TrainConfig(**raw["training"])
+        assert cfg.use_mixed_depth_loops is True, str(path)
+        assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
+        assert cfg.ensure_these_k_everystep == [1], str(path)
+        assert cfg.mixed_depth_k1_override_fraction == 0.0, str(path)

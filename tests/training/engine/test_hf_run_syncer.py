@@ -3,6 +3,8 @@
 import time
 from pathlib import Path
 
+import pytest
+
 from helion.training.engine.hf_run_syncer import HfRunSyncer
 from helion.training.engine.hf_sync_config import HfSyncConfig
 
@@ -53,3 +55,52 @@ def test_trigger_push_runs_non_blocking_upload(tmp_path: Path) -> None:
     while not calls and time.time() < deadline:
         time.sleep(0.01)
     assert calls == ["org/helion"]
+
+
+def test_push_configs_async_uploads_only_yaml_patterns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``push_configs_async`` passes only ``*.yaml`` patterns to ``_default_upload``."""
+    calls: list[tuple[Path, str, str, bool, list[str]]] = []
+
+    def fake_default_upload(
+        folder: Path,
+        repo_id: str,
+        path_in_repo: str,
+        private: bool,
+        allow_patterns: list[str],
+    ) -> None:
+        calls.append((folder, repo_id, path_in_repo, private, allow_patterns))
+
+    monkeypatch.setattr(HfRunSyncer, "_default_upload", staticmethod(fake_default_upload))
+    cfg = HfSyncConfig(
+        enabled=True,
+        repo_id="org/helion",
+        allow_patterns=["latest.pt", "*.yaml", "tb/**"],
+    )
+    syncer = HfRunSyncer(tmp_path, cfg)
+    assert syncer.push_configs_async() is True
+
+    deadline = time.time() + 2.0
+    while not calls and time.time() < deadline:
+        time.sleep(0.01)
+
+    assert len(calls) == 1
+    assert calls[0] == (tmp_path, "org/helion", tmp_path.name, True, ["*.yaml"])
+
+
+def test_push_configs_async_returns_false_when_ineligible(tmp_path: Path) -> None:
+    """``push_configs_async`` returns False when disabled, missing repo/dir, or no YAML pattern."""
+    assert not HfRunSyncer(
+        tmp_path, HfSyncConfig(enabled=False, repo_id="org/helion")
+    ).push_configs_async()
+    assert not HfRunSyncer(
+        tmp_path, HfSyncConfig(enabled=True, repo_id=None)
+    ).push_configs_async()
+    assert not HfRunSyncer(
+        tmp_path / "missing_dir", HfSyncConfig(enabled=True, repo_id="org/helion")
+    ).push_configs_async()
+    assert not HfRunSyncer(
+        tmp_path,
+        HfSyncConfig(enabled=True, repo_id="org/helion", allow_patterns=["latest.pt", "tb/**"]),
+    ).push_configs_async()

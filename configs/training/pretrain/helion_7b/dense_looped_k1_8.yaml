@@ -50,7 +50,7 @@ training:
   fused_linear_ce: true
   use_gradient_checkpointing: true
   checkpoint_every_n_layers: 2
-  # Shuffled-bag uniform sampling over [2, 4, 8] anchored with k=1 every step.
+  # Shuffled-bag uniform sampling over [2, 4, 6, 8] anchored with k=1 every step.
   use_mixed_depth_loops: true
   fixed_num_loops: null
   mixed_depth_mode: uniform
