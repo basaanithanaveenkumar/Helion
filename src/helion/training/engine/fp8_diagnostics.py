@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import torch
@@ -25,9 +25,11 @@ class Fp8Diagnostics:
     def __init__(
         self, model: nn.Module, config: TorchTitanFp8Config,
         device: torch.device, start_step: int = 0,
+        optimizer: torch.optim.Optimizer | None = None,
     ) -> None:
         """Index converted ``Float8Linear`` and skipped ELR/high-precision modules."""
         self.model, self.config, self.device = model, config, device
+        self.optimizer = optimizer
         self._start_step = start_step
         self._end_step = start_step + config.debug_steps
         self._anomalies: list[str] = []
@@ -102,11 +104,12 @@ class Fp8Diagnostics:
     @torch.no_grad()
     def _measure_group(
         self, modules: list[tuple[str, nn.Module]]
-    ) -> tuple[float, float, int, int, float]:
-        """Return ``(max_abs_w, max_abs_g, nonfinite_w, nonfinite_g, zero_grad_frac)``."""
+    ) -> tuple[float, float, int, int, float, list[str]]:
+        """Return ``(max_abs_w, max_abs_g, nf_w, nf_g, zero_grad_frac, dead_sample)``."""
         max_w = max_g = 0.0
         nf_w = nf_g = zero_g = with_w = 0
-        for _, mod in modules:
+        dead: list[str] = []
+        for fqn, mod in modules:
             w = getattr(mod, "weight", None)
             if not isinstance(w, torch.Tensor):
                 continue
@@ -118,6 +121,8 @@ class Fp8Diagnostics:
                 max_w = max(max_w, float(wf.abs().max().item()) if wf.numel() else 0.0)
             if w.grad is None:
                 zero_g += 1
+                if len(dead) < 4:
+                    dead.append(fqn)
                 continue
             gf = w.grad.detach().float()
             if not bool(torch.isfinite(gf).all().item()):
@@ -125,12 +130,16 @@ class Fp8Diagnostics:
                 continue
             g_max = float(gf.abs().max().item()) if gf.numel() else 0.0
             max_g = max(max_g, g_max)
-            zero_g += int(g_max == 0.0)
-        return max_w, max_g, nf_w, nf_g, (zero_g / with_w if with_w > 0 else 0.0)
+            if g_max == 0.0:
+                zero_g += 1
+                if len(dead) < 4:
+                    dead.append(fqn)
+        return max_w, max_g, nf_w, nf_g, (zero_g / with_w if with_w > 0 else 0.0), dead
 
     def _record_warnings(
         self, step: int, loss: float, grad_norm: float, grad_clip_norm: float,
         max_w: float, nf_w: int, nf_g: int, zero_frac: float,
+        dead_names: Sequence[str] = (),
     ) -> bool:
         """Emit warnings for stability anomalies; return True if non-finite detected."""
         has_nf = (not math.isfinite(loss)) or nf_w > 0 or nf_g > 0
@@ -143,8 +152,32 @@ class Fp8Diagnostics:
         if math.isfinite(grad_norm) and grad_norm > 10.0 * max(grad_clip_norm, 1.0):
             self._flag(step, f"grad_norm={grad_norm:.2f} (> 10x clip)")
         if step > self._start_step + 1 and zero_frac > 0.0:
-            self._flag(step, f"fp8_zero_grad_frac={zero_frac:.3f} (dead/unreached layers)")
+            sample = f" sample={list(dead_names[:4])}" if dead_names else ""
+            self._flag(step, f"fp8_zero_grad_frac={zero_frac:.3f} (dead/unreached layers){sample}")
         return has_nf
+
+    def _format_lr(self, batch_out: Mapping[str, Any]) -> str:
+        """Format active optimizer LR(s) for diagnostic logging."""
+        if self.optimizer is None:
+            return f" lr={float(batch_out['lr']):.2e}" if "lr" in batch_out else ""
+        groups = self.optimizer.param_groups
+        muon_lrs = [float(g["lr"]) for g in groups if g.get("use_muon")]
+        other_lrs = [float(g["lr"]) for g in groups if not g.get("use_muon")]
+        if muon_lrs and other_lrs:
+            return f" lr={muon_lrs[0]:.2e}/{other_lrs[0]:.2e}"
+        uniq = list(dict.fromkeys(float(g["lr"]) for g in groups))
+        return " lr=" + "/".join(f"{v:.2e}" for v in uniq[:2]) if uniq else ""
+
+    @staticmethod
+    def _compute_tok_per_s(batch_out: Mapping[str, Any]) -> float:
+        """Read ``tokens_per_second`` or derive from ``num_tokens / step_time_seconds``."""
+        tok_s = float(batch_out.get("tokens_per_second", 0.0))
+        if tok_s > 0.0:
+            return tok_s
+        step_s = float(batch_out.get("step_time_seconds", 0.0))
+        if "num_tokens" in batch_out and step_s > 0.0:
+            return float(batch_out["num_tokens"]) / max(step_s, 1e-9)
+        return 0.0
 
     def _flag(self, step: int, detail: str, error: bool = False) -> None:
         msg = f"step {step}: {detail}"
@@ -181,11 +214,11 @@ class Fp8Diagnostics:
         if not self.is_active(step):
             return {}
         target = self._fp8_modules if self._fp8_modules else self._eligible_plain
-        max_w, max_g, nf_w, nf_g, zero_frac = self._measure_group(target)
-        elr_w, elr_g, _, _, _ = self._measure_group(self._elr_modules)
+        max_w, max_g, nf_w, nf_g, zero_frac, dead = self._measure_group(target)
+        elr_w, elr_g, _, _, _, _ = self._measure_group(self._elr_modules)
         g_norm, w_norm = float(batch_out.get("grad_norm", 0.0)), float(batch_out.get("weight_norm", 0.0))  # noqa: E501
         ratio = g_norm / max(w_norm, 1e-12)
-        tok_s, z_loss = float(batch_out.get("tokens_per_second", 0.0)), float(batch_out.get("z_loss", 0.0))  # noqa: E501
+        tok_s, z_loss = self._compute_tok_per_s(batch_out), float(batch_out.get("z_loss", 0.0))
         self._max_w_seen, self._max_g_seen = max(self._max_w_seen, max_w), max(self._max_g_seen, max_g)  # noqa: E501
         self._last_tok_per_s = tok_s if tok_s > 0 else self._last_tok_per_s
         scalars: dict[str, float] = {
@@ -195,14 +228,14 @@ class Fp8Diagnostics:
         }
         if math.isfinite(ratio):
             scalars["fp8_debug/grad_to_weight_ratio"] = ratio
-        vram_str = self._vram_stats(scalars)
+        vram_str, lr_str = self._vram_stats(scalars), self._format_lr(batch_out)
         has_nf = self._record_warnings(
-            step, loss, g_norm, grad_clip_norm, max_w, nf_w, nf_g, zero_frac
+            step, loss, g_norm, grad_clip_norm, max_w, nf_w, nf_g, zero_frac, dead
         )
         logger.info(
-            "[FP8 Debug step={}/{}] loss={:.4f} z={:.2e} gnorm={:.3f} g/w={:.2e} "
+            "[FP8 Debug step={}/{}] loss={:.4f} z={:.2e}{} gnorm={:.3f} g/w={:.2e} "
             "fp8_w={:.3f} fp8_g={:.3f} zero_g={:.2f} elr_w={:.3f} elr_g={:.3f} tok/s={:.0f}{}",
-            step, self._end_step, loss, z_loss, g_norm, ratio,
+            step, self._end_step, loss, z_loss, lr_str, g_norm, ratio,
             max_w, max_g, zero_frac, elr_w, elr_g, tok_s, vram_str,
         )
         if has_nf and self.config.fail_on_non_finite:

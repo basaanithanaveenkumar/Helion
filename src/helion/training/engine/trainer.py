@@ -458,7 +458,8 @@ class Trainer:
         fp8_diag: Fp8Diagnostics | None = None
         if self.config.torch_titan_fp8.enabled:
             fp8_diag = Fp8Diagnostics(
-                self.model, self.config.torch_titan_fp8, self.device, start_step=start_step
+                self.model, self.config.torch_titan_fp8, self.device,
+                start_step=start_step, optimizer=self.optimizer,
             )
             fp8_diag.log_startup_audit()
         RunConfigSnapshotter(

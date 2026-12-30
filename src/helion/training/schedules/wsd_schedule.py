@@ -3,6 +3,7 @@
 import math
 from typing import Literal
 
+from loguru import logger
 from torch.optim import Optimizer
 
 from helion.core.registry import SCHEDULES
@@ -40,16 +41,18 @@ class WsdSchedule:
             raise ValueError(f"decay_type must be one of {sorted(_VALID_DECAYS)}, got {decay_type!r}.")  # noqa: E501
         if not 0.0 <= decay_fraction <= 1.0:
             raise ValueError(f"decay_fraction must be in [0, 1], got {decay_fraction}.")
-        self.base_lr = base_lr
-        self.total_steps = total_steps
-        self.warmup_fraction = warmup_fraction
-        self.min_lr_ratio = min_lr_ratio
-        self.warmup_steps = warmup_steps
-        self.decay_type: DecayType = decay_type
-        self.decay_fraction = decay_fraction
+        self.base_lr, self.total_steps = base_lr, total_steps
+        self.warmup_fraction, self.min_lr_ratio = warmup_fraction, min_lr_ratio
+        self.warmup_steps, self.decay_type = warmup_steps, decay_type
+        self.decay_fraction, self.last_step = decay_fraction, 0
         self.cooldown_start: int | None = None
         self.cooldown_steps: int | None = None
-        self.last_step = 0
+        if total_steps is None and warmup_steps is None and warmup_fraction > 0.0:
+            logger.warning(
+                "WsdSchedule has total_steps=None and warmup_steps=None with warmup_fraction={}; "
+                "warmup will be 0 steps unless schedule.warmup_steps is set explicitly.",
+                warmup_fraction,
+            )
 
     def start_cooldown(self, step: int, cooldown_steps: int) -> None:
         """Begin decay from ``base_lr`` to ``min_lr`` at 0-based ``step``."""
@@ -99,10 +102,18 @@ class WsdSchedule:
         return self.base_lr
 
     def step(self, optimizer: Optimizer, step: int) -> float:
-        """Update optimizer parameter-group learning rates preserving ``lr_scale``."""
+        """Update optimizer group LRs, preserving ``lr_scale`` or ``initial_lr`` ratios."""
         lr = self.get_lr(step)
-        for group in optimizer.param_groups:
-            group["lr"] = lr * float(group.get("lr_scale", 1.0))
+        scale = lr / self.base_lr
+        groups = optimizer.param_groups
+        for group in groups:
+            if "lr_scale" in group:
+                group["lr"] = lr * float(group["lr_scale"])
+            elif len(groups) == 1 and "initial_lr" not in group:
+                group["lr"] = lr
+            else:
+                initial_lr = float(group.setdefault("initial_lr", float(group["lr"])))
+                group["lr"] = initial_lr * scale
         self.last_step = step + 1
         return lr
 

@@ -139,3 +139,21 @@ def test_muon_8bit_builder_routes_elr_and_router_to_adamw() -> None:
     for name in muon_names:
         assert id(named[name]) in muon_ids, name
         assert id(named[name]) not in adamw_decay_ids, name
+
+
+def test_muon_8bit_builder_sets_lr_scale_on_all_groups() -> None:
+    """Muon group gets lr_scale=1.0; AdamW decay and no-decay groups get adamw_lr / lr."""
+    model = _ToyLM()
+    lr = 0.015
+    adamw_lr = 3e-4
+    expected_adamw_scale = adamw_lr / lr
+    opt = Muon8BitBuilder(lr=lr, adamw_lr=adamw_lr, weight_decay=0.05).build(model)
+    assert len(opt.param_groups) == 3
+
+    muon_group, decay_group, nodecay_group = opt.param_groups
+    assert muon_group["use_muon"] is True
+    assert muon_group["lr_scale"] == pytest.approx(1.0)
+    assert decay_group["use_muon"] is False
+    assert decay_group["lr_scale"] == pytest.approx(expected_adamw_scale)
+    assert nodecay_group["use_muon"] is False
+    assert nodecay_group["lr_scale"] == pytest.approx(expected_adamw_scale)

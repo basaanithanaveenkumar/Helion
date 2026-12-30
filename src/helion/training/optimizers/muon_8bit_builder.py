@@ -70,26 +70,24 @@ class Muon8BitBuilder:
                 decay_params.append(param)
             else:
                 nodecay_params.append(param)
+        common = {
+            "block_size": self.block_size, "use_kahan": self.use_kahan,
+            "weight_decay": self.weight_decay,
+        }
+        adamw_common = {
+            **common, "use_muon": False, "lr": self.adamw_lr,
+            "lr_scale": self.adamw_lr / self.lr, "betas": self.betas, "eps": self.eps,
+        }
         groups = []
         if muon_params:
             groups.append({
-                "params": muon_params, "use_muon": True, "lr": self.lr,
-                "momentum": self.momentum, "nesterov": self.nesterov,
-                "ns_steps": self.ns_steps, "weight_decay": self.weight_decay,
-                "block_size": self.block_size, "use_kahan": self.use_kahan,
+                **common, "params": muon_params, "use_muon": True, "lr": self.lr, "lr_scale": 1.0,
+                "momentum": self.momentum, "nesterov": self.nesterov, "ns_steps": self.ns_steps,
             })
         if decay_params:
-            groups.append({
-                "params": decay_params, "use_muon": False, "lr": self.adamw_lr,
-                "weight_decay": self.weight_decay, "betas": self.betas, "eps": self.eps,
-                "block_size": self.block_size, "use_kahan": self.use_kahan,
-            })
+            groups.append({**adamw_common, "params": decay_params})
         if nodecay_params:
-            groups.append({
-                "params": nodecay_params, "use_muon": False, "lr": self.adamw_lr,
-                "weight_decay": 0.0, "betas": self.betas, "eps": self.eps,
-                "block_size": self.block_size, "use_kahan": self.use_kahan,
-            })
+            groups.append({**adamw_common, "params": nodecay_params, "weight_decay": 0.0})
         if not groups:
             raise ValueError("Model has no trainable parameters for Muon8BitBuilder.")
         return Muon8Bit(

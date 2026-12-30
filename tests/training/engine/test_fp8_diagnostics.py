@@ -166,3 +166,63 @@ def test_inspect_step_raises_when_fail_on_non_finite_enabled() -> None:
     model.proj.weight.grad = torch.full_like(model.proj.weight, float("inf"))
     with pytest.raises(RuntimeError, match="fail_on_non_finite"):
         diag.inspect_step(2, 1.0, batch_out, grad_clip_norm=1.0)
+
+
+def test_inspect_step_tok_per_s_fallback_and_lr_logging() -> None:
+    """Derives tok/s from num_tokens/step_time_seconds and logs optimizer or batch_out LRs."""
+    model = _ToyModel()
+    with torch.no_grad():
+        model.proj.weight.fill_(1.0)
+        model.proj.weight.grad = torch.full_like(model.proj.weight, 0.1)
+
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=5)
+    opt = torch.optim.SGD(
+        [
+            {"params": [model.proj.weight], "lr": 1.5e-2, "use_muon": True},
+            {"params": [model.lm_head.weight], "lr": 3.0e-4, "use_muon": False},
+        ]
+    )
+    diag_with_opt = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0, optimizer=opt)
+    batch_out = {
+        "grad_norm": 1.0,
+        "weight_norm": 2.0,
+        "num_tokens": 10000,
+        "step_time_seconds": 0.5,
+        "lr": 9.9e-3,
+    }
+    with _capture_logs() as logs_opt:
+        diag_with_opt.inspect_step(1, 2.0, batch_out, grad_clip_norm=1.0)
+
+    info_opt = [msg for lvl, msg in logs_opt if lvl == "INFO" and "[FP8 Debug " in msg]
+    assert len(info_opt) == 1
+    assert "tok/s=20000" in info_opt[0]
+    assert "lr=1.50e-02/3.00e-04" in info_opt[0]
+
+    diag_no_opt = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0, optimizer=None)
+    with _capture_logs() as logs_no_opt:
+        diag_no_opt.inspect_step(1, 2.0, batch_out, grad_clip_norm=1.0)
+
+    info_no_opt = [msg for lvl, msg in logs_no_opt if lvl == "INFO" and "[FP8 Debug " in msg]
+    assert len(info_no_opt) == 1
+    assert "tok/s=20000" in info_no_opt[0]
+    assert "lr=9.90e-03" in info_no_opt[0]
+
+
+def test_inspect_step_logs_sample_dead_layer_names_for_none_and_zero_grads() -> None:
+    """Dead-layer warning includes sample=[...] for both None grads and all-zero grads."""
+    model = _ToyModel()
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=5, fail_on_non_finite=False)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0)
+    batch_out = {"grad_norm": 0.5, "weight_norm": 1.0}
+
+    model.proj.weight.grad = None
+    with _capture_logs() as logs_none:
+        diag.inspect_step(2, 2.0, batch_out, grad_clip_norm=1.0)
+    warn_none = [msg for lvl, msg in logs_none if lvl == "WARNING"]
+    assert any("fp8_zero_grad_frac=" in m and "sample=['proj']" in m for m in warn_none)
+
+    model.proj.weight.grad = torch.zeros_like(model.proj.weight)
+    with _capture_logs() as logs_zero:
+        diag.inspect_step(3, 2.0, batch_out, grad_clip_norm=1.0)
+    warn_zero = [msg for lvl, msg in logs_zero if lvl == "WARNING"]
+    assert any("fp8_zero_grad_frac=" in m and "sample=['proj']" in m for m in warn_zero)
