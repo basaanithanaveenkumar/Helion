@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Keeping the GPU Fed: Parallel Rolling Prefetch, Batch Rust Tokenization &amp; Cached Shards · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/fast_rolling_data_pipeline_and_batch_tokenization.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · DATA</p>
+    <h1>Keeping the GPU Fed: Parallel Rolling Prefetch, Batch Rust Tokenization &amp; Cached Shards</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="Keeping the GPU Fed: Parallel Rolling Prefetch, Batch Rust Tokenization &amp; Cached Shards" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-the-data-pipeline-flows-before-vs-after">How the Data Pipeline Flows (Before vs After)</a></li><li><a href="#three-tiny-worked-examples">Three Tiny Worked Examples</a></li><li><a href="#verbatim-code-snippets">Verbatim Code Snippets</a></li><li><a href="#how-to-diagnose-whether-data-loading-is-still-bottlenecking-you">How to Diagnose Whether Data Loading Is Still Bottlenecking You</a></li><li><a href="#verification-honest-limits">Verification &amp; Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>During live 7B pretraining on an <strong>NVIDIA RTX PRO 6000 Blackwell</strong>, even when the graphics processing unit (<strong>GPU</strong>) math itself is fast, training slows down whenever the central processing unit (<strong>CPU</strong>) cannot prepare the next batch of tokens in time. That shows up as periodic gaps where GPU utilization drops to 0%.</p>
+<p>Our streaming data pipeline had four quiet bottlenecks:</p>
+<ol>
+<li><strong>One document at a time:</strong> <code>HelionTokenizer.encode()</code> called into the Rust tokenizer library inside a Python loop once per document, acquiring a lock and crossing the Python-to-Rust boundary every single time.</li>
+<li><strong>One network stream at a time:</strong> <code>WeightedDatasetStreamer</code> waited synchronously for one Hugging Face dataset stream to yield a document before asking the next source.</li>
+<li><strong>Repeated manifest reads:</strong> <code>RollingTokenDataset</code> re-read the entire JavaScript Object Notation (<strong>JSON</strong>) shard manifest from disk on every sample lookup instead of caching it in memory.</li>
+<li><strong>Blocking memory copies &amp; invisible wait time:</strong> Host-to-device (<strong>H2D</strong>) copies from CPU random-access memory (<strong>RAM</strong>) to GPU video random-access memory (<strong>VRAM</strong>) waited synchronously, and our step diagnostics did not print how long the GPU waited for data (<code>wait=Xs</code>).</li>
+</ol>
+<h2 id="what">What</h2>
+<p>In <a href="https://github.com/basaanithanaveenkumar/Helion/pull/124">PR #124</a>, we sped up every stage of Helion&#x27;s rolling pretraining data pipeline without changing token IDs, cache paths, or checkpoint manifests:</p>
+<ul>
+<li><strong>Multi-threaded Rust batch tokenization:</strong> Added <code>HelionTokenizer.encode_batch()</code> (<code>5.50M</code> vs <code>1.66M tok/s</code> = <strong><code>3.32×</code> faster</strong>, bit-exact token IDs on <code>super_bpe_64k</code>).</li>
+<li><strong>Parallel per-source document prefetching:</strong> Added <code>PrefetchDocQueue</code> (bounded daemon threads per source with shared-deadline shutdown) and thread-safe deduplication locking in <code>WeightedDatasetStreamer</code>.</li>
+<li><strong>Faster rolling shard production:</strong> Vectorized NumPy bounds checks, in-memory Secure Hash Algorithm 256-bit (<strong>SHA-256</strong>) hashing, and buffer-capped rollback in <code>RollingProducer</code> (<strong><code>3.76×</code> faster</strong> across 4 simulated delayed sources).</li>
+<li><strong>Thread-safe <code>bisect</code> manifest cache:</strong> <code>RollingTokenDataset</code> keeps sorted ready-shard endpoints in memory (<code>1</code> manifest read instead of <code>10+</code> repeated disk scans).</li>
+<li><strong>Async H2D transfers &amp; telemetry:</strong> Switched <code>StepRunner._micro_step()</code> to <code>non_blocking=True</code> H2D copies, bumped <code>PretrainLoader</code> <code>prefetch_factor=4</code> and default <code>rolling_prefetch_batches=32</code>, and added <code>wait={wait_s:.2f}s</code> to <code>Fp8Diagnostics</code>.</li>
+</ul>
+<hr>
+<h2 id="how-the-data-pipeline-flows-before-vs-after">How the Data Pipeline Flows (Before vs After)</h2>
+<p>Think of training like a kitchen: the GPU is the chef cooking batches, and the CPU pipeline is the prep team fetching, chopping, and plating ingredients.</p>
+<div class="mermaid">flowchart LR
+    subgraph Before[&quot;Before PR #124 (Sequential Prep)&quot;]
+        S1[&quot;Stream 1 doc&quot;] --&gt; T1[&quot;Python loop: encode(doc)&quot;]
+        T1 --&gt; H1[&quot;SHA-256 + Python checks&quot;]
+        H1 --&gt; M1[&quot;Re-read manifest on disk&quot;]
+        M1 --&gt; C1[&quot;Blocking H2D copy&quot;]
+    end
+    subgraph After[&quot;After PR #124 (Parallel Prep)&quot;]
+        S2[&quot;PrefetchDocQueue per source&quot;] --&gt; T2[&quot;Rust encode_batch(texts)&quot;]
+        T2 --&gt; H2[&quot;Vectorized NumPy + in-memory SHA-256&quot;]
+        H2 --&gt; M2[&quot;Locked bisect manifest cache&quot;]
+        M2 --&gt; C2[&quot;Async non_blocking H2D copy&quot;]
+    end</div>
+<p><em>What to notice: Every step now runs in parallel or in vectorized batches, and the <code>bisect</code> manifest cache removes repeated disk input/output (<strong>I/O</strong>) from the hot path.</em></p>
+<hr>
+<h2 id="three-tiny-worked-examples">Three Tiny Worked Examples</h2>
+<h3>1. Why <code>encode_batch()</code> is <code>3.32×</code> faster than calling <code>encode()</code> in a loop</h3>
+<p>Suppose you have 64 short documents to tokenize:</p>
+<ul>
+<li><strong>Before (<code>encode</code> loop):</strong> Python grabs the threading lock, toggles <code>encode_special_tokens</code>, calls into Rust for <strong>1</strong> document, releases the lock, and repeats <strong>64 times</strong>. Because of Python&#x27;s Global Interpreter Lock (<strong>GIL</strong>), Rust only gets to use 1 thread per call.</li>
+<li><strong>After (<code>encode_batch</code>):</strong> Python crosses into Rust <strong>once</strong> with a list of 64 strings. The Rust <code>tokenizers</code> crate releases the GIL internally and tokenizes all 64 documents across multiple CPU cores at the same time.</li>
+</ul>
+<p>Measured on our frozen <code>super_bpe_64k</code> tokenizer:</p>
+<table><thead><tr><th>Method</th><th>Measured Throughput</th><th>Output Equivalence</th></tr></thead><tbody>
+<tr><td><code>HelionTokenizer.encode()</code> loop</td><td><code>1.66M tok/s</code></td><td>Baseline</td></tr>
+<tr><td><code>HelionTokenizer.encode_batch()</code></td><td><strong><code>5.50M tok/s</code></strong> (<strong><code>3.32×</code></strong>)</td><td>Bit-exact token IDs</td></tr>
+</tbody></table>
+<h3>2. Why parallel source prefetching is <code>3.76×</code> faster across 4 delayed sources</h3>
+<p>Imagine 4 dataset streams (<code>english</code>, <code>code</code>, <code>math</code>, <code>reasoning</code>), and each network read takes <code>10 ms</code>:</p>
+<ul>
+<li><strong>Before:</strong> Read source A (<code>10 ms</code>) → wait → read source B (<code>10 ms</code>) → wait → source C (<code>10 ms</code>) → wait → source D (<code>10 ms</code>) = <strong><code>40 ms</code></strong> for 4 documents.</li>
+<li><strong>After:</strong> Each source has its own bounded <code>PrefetchDocQueue</code> daemon thread. All 4 reads overlap in wall-clock time → <strong><code>~10 ms</code></strong> for 4 documents.</li>
+</ul>
+<p>In our benchmark with 4 delayed synthetic sources, <code>RollingProducer</code> produced shards <strong><code>3.76×</code> faster</strong>.</p>
+<h3>3. Why <code>bisect</code> turns manifest lookups from <code>O(S)</code> disk reads into <code>O(log S)</code> RAM lookups</h3>
+<p>Suppose your rolling cache has 20 ready shard files covering token positions <code>[0..80M]</code> (<code>4M</code> tokens per shard):</p>
+<ul>
+<li><strong>Before:</strong> Every lookup opened <code>manifest.jsonl</code> on disk, parsed JSON lines, and scanned linearly to find which shard holds token <code>53,200,000</code>.</li>
+<li><strong>After:</strong> <code>RollingTokenDataset</code> caches the sorted list <code>_ready_ends = [4M, 8M, ..., 80M]</code> under a lock. <code>bisect.bisect_right(_ready_ends, 53_200_000)</code> jumps straight to index <code>13</code> in <strong>~5 comparisons</strong> in RAM — zero disk I/O unless the requested token isn&#x27;t ready yet.</li>
+</ul>
+<hr>
+<h2 id="verbatim-code-snippets">Verbatim Code Snippets</h2>
+<h3>Multi-threaded Rust batch tokenization (<code>src/helion/data/tokenization/helion_tokenizer.py</code>)</h3>
+<pre><code>    def encode_batch(self, texts: Sequence[str], allow_special: bool = False) -&gt; list[list[int]]:
+        &quot;&quot;&quot;Batch-encode ``texts`` via the multi-threaded Rust backend.&quot;&quot;&quot;
+        if not texts:
+            return []
+        with self._lock:
+            # In HF tokenizers, encode_special_tokens=True forces special strings through BPE.
+            self._backend.encode_special_tokens = not allow_special
+            encodings = self._backend.encode_batch(list(texts), add_special_tokens=False)
+        return [list(enc.ids) for enc in encodings]</code></pre>
+<p><em>What to notice: It preserves the exact same <code>allow_special=False</code> prompt-injection safety guard as <code>encode()</code>, while paying the Python-to-Rust boundary and lock cost once per batch.</em></p>
+<h3>Bounded daemon document prefetching (<code>src/helion/data/packing/prefetch_doc_queue.py</code>)</h3>
+<pre><code>class PrefetchDocQueue:
+    &quot;&quot;&quot;Prefetches string documents from an iterable on a daemon thread in batches.&quot;&quot;&quot;
+
+    def __init__(
+        self,
+        docs: Iterable[str],
+        buffer_docs: int = 128,
+        stop_event: Any | None = None,
+    ) -&gt; None:
+        &quot;&quot;&quot;Start a daemon thread pulling from ``docs`` into a bounded queue (single-consumer).&quot;&quot;&quot;
+        if buffer_docs &lt; 1:
+            raise ValueError(f&quot;buffer_docs must be &gt;= 1, got {buffer_docs}.&quot;)
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=buffer_docs)
+        self._external_stop = stop_event
+        self._stop = threading.Event()
+        self._eof = False
+        self._deferred: Any | None = None
+        self._thread = threading.Thread(target=self._run, args=(docs,), daemon=True)
+        self._thread.start()</code></pre>
+<p><em>What to notice: <code>maxsize=buffer_docs</code> bounds memory usage so a fast stream never eats all host RAM, and <code>stop_event</code> lets all source threads shut down cleanly together.</em></p>
+<h3>Thread-safe <code>bisect</code> shard lookup (<code>src/helion/data/datasets/rolling_token_dataset.py</code>)</h3>
+<pre><code>    def _find_covering_shard(self, token_pos: int) -&gt; dict[str, Any]:
+        &quot;&quot;&quot;Find the ready shard containing ``token_pos``, waiting if not yet produced.&quot;&quot;&quot;
+        with self._lock:
+            pos = bisect.bisect_right(self._ready_ends, token_pos)
+            if pos &lt; len(self._ready_entries):
+                cached = self._ready_entries[pos]
+                if int(cached[&quot;first_token&quot;]) &lt;= token_pos:
+                    return cached
+        while True:
+            with self._lock:
+                entries = self._refresh_cache_locked()
+            for entry in entries:</code></pre>
+<p><em>What to notice: The lock prevents a race between checkpoint eviction (<code>on_checkpoint</code>) and background prefetching (<code>_prefetch_loop</code>).</em></p>
+<hr>
+<h2 id="how-to-diagnose-whether-data-loading-is-still-bottlenecking-you">How to Diagnose Whether Data Loading Is Still Bottlenecking You</h2>
+<p>Look at the new <code>wait=</code> field in the <code>[FP8 Debug]</code> log lines:</p>
+<pre><code>[FP8 Debug step=12/20] ... tok/s=2972 wait=0.02s vram=57.7/85.9GiB</code></pre>
+<ul>
+<li><strong><code>wait &lt; 0.05s</code>:</strong> Data loading is keeping up — the GPU is compute-bound (optimize kernels/checkpointing next).</li>
+<li><strong><code>wait &gt; 0.50s</code>:</strong> The GPU is stalling on data — check Hugging Face network bandwidth, CPU core count, or <code>rolling_budget_gb</code>.</li>
+</ul>
+<hr>
+<h2 id="verification-honest-limits">Verification &amp; Honest Limits</h2>
+<ul>
+<li><strong>Unit &amp; integration tests:</strong> All <code>1,204</code> tests passed in PR #124 (including rollback exactness when a shard finishes mid-buffer and thread-safety between checkpoint eviction and prefetch).</li>
+<li><strong>What this does NOT solve:</strong></li>
+<li>If the remote Hugging Face Hub throttles downloads or your pod has slow internet, <code>PrefetchDocQueue</code> hides jitter across sources but cannot beat raw link bandwidth.</li>
+<li>PyArrow JSON schema hiccups on external streaming datasets (such as <code>swallow_code_v2</code> falling back to Python <code>json.loads</code>) still run slower on that individual source, though other sources now run in parallel instead of waiting behind it.</li>
+<li>At <code>7B</code> dense pretraining on a single RTX PRO 6000, once <code>wait</code> is near <code>0.00s</code>, throughput is dominated by GPU math, optimizer overhead, and gradient checkpointing — covered in our companion post, <strong><a href="../7b_fp8_single_gpu_throughput_muon8bit_ckpt_mxfp8/">Pushing 7B FP8 Single-GPU Throughput: Fused Muon8Bit, Single-Level Checkpointing &amp; MXFP8</a></strong>.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../elr_phase_schedule_and_partial_init/">← ELR Phase-Marker Loop Scheduling, Exact Paper De</a><a href="../fill_in_the_middle_fim/">Fill-in-the-Middle (FIM) Code Formatting in Heli →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>

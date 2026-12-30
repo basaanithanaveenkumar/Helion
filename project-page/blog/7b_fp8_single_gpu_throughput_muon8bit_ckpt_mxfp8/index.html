@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pushing 7B FP8 Single-GPU Throughput: Fused Muon8Bit, Single-Level Checkpointing &amp; MXFP8 · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/7b_fp8_single_gpu_throughput_muon8bit_ckpt_mxfp8.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Pushing 7B FP8 Single-GPU Throughput: Fused Muon8Bit, Single-Level Checkpointing &amp; MXFP8</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Pushing 7B FP8 Single-GPU Throughput: Fused Muon8Bit, Single-Level Checkpointing &amp; MXFP8" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#architecture-triple-nested-vs-single-level-checkpointing">Architecture: Triple-Nested vs Single-Level Checkpointing</a></li><li><a href="#four-tiny-worked-examples">Four Tiny Worked Examples</a></li><li><a href="#verbatim-code-snippets">Verbatim Code Snippets</a></li><li><a href="#honest-limits-open-items">Honest Limits &amp; Open Items</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>After fixing the live learning-rate divergence in <a href="https://github.com/basaanithanaveenkumar/Helion/pull/122">PR #122</a>, <strong>Helion 7B Dense Looped</strong> (<code>6.785B</code> parameters, 56 layers, sequence length <code>8,192</code>, <code>batch_size=2</code>, <code>grad_accum_steps=4</code>) trained stably in 8-bit floating-point (<strong>FP8</strong>) precision on a single <strong>NVIDIA RTX PRO 6000 Blackwell</strong> (96 GB video random-access memory, <strong>VRAM</strong>, compute capability <strong>SM120</strong>).</p>
+<p>Stability was solved — <strong>speed was not.</strong> The healthy baseline ran at <strong><code>2,965 tok/s</code> (~<code>256M tok/day</code>)</strong>, far below what an SM120 Blackwell graphics processing unit (<strong>GPU</strong>) should deliver. Profiling the step loop uncovered <strong>8 pure-software bottlenecks</strong>:</p>
+<ol>
+<li>Eager <code>Muon8Bit.step()</code> launched dozens of uncompiled quantization and Newton-Schulz kernels per matrix.</li>
+<li><code>LoopConditionedSublayer</code>, standalone <code>RMSNorm</code>, <code>AdaptiveDeltaUpdate</code>, and <code>EntryModulation</code> ran uncompiled outside <code>CompileTargets</code>.</li>
+<li><code>StepRunner._micro_step()</code> executed <code>.cpu()</code>, <code>.tolist()</code>, and <code>.item()</code> synchronization calls on every microbatch, stalling the GPU pipeline.</li>
+<li><strong>Triple-nested gradient checkpointing</strong> wrapped <code>prelude</code>, <code>core.block</code>, and <code>coda</code>, then wrapped inner layers, then wrapped leaf ops — recomputing forward passes roughly <strong>~3× instead of ~1×</strong>.</li>
+<li><code>PortValidator</code> kept ~1,000 Python forward pre/post shape-check hooks permanently attached (<strong>~8,000 Python callbacks/step</strong>).</li>
+<li><code>CheckpointManager.save_step()</code> called <code>torch.save()</code> <strong>twice</strong> (<code>step_XXXXXXX.pt</code> and <code>latest.pt</code> = <strong><code>69.6 GB</code></strong> synchronous write on 7B), and <code>histogram_every_steps: 500</code> hooked every layer periodically.</li>
+<li>Remaining 32-bit floating-point (<strong>FP32</strong>) matrix multiplies ran without TensorFloat-32 (<strong>TF32</strong>) enabled.</li>
+<li>Our RTX PRO 6000 config defaulted to <code>rowwise</code> FP8 instead of Blackwell&#x27;s native microscaling FP8 (<strong>MXFP8</strong>) Tensor Core recipe, and used a <code>20k</code>-step <code>k=1</code> warmup instead of <code>10k</code>.</li>
+</ol>
+<h2 id="what">What</h2>
+<p>We shipped all 8 fixes across two squash-merged PRs:</p>
+<ul>
+<li><strong><a href="https://github.com/basaanithanaveenkumar/Helion/pull/125">PR #125</a>:</strong> <code>Muon8BitKernels</code> (compiled pure-tensor optimizer steps with 1D tensor scalars), expanded leaf <code>torch.compile</code> (<code>311</code> standalone leaves on 7B Dense Looped), and deferred microbatch host syncs.</li>
+<li><strong><a href="https://github.com/basaanithanaveenkumar/Helion/pull/126">PR #126</a>:</strong> Single-level <code>SegmentCheckpointer</code>, post-step-1 <code>PortValidator</code> hook detachment, Blackwell native <code>mxfp8</code> with safe automatic fallback to <code>rowwise</code>, single-write hardlinked checkpoints (<code>34.8 GB</code> vs <code>69.6 GB</code>), <code>save_every_steps: 1000</code>, <code>histogram_every_steps: 0</code>, CUDA TF32 math, and <code>10,000</code>-step <code>k=1</code> warmup (~<code>655M</code> tokens).</li>
+</ul>
+<p><strong>Verified headlines before live GPU restart:</strong></p>
+<ul>
+<li><strong>Checkpoint nesting depth:</strong> <code>max_depth == 1</code> across real 7B Dense, 7B Dense Looped (<code>k=1, 3</code>), and 7B Mixture-of-Experts (<strong>MoE</strong>) (<code>route_replay=False</code> and <code>True</code>), with <strong><code>max_grad_diff = 0.00e+00</code></strong> vs uncheckpointed.</li>
+<li><strong><code>torch.compile</code> stability:</strong> <strong><code>0</code> recompiles</strong> across warmup learning rates for <code>Muon8BitKernels</code>; <strong><code>2</code> graphs / <code>0</code> recompiles</strong> across loops <code>k = 1..8</code> for <code>LoopConditionedSublayer</code>, <code>EntryModulation</code>, and <code>AdaptiveDeltaUpdate</code>; <strong>zero graph breaks</strong> across <code>detach_port_hooks()</code>.</li>
+<li><strong>Test suite:</strong> <strong><code>1,256</code> passed, <code>0</code> failed</strong> (<code>ruff</code> clean, <code>mypy</code> 0 issues across all touched/new source files), including contract-only blind testing and a cold read-only code review (<strong>0 blockers</strong>; both Major findings fixed with regression tests).</li>
+</ul>
+<hr>
+<h2 id="architecture-triple-nested-vs-single-level-checkpointing">Architecture: Triple-Nested vs Single-Level Checkpointing</h2>
+<p>Gradient checkpointing saves VRAM by throwing away intermediate activations during forward and recomputing them during backward. Doing it <strong>once</strong> costs ~1 extra forward pass. Nesting it <strong>2 or 3 levels deep</strong> forces the backward pass to recompute the same layers <strong>multiple times</strong>.</p>
+<div class="mermaid">flowchart TD
+    subgraph Old[&quot;Before PR #126: Nested Checkpointing (~3x Recompute)&quot;]
+        O1[&quot;Level 1: Outer stage checkpoint (prelude / core.block / coda)&quot;] --&gt; O2[&quot;Level 2: Every W/G layer and every 4th L layer&quot;]
+        O2 --&gt; O3[&quot;Level 3: Leaf norm / attn / add / ffn ops&quot;]
+    end
+    subgraph New[&quot;After PR #126: SegmentCheckpointer (max_depth = 1)&quot;]
+        N1[&quot;Segment 1: layers 0..3 (1 checkpoint)&quot;] --&gt; N2[&quot;Segment 2: layers 4..7 (1 checkpoint)&quot;]
+        N2 --&gt; N3[&quot;... (7 segments total on 28L core)&quot;]
+    end</div>
+<p><em>What to notice: Segment checkpointing keeps strictly one checkpoint boundary every <code>checkpoint_every_n_layers = 4</code> layers. On 7B (<code>prelude</code> 14L + <code>core</code> 28L + <code>coda</code> 14L), that gives <code>4 + 7 + 4 = 15</code> flat segments at <code>k=1</code> — zero nesting and zero redundant recompute.</em></p>
+<p>And the full training step pipeline after PR #125 and PR #126 looks like this:</p>
+<div class="mermaid">flowchart LR
+    A[&quot;Step 1: PortValidator hooks active&quot;] --&gt; B[&quot;After step 1: detach_port_hooks()&quot;]
+    B --&gt; C[&quot;Compiled leaves (311): GQA, SWA, SwiGLU, RMSNorm, ELR&quot;]
+    C --&gt; D[&quot;Single-level SegmentCheckpointer (max_depth = 1)&quot;]
+    D --&gt; E[&quot;Deferred scalar pack (zero microbatch syncs)&quot;]
+    E --&gt; F[&quot;Compiled Muon8BitKernels (1D tensor scalars)&quot;]
+    F --&gt; G[&quot;Every 1000 steps: 1 torch.save + atomic os.link latest.pt&quot;]</div>
+<p><em>What to notice: Shape/dtype checks still guard step 1, then get out of the way. Compiled leaves stay outside <code>checkpoint()</code> frames so varying loop count <code>k</code> never forces recompiles.</em></p>
+<hr>
+<h2 id="four-tiny-worked-examples">Four Tiny Worked Examples</h2>
+<h3>1. Why Python floats trigger <code>torch.compile</code> recompiles on every warmup step</h3>
+<p>Suppose your learning rate changes each step during warmup: <code>0.00010 → 0.00011 → 0.00012</code>.</p>
+<ul>
+<li>If you pass <code>lr</code> as a raw Python <code>float</code>, <code>torch.compile</code> specializes on that value or recompiles as arguments change shape/guard state.</li>
+<li>Packing <code>[momentum, lr, wd, scale]</code> into a <strong>1D FP32 tensor</strong> (<code>Muon8BitKernels.muon_scalars</code>) keeps the compiled kernel signature completely static. The kernel compiles <strong>once</strong> and runs every warmup step with <strong>0 recompiles</strong>.</li>
+</ul>
+<h3>2. Why single-level <code>SegmentCheckpointer</code> does NOT increase VRAM</h3>
+<p>A single hidden-state boundary tensor for Helion 7B (<code>batch_size=2</code>, <code>seq_len=8,192</code>, <code>model_dim=3,072</code>) in 16-bit brain floating-point (<strong>BF16</strong>, 2 bytes/element) takes:</p>
+<pre><code>2 × 8,192 × 3,072 × 2 bytes = 96 MiB per segment boundary</code></pre>
+<ul>
+<li>At <strong><code>k = 1</code></strong> (<code>15</code> segments): <code>15 × 96 MiB =</code> <strong><code>~1.4 GiB</code></strong> total boundary activations.</li>
+<li>At <strong><code>k = 8</code></strong> (<code>4 + 8×7 + 4 = 64</code> segments): <code>64 × 96 MiB =</code> <strong><code>~6.1 GiB</code></strong> total boundary activations.</li>
+</ul>
+<p>Inside backward, only <strong>one</strong> 4-layer segment is recomputed at a time — so peak VRAM stays the same or drops slightly (~2–8 GiB headroom vs nested autograd frames) while eliminating redundant recompute.</p>
+<h3>3. Why <code>os.link</code> halves checkpoint stall time safely</h3>
+<p>Saving a 7B model + optimizer state (<code>step_XXXXXXX.pt</code>) writes <strong><code>34.8 GB</code></strong> to disk.</p>
+<ul>
+<li><strong>Before:</strong> <code>CheckpointManager.save_step()</code> called <code>torch.save()</code> for <code>step_0001000.pt</code> (<code>34.8 GB</code>), then called <code>torch.save()</code> <strong>again</strong> for <code>latest.pt</code> (<code>34.8 GB</code>) = <strong><code>69.6 GB</code> synchronous write</strong> freezing the GPU at 0%.</li>
+<li><strong>After:</strong> Write <code>step_0001000.pt</code> once, create a Portable Operating System Interface (<strong>POSIX</strong>) hardlink <code>latest.pt.tmp → step_0001000.pt</code>, and atomically <code>replace()</code> <code>latest.pt</code>. Both filenames point to the same disk blocks (<code>st_ino</code>), writing <strong><code>34.8 GB</code></strong> total. Deleting <code>step_0001000.pt</code> later <strong>still leaves <code>latest.pt</code> intact and readable</strong> (reference count drops from <code>2</code> to <code>1</code>). If the filesystem raises <code>OSError</code> (for example, cross-device links), it falls back cleanly to <code>_atomic_save()</code>.</li>
+</ul>
+<h3>4. Honest hardware math: will a single RTX PRO 6000 hit 1B tokens/day at 7B?</h3>
+<p><strong>No.</strong> Here is the physics for <code>6.785B</code> dense parameters with activation checkpointing (<code>~8N</code> floating-point operations, <strong>FLOPs</strong>, per token plus attention ≈ <code>~60 GFLOPs/token</code> at <code>k=1</code>):</p>
+<ul>
+<li><code>1B tok/day</code> requires <strong><code>11,574 tok/s</code></strong> sustained → <strong><code>~695 TFLOP/s</code></strong> sustained.</li>
+<li>One RTX PRO 6000 dense FP8 peak is ~<code>1,000 TFLOP/s</code> (training does not use 2:4 sparsity). At realistic single-GPU Model FLOPs Utilization (<strong>MFU</strong>) of <strong>35–55%</strong> (<code>350–550 TFLOP/s</code>):</li>
+<li><strong>At <code>k = 1</code> (steps 1–10,000):</strong> expect <strong>~5,500–8,500 tok/s</strong> → <strong>~475M–735M tok/day</strong> (up ~2–2.8× from <code>256M tok/day</code>).</li>
+<li><strong>After step 10,000 (<code>k ∈ {1, 2, 4, 6, 8}</code>, mean <code>k̄ = 4.0</code>):</strong> effective depth is <code>140L</code> vs <code>56L</code> (<code>2.5×</code>), so expect <strong>~2,200–3,400 tok/s</strong> → <strong>~190M–295M tok/day</strong>.</li>
+</ul>
+<p>Crossing <code>1B tok/day</code> at 7B dense requires <code>2×</code> RTX PRO 6000 (or <code>1×</code> B200 / <code>2×</code> H100), or a smaller active-parameter model.</p>
+<hr>
+<h2 id="verbatim-code-snippets">Verbatim Code Snippets</h2>
+<h3>Static 1D tensor scalars for compiled <code>Muon8Bit</code> (<code>src/helion/training/optimizers/muon_8bit_kernels.py</code>)</h3>
+<pre><code>    @staticmethod
+    def muon_scalars(group: dict[str, Any], scale: float, device: torch.device) -&gt; Tensor:
+        &quot;&quot;&quot;Pack Muon hyperparameters into a 1D fp32 device tensor to avoid recompiles.&quot;&quot;&quot;
+        lr = float(group[&quot;lr&quot;])
+        wd = 1.0 - lr * float(group[&quot;weight_decay&quot;])
+        return torch.tensor([float(group[&quot;momentum&quot;]), lr, wd, scale], dtype=torch.float32, device=device)</code></pre>
+<h3>Single-level segment execution (<code>src/helion/core/nodes/segment_checkpointer.py</code>)</h3>
+<pre><code>        def _exec_seg(h: Tensor, *cond_args: Tensor) -&gt; Tensor | tuple[Tensor, ...]:
+            seg_cond = cond_args[0] if cond_args else None
+            captured: list[Tensor] = []
+            cur = h  # (B, T, D)
+            for _name, sub, in_port, primary, extras, _is_coll, keep_prim in seg:
+                raw = graph._call_mod(sub, {in_port: cur}, use_ckpt=False, cond=seg_cond)
+                raw_map = raw if isinstance(raw, Mapping) else {primary: raw}
+                cur = raw_map[primary]  # (B, T, D)
+                captured.extend(raw_map[port] for port in extras)
+                if keep_prim:
+                    captured.append(cur)
+            return (cur, *captured) if captured else cur</code></pre>
+<p><em>What to notice: <code>use_ckpt=False</code> guarantees zero inner checkpointing inside every segment, while still capturing stacked <code>aux_loss</code> tensors for MoE models even when a <code>ModuleList</code> crosses a segment boundary.</em></p>
+<h3>Safe pre-mutation Blackwell MXFP8 conversion (<code>src/helion/training/engine/torch_titan_fp8_preparer.py</code>)</h3>
+<pre><code>    @classmethod
+    def _apply_mxfp8(
+        cls,
+        model: nn.Module,
+        filter_fn: Callable[[nn.Module, str], bool],
+    ) -&gt; nn.Module:
+        &quot;&quot;&quot;Validate all CUDA devices and ``torchao`` MXFP8 before mutating ``model``.&quot;&quot;&quot;
+        cuda_devs = {p.device for p in model.parameters() if p.is_cuda}
+        for dev in cuda_devs:
+            cc = torch.cuda.get_device_capability(dev)
+            if cc &lt; (10, 0):
+                raise RuntimeError(
+                    f&quot;mxfp8 requires Blackwell (SM100+) GPU, got SM{cc[0]}{cc[1]} on {dev}.&quot;
+                )
+        from torchao.prototype.mx_formats import MXLinearConfig
+        from torchao.quantization import quantize_
+
+        mx_cfg = MXLinearConfig.from_recipe_name(&quot;mxfp8_rceil&quot;)
+        quantize_(model, mx_cfg, filter_fn=filter_fn)
+        setattr(model, &quot;_helion_fp8_recipe&quot;, &quot;mxfp8&quot;)
+        return model</code></pre>
+<p><em>What to notice: All device checks, imports, and config construction finish before <code>quantize_()</code> touches a single layer. If MXFP8 is unavailable, <code>_apply_fp8()</code> falls back to <code>rowwise</code>, skips already-converted <code>MXLinear</code>/<code>Float8Linear</code> modules, and reports the effective recipe in <code>Fp8Diagnostics</code>.</em></p>
+<h3>Atomic hardlinked checkpointing (<code>src/helion/training/checkpointing/checkpoint_manager.py</code>)</h3>
+<pre><code>    def _atomic_hardlink_or_save(
+        self, src: Path, target: Path, payload: dict[str, Any]
+    ) -&gt; None:
+        &quot;&quot;&quot;Atomically hardlink ``target`` to ``src``; fall back to full save on ``OSError``.&quot;&quot;&quot;
+        tmp = target.with_suffix(target.suffix + &quot;.tmp&quot;)
+        try:
+            tmp.unlink(missing_ok=True)
+            os.link(src, tmp)
+            tmp.replace(target)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            self._atomic_save(payload, target)</code></pre>
+<hr>
+<h2 id="honest-limits-open-items">Honest Limits &amp; Open Items</h2>
+<ul>
+<li><strong>Not yet measured live on SM120:</strong> Because <code>torchao</code> is not installed on our local RTX 3060 (<code>SM86</code>) dev box, live <code>MXLinear</code> conversion, MXFP8 + <code>torch.compile</code> interaction, and exact post-PR #125/#126 <code>tok/s</code> and peak VRAM still need to be read from the RTX PRO 6000 startup <code>[FP8 Audit]</code> and <code>[FP8 Debug]</code> logs after restarting <code>./scripts/fp8_7B_looped.sh</code>.</li>
+<li><strong>Full-precision <code>Muon</code> untouched:</strong> <code>Muon8BitKernels</code> is wired only into <code>Muon8Bit</code> (<code>type: muon_8bit</code>). Normal full-precision <code>Muon</code> (<code>src/helion/training/optimizers/muon.py</code>) still runs eager Newton-Schulz and AdamW steps (it has no int8 blockwise quant/dequant overhead, and <code>muon_8bit</code> is needed anyway to fit 7B in 96 GB).</li>
+<li><strong>Hook detachment timing on fresh warmup runs:</strong> Detaching <code>PortValidator</code> hooks after step 1 runs at <code>k=1</code> during the 10k-step warmup, so later <code>k &gt; 1</code> loop counts and MoE <code>route_replay</code> paths are covered by unit/integration tests rather than live runtime hooks.</li>
+<li><strong>Unchanged compatibility:</strong> Checkpoint <code>state_dict</code> keys, <code>seq_len = 8,192</code>, <code>muon_8bit</code> optimizer states, and cache paths remain 100% compatible — restarting <code>./scripts/fp8_7B_looped.sh</code> auto-resumes from your existing healthy checkpoint.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><span></span><a href="../ablation_4000_results/">4,000-Step Optimizer &amp; Precision Ablation on `he →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>
