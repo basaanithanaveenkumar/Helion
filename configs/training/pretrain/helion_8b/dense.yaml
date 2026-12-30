@@ -44,7 +44,7 @@ training:
   max_steps: null
   num_epochs: 1
   batch_size: 2
-  grad_accum_steps: 2
+  grad_accum_steps: 4
   grad_clip_norm: 1.0
   z_loss_coeff: 0.0
   fused_linear_ce: true
@@ -57,8 +57,8 @@ training:
   mixed_depth_warmup_fraction: 0.0
   mixed_depth_k1_prob: null
   mixed_depth_k1_override_fraction: 0.0
-  mixed_depth_loop_choices: [1, 2, 4, 8]
-  ensure_these_k_everystep: [1]
+  mixed_depth_loop_choices: null
+  ensure_these_k_everystep: null
   mixed_depth_phase_steps: 1000
   truncated_bptt_steps: null
   use_compile: true
