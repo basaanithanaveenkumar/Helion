@@ -71,8 +71,26 @@ class StepRunner:
             return
         frac = float(self.config.mixed_depth_k1_override_fraction)
         accum = int(self.config.grad_accum_steps)
-        if self.config.ensure_k1_every_step and accum >= 2:
-            return
+        req = self.config.ensure_these_k_everystep
+        if req:
+            valid_req = [int(k) for k in req if int(k) <= max_loops]
+            if len(valid_req) < len(req):
+                logger.warning(
+                    "ensure_these_k_everystep={} exceeds model max_loops={}; using {}.",
+                    req,
+                    max_loops,
+                    valid_req,
+                )
+            if valid_req and accum >= 2 and accum > len(valid_req) and 1 in valid_req:
+                return
+            if valid_req and accum <= len(valid_req):
+                logger.warning(
+                    "ensure_these_k_everystep={} cannot fit alongside sampled_k with "
+                    "grad_accum_steps={}; only {} slot(s) will be forced per step.",
+                    valid_req,
+                    accum,
+                    max(0, accum - 1),
+                )
         if frac <= 0.0:
             logger.warning(
                 "Looped training (max_loops={}) has mixed_depth_k1_override_fraction=0.0; "
@@ -360,32 +378,33 @@ class StepRunner:
     def _microbatch_loops(
         self, step: int, micro_idx: int, num_micro: int, sampled_k: int | None
     ) -> int | None:
-        """Apply the rotating within-step k=1 override (ELR Sec 3.2) at exactly fraction f.
-
-        The number of overridden microbatches follows a cumulative schedule, so the long-run
-        share is ``f`` even when ``f * num_micro < 1`` (e.g. f=0.1 with 2 microbatches gives
-        one override every 5 steps instead of a forced 50%).
-        """
+        """Apply rotating within-step overrides for ``ensure_these_k_everystep`` or ``f``."""
+        if self.config.fixed_num_loops is not None or sampled_k is None or num_micro < 1:
+            return sampled_k
+        required = self.config.ensure_these_k_everystep
+        if required:
+            k_max = int(getattr(self.model, "max_loops", sampled_k))
+            valid_req = [int(k) for k in required if int(k) <= k_max]
+            if valid_req and num_micro >= 2:
+                # Assign each required k to a rotating slot, capped at num_micro - 1 so
+                # sampled_k still executes on at least one microbatch per step.
+                max_slots = min(len(valid_req), num_micro - 1)
+                offset = (step - 1) % num_micro
+                slot = (micro_idx - offset) % num_micro
+                if slot < max_slots:
+                    return valid_req[slot]
+                return sampled_k
         frac = self.config.mixed_depth_k1_override_fraction
-        if self.config.fixed_num_loops is not None:
-            return sampled_k
-        force_one = self.config.ensure_k1_every_step and num_micro >= 2
-        if sampled_k is None or sampled_k == 1 or num_micro < 1:
-            return sampled_k
-        if not force_one and frac <= 0.0:
+        if sampled_k == 1 or frac <= 0.0:
             return sampled_k
         if frac >= 1.0:
             return 1
         quota = num_micro * frac
-        raw_override = int(step * quota + 1e-9) - int((step - 1) * quota + 1e-9)
-        promoted = force_one and raw_override <= 0
-        n_override = max(1, raw_override) if force_one else raw_override
+        n_override = int(step * quota + 1e-9) - int((step - 1) * quota + 1e-9)
         n_override = min(num_micro - 1, n_override)
         if n_override <= 0:
             return sampled_k
-        offset = (
-            (step - 1) if (promoted or frac <= 0.0) else int((step - 1) * quota + 1e-9)
-        ) % num_micro
+        offset = int((step - 1) * quota + 1e-9) % num_micro
         slot = (micro_idx - offset) % num_micro
         return 1 if slot < n_override else sampled_k
 
