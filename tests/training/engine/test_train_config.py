@@ -247,6 +247,8 @@ def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> 
             assert cfg.ensure_these_k_everystep is None, str(path)
         else:
             assert cfg.use_mixed_depth_loops is True, str(path)
+            assert cfg.mixed_depth_mode == "warmup_then_sample", str(path)
+            assert cfg.mixed_depth_warmup_steps == 20000, str(path)
             assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
             assert cfg.ensure_these_k_everystep == [1], str(path)
 
@@ -273,7 +275,11 @@ def test_7b_pretrain_and_model_configs_mirror_8b() -> None:
 
     from helion.core.nodes.recipe_runner import RecipeRunner
 
-    pretrain_7b = sorted(Path("configs/training/pretrain/helion_7b").glob("*.yaml"))
+    pretrain_7b = sorted(
+        p
+        for p in Path("configs/training/pretrain/helion_7b").glob("*.yaml")
+        if "_fp8_" not in p.name
+    )
     models_7b = sorted(Path("configs/models/helion_7b").glob("*.yaml"))
     pretrain_8b = sorted(Path("configs/training/pretrain/helion_8b").glob("*.yaml"))
     assert len(pretrain_7b) == 10
@@ -302,6 +308,8 @@ def test_7b_pretrain_and_model_configs_mirror_8b() -> None:
             assert cfg.ensure_these_k_everystep is None, str(path)
         else:
             assert cfg.use_mixed_depth_loops is True, str(path)
+            assert cfg.mixed_depth_mode == "warmup_then_sample", str(path)
+            assert cfg.mixed_depth_warmup_steps == 20000, str(path)
             assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
             assert cfg.ensure_these_k_everystep == [1], str(path)
 
@@ -436,6 +444,8 @@ def test_700m_looped_pretrain_configs_default_2468_loop_choices() -> None:
         raw = runner.load_recipe(str(path))
         cfg = TrainConfig(**raw["training"])
         assert cfg.use_mixed_depth_loops is True, str(path)
+        assert cfg.mixed_depth_mode == "warmup_then_sample", str(path)
+        assert cfg.mixed_depth_warmup_steps == 8000, str(path)
         assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8], str(path)
         assert cfg.ensure_these_k_everystep == [1], str(path)
         assert cfg.mixed_depth_k1_override_fraction == 0.0, str(path)
@@ -477,3 +487,52 @@ def test_7b_model_configs_56_layers_and_moe_aux_loss_shapes() -> None:
         for key, shape in expected_shapes.items():
             assert core_out[key]["shape"] == shape, f"{path}: core {key}"
             assert model_out[key]["shape"] == shape, f"{path}: model {key}"
+
+
+def test_7b_rtx6000_fp8_config_and_fused_projections() -> None:
+    """Validates 7B RTX6000 FP8 pretrain config and fused projections on dense_looped_k1_8."""
+    import torch
+    import yaml
+
+    from helion.core.nodes.graph_module import GraphModule
+    from helion.core.nodes.recipe_runner import RecipeRunner
+    from helion.core.nodes.sequential_model_expander import SequentialModelExpander
+    from helion.nn.layers.attention.grouped_query_attention import GroupedQueryAttention
+    from helion.nn.layers.attention.sliding_window_attention import SlidingWindowAttention
+    from helion.nn.layers.feedforward.swiglu import SwiGLU
+
+    runner = RecipeRunner()
+    raw = runner.load_recipe(
+        "configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml"
+    )
+    runner.validate_recipe(raw)
+    cfg = TrainConfig(**raw["training"])
+    assert cfg.torch_titan_fp8.enabled is True
+    assert cfg.torch_titan_fp8.fp8_recipe == "rowwise"
+    assert cfg.use_compile is False
+    assert cfg.checkpoint_every_n_layers == 4
+    assert cfg.mixed_depth_warmup_steps == 20000
+    assert cfg.optimizer is not None
+    assert cfg.optimizer["lr"] == pytest.approx(0.015)
+    assert cfg.z_loss_coeff == pytest.approx(1e-5)
+
+    model_raw = yaml.safe_load(
+        Path("configs/models/helion_7b/dense_looped_k1_8.yaml").read_text(encoding="utf-8")
+    )
+    _, spec, blocks = SequentialModelExpander().expand(model_raw)
+    with torch.device("meta"):
+        model = GraphModule(spec, level="model", block_defs=blocks)
+
+    attn_count = 0
+    swiglu_count = 0
+    for mod in model.modules():
+        if isinstance(mod, (GroupedQueryAttention, SlidingWindowAttention)):
+            attn_count += 1
+            assert mod.use_fused_projections is True
+            assert hasattr(mod, "qkv_projection")
+        elif isinstance(mod, SwiGLU):
+            swiglu_count += 1
+            assert mod.use_fused_projections is True
+            assert hasattr(mod, "gate_up")
+    assert attn_count > 0
+    assert swiglu_count > 0

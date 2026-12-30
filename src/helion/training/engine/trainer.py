@@ -94,6 +94,8 @@ class Trainer:
         self.model = ModelPreparer.prepare(model, config, self.device)
         if config.torch_titan_fp8.enabled:
             self.model = TorchTitanFp8Preparer.prepare(self.model, config.torch_titan_fp8)
+            if config.use_compile and not config.torch_titan_fp8.regional_compile:
+                ModelPreparer._apply_compile(self.model)
         self.train_loader, self.val_loader = train_loader, val_loader
         self.domain_names = domain_names or self._infer_domain_names(train_loader)
         self.total_steps = self._resolve_total_steps(config, train_loader)

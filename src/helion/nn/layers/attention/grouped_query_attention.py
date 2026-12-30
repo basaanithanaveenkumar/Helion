@@ -39,11 +39,13 @@ class GroupedQueryAttention(AttentionBase):
 
     num_kv_heads: int
     head_dim: int
+    kv_dim: int
     group_size: int
     use_bias: bool
     use_qk_norm: bool
     use_rope: bool
     logit_softcap: float | None
+    use_fused_projections: bool
 
     def __init__(
         self,
@@ -61,6 +63,7 @@ class GroupedQueryAttention(AttentionBase):
         rope: RotaryEmbedding | None = None,
         flash_attention: str | bool = "auto",
         use_output_gate: bool = False,
+        use_fused_projections: bool = False,
     ) -> None:
         """Initialize Q, K, V, output projections, and optional QK-Norm / shared RoPE."""
         super().__init__(
@@ -69,15 +72,20 @@ class GroupedQueryAttention(AttentionBase):
         self._validate_gqa_args(model_dim, num_heads, num_kv_heads, logit_softcap)
         self.num_kv_heads = num_kv_heads
         self.head_dim = model_dim // num_heads
+        self.kv_dim = num_kv_heads * self.head_dim
         self.group_size = num_heads // num_kv_heads
         self.use_bias = use_bias
         self.use_qk_norm = use_qk_norm
         self.use_rope = use_rope
         self.logit_softcap = logit_softcap
-        kv_dim = num_kv_heads * self.head_dim
-        self.query_projection = nn.Linear(model_dim, model_dim, bias=use_bias)
-        self.key_projection = nn.Linear(model_dim, kv_dim, bias=use_bias)
-        self.value_projection = nn.Linear(model_dim, kv_dim, bias=use_bias)
+        self.use_fused_projections = use_fused_projections
+        if use_fused_projections:
+            # Fuse Q, K, V into one GEMM [D -> D + 2*kv_dim] (exact math, fewer launches).
+            self.qkv_projection = nn.Linear(model_dim, model_dim + 2 * self.kv_dim, bias=use_bias)
+        else:
+            self.query_projection = nn.Linear(model_dim, model_dim, bias=use_bias)
+            self.key_projection = nn.Linear(model_dim, self.kv_dim, bias=use_bias)
+            self.value_projection = nn.Linear(model_dim, self.kv_dim, bias=use_bias)
         self.output_projection = nn.Linear(model_dim, model_dim, bias=use_bias)
         self.q_norm: RMSNorm | None = RMSNorm(self.head_dim) if use_qk_norm else None
         self.k_norm: RMSNorm | None = RMSNorm(self.head_dim) if use_qk_norm else None
@@ -114,15 +122,16 @@ class GroupedQueryAttention(AttentionBase):
         self, tokens: Tensor, position_offset: int = 0
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Project tokens to query and un-repeated key/value heads with optional QK-Norm/RoPE."""
-        query = self._split_heads(
-            self.query_projection(tokens), self.num_heads, self.head_dim
-        )  # (B, H_q, T, d)
-        key = self._split_heads(
-            self.key_projection(tokens), self.num_kv_heads, self.head_dim
-        )  # (B, H_kv, T, d)
-        value = self._split_heads(
-            self.value_projection(tokens), self.num_kv_heads, self.head_dim
-        )  # (B, H_kv, T, d)
+        if self.use_fused_projections:
+            qkv = self.qkv_projection(tokens)  # (B, T, D + 2*kv_dim)
+            q_raw, k_raw, v_raw = qkv.split((self.model_dim, self.kv_dim, self.kv_dim), dim=-1)
+        else:
+            q_raw = self.query_projection(tokens)  # (B, T, D)
+            k_raw = self.key_projection(tokens)  # (B, T, kv_dim)
+            v_raw = self.value_projection(tokens)  # (B, T, kv_dim)
+        query = self._split_heads(q_raw, self.num_heads, self.head_dim)  # (B, H_q, T, d)
+        key = self._split_heads(k_raw, self.num_kv_heads, self.head_dim)  # (B, H_kv, T, d)
+        value = self._split_heads(v_raw, self.num_kv_heads, self.head_dim)  # (B, H_kv, T, d)
         if self.q_norm is not None and self.k_norm is not None:
             query = self.q_norm(query)  # (B, H_q, T, d) QK-Norm
             key = self.k_norm(key)  # (B, H_kv, T, d) QK-Norm

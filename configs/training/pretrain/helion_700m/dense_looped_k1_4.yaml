@@ -55,9 +55,9 @@ training:
   # Uniformly sample k in {1..4} from step 1.
   use_mixed_depth_loops: true
   fixed_num_loops: null
-  mixed_depth_mode: uniform
+  mixed_depth_mode: warmup_then_sample
   mixed_depth_warmup_fraction: 0.0
-  mixed_depth_warmup_steps: null
+  mixed_depth_warmup_steps: 8000
   mixed_depth_stage_steps: 0
   mixed_depth_k1_prob: null
   mixed_depth_k1_override_fraction: 0.0

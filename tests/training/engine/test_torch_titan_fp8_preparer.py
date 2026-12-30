@@ -51,3 +51,64 @@ def test_discovers_core_vs_non_core_blocks_for_compile_and_fsdp2() -> None:
         ("core.0", True),
         ("coda.0", False),
     ]
+
+
+def test_discovers_core_block_when_core_has_inner_block_attr() -> None:
+    class _CoreRunnerStub(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.block = nn.Linear(8, 8)
+
+    class _ElrModelStub(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.prelude = nn.Linear(8, 8)
+            self.core = _CoreRunnerStub()
+            self.coda = nn.Linear(8, 8)
+
+    model = _ElrModelStub()
+    targets = TorchTitanFp8Preparer._find_block_containers(model)
+    assert [(n, is_core) for n, _, is_core in targets] == [
+        ("prelude", False),
+        ("core.block", True),
+        ("coda", False),
+    ]
+    assert targets[1][1] is model.core.block
+
+
+def test_skip_module_patterns_skips_cond_and_allows_fused_projections() -> None:
+    cfg = TorchTitanFp8Config(enabled=True)
+    patterns = cfg.skip_module_patterns
+    lin = nn.Linear(8, 8)
+    check = TorchTitanFp8Preparer.should_convert_module
+    assert check("core.block.0.attn_cond", lin, patterns) is False
+    assert check("core.block.0.ffn_cond", lin, patterns) is False
+    assert check("core.block.0.attn.qkv_projection", lin, patterns) is True
+    assert (
+        TorchTitanFp8Preparer.should_convert_module("core.block.0.ffn.gate_up", lin, patterns)
+        is True
+    )
+
+
+def test_model_preparer_defers_compile_when_torch_titan_fp8_regional_compile_enabled(
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    import torch
+
+    from helion.training.engine.model_preparer import ModelPreparer
+    from helion.training.engine.train_config import TrainConfig
+
+    called = False
+
+    def _fake_apply_compile(_moved: nn.Module) -> None:
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(ModelPreparer, "_apply_compile", staticmethod(_fake_apply_compile))
+    cfg = TrainConfig(
+        precision="fp32",
+        use_compile=True,
+        torch_titan_fp8=TorchTitanFp8Config(enabled=True, regional_compile=True),
+    )
+    ModelPreparer.prepare(_TinyLooped(), cfg, torch.device("cpu"))
+    assert called is False

@@ -68,6 +68,9 @@ class ModelPreparer:
                 mod.truncated_bptt_steps = config.truncated_bptt_steps  # type: ignore[assignment]
             if config.route_replay is not None and hasattr(mod, "route_replay"):
                 mod.route_replay = config.route_replay  # type: ignore[assignment]
-        if config.use_compile:
+        # Always defer torch.compile when TorchTitan FP8 is enabled so FP8 converts first.
+        fp8_cfg = getattr(config, "torch_titan_fp8", None)
+        defer_compile = bool(fp8_cfg and fp8_cfg.enabled)
+        if config.use_compile and not defer_compile:
             ModelPreparer._apply_compile(moved)
         return moved
