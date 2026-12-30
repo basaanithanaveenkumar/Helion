@@ -463,10 +463,10 @@ def test_step_runner_select_num_loops_custom_choices_and_max_loops_filtering() -
 
 @pytest.mark.parametrize("grad_accum", [2, 4])
 @pytest.mark.parametrize("frac", [0.0, 0.1])
-def test_step_runner_ensure_k1_every_step_guarantees_and_rotates(
+def test_step_runner_ensure_these_k_everystep_single_guarantees_and_rotates(
     grad_accum: int, frac: float
 ) -> None:
-    """ensure_k1_every_step guarantees >=1 k=1 microbatch every step and rotates slots."""
+    """ensure_these_k_everystep=[1] guarantees >=1 k=1 microbatch every step and rotates slots."""
     model = _build_tiny_model()
     model.max_loops = 8  # type: ignore[assignment]
     cfg = TrainConfig(
@@ -476,7 +476,7 @@ def test_step_runner_ensure_k1_every_step_guarantees_and_rotates(
         use_mixed_depth_loops=True,
         mixed_depth_mode="uniform",
         mixed_depth_k1_override_fraction=frac,
-        ensure_k1_every_step=True,
+        ensure_these_k_everystep=[1],
     )
     runner = _make_runner(model, cfg)
     k1_slots: set[int] = set()
@@ -486,3 +486,41 @@ def test_step_runner_ensure_k1_every_step_guarantees_and_rotates(
         assert 1 <= len(k1_indices) <= grad_accum - 1
         k1_slots.update(k1_indices)
     assert k1_slots == set(range(grad_accum))
+
+
+def test_step_runner_ensure_these_k_everystep_multi_guarantees_rotates_and_caps() -> None:
+    """ensure_these_k_everystep=[1, 2] guarantees both at accum=4 and caps at accum-1."""
+    model = _build_tiny_model()
+    model.max_loops = 8  # type: ignore[assignment]
+    cfg4 = TrainConfig(
+        precision="fp32",
+        max_steps=40,
+        grad_accum_steps=4,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        ensure_these_k_everystep=[1, 2],
+    )
+    runner4 = _make_runner(model, cfg4)
+    k1_slots: set[int] = set()
+    k2_slots: set[int] = set()
+    for step in range(1, 41):
+        loops = [runner4._microbatch_loops(step, idx, 4, 8) for idx in range(4)]
+        assert 1 in loops and 2 in loops and 8 in loops
+        k1_slots.update(idx for idx, k in enumerate(loops) if k == 1)
+        k2_slots.update(idx for idx, k in enumerate(loops) if k == 2)
+    assert k1_slots == {0, 1, 2, 3}
+    assert k2_slots == {0, 1, 2, 3}
+
+    cfg2 = TrainConfig(
+        precision="fp32",
+        max_steps=20,
+        grad_accum_steps=2,
+        use_mixed_depth_loops=True,
+        mixed_depth_mode="uniform",
+        ensure_these_k_everystep=[1, 2],
+    )
+    runner2 = _make_runner(model, cfg2)
+    for step in range(1, 21):
+        loops = [runner2._microbatch_loops(step, idx, 2, 8) for idx in range(2)]
+        assert loops.count(8) == 1
+        assert loops.count(1) == 1

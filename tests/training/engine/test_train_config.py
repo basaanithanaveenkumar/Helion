@@ -32,7 +32,7 @@ def test_train_config_defaults_match_spec() -> None:
     assert cfg.mixed_depth_mode == "uniform"
     assert cfg.mixed_depth_phase_steps == 1000
     assert cfg.mixed_depth_loop_choices is None
-    assert cfg.ensure_k1_every_step is False
+    assert cfg.ensure_these_k_everystep is None
     assert cfg.best_metrics["val/next_token_error_rate"] == "min"
     assert cfg.best_metrics["val/loss"] == "min"
 
@@ -139,22 +139,29 @@ def test_elr_looped_pretrain_configs_full_epoch_and_ckpt_intervals() -> None:
     assert TrainConfig(**raw_8b["training"]).checkpoint_every_n_layers == 1
 
 
-def test_train_config_mixed_depth_loop_choices_and_ensure_k1_validation() -> None:
-    """Validates mixed_depth_loop_choices and ensure_k1_every_step fields."""
-    cfg = TrainConfig(mixed_depth_loop_choices=[1, 2, 4, 8], ensure_k1_every_step=True)
+def test_train_config_mixed_depth_loop_choices_and_ensure_these_k_validation() -> None:
+    """Validates mixed_depth_loop_choices and ensure_these_k_everystep fields."""
+    cfg = TrainConfig(mixed_depth_loop_choices=[1, 2, 4, 8], ensure_these_k_everystep=[1])
     assert cfg.mixed_depth_loop_choices == [1, 2, 4, 8]
-    assert cfg.ensure_k1_every_step is True
+    assert cfg.ensure_these_k_everystep == [1]
+
+    cfg_multi = TrainConfig(ensure_these_k_everystep=[1, 2])
+    assert cfg_multi.ensure_these_k_everystep == [1, 2]
 
     for bad_choices in ([], [0], [-1], [True], [1, 1, 4]):
         with pytest.raises((ValidationError, ConfigSchemaError)):
             TrainConfig(mixed_depth_loop_choices=bad_choices)  # type: ignore[arg-type]
 
+    for bad_required in ([], [0], [-1], [True], [1, 1]):
+        with pytest.raises((ValidationError, ConfigSchemaError)):
+            TrainConfig(ensure_these_k_everystep=bad_required)  # type: ignore[arg-type]
+
     with pytest.raises((ValidationError, ConfigSchemaError)):
-        TrainConfig(fixed_num_loops=4, ensure_k1_every_step=True)
+        TrainConfig(fixed_num_loops=4, ensure_these_k_everystep=[1])
 
 
-def test_8b_pretrain_configs_have_loop_choices_ensure_k1_and_save_500() -> None:
-    """All 8B pretrain configs use save_every_steps=500, [1, 2, 4, 8], and ensure_k1_every_step."""
+def test_8b_pretrain_configs_have_loop_choices_ensure_these_k_and_save_500() -> None:
+    """All 8B configs use save_every_steps=500, [1, 2, 4, 8], and ensure_these_k_everystep."""
     from helion.core.nodes.recipe_runner import RecipeRunner
 
     config_paths = sorted(Path("configs/training/pretrain/helion_8b").glob("*.yaml"))
@@ -170,7 +177,7 @@ def test_8b_pretrain_configs_have_loop_choices_ensure_k1_and_save_500() -> None:
         if path.name == "k4.yaml":
             assert cfg.fixed_num_loops == 4, str(path)
             assert cfg.mixed_depth_loop_choices is None, str(path)
-            assert cfg.ensure_k1_every_step is False, str(path)
+            assert cfg.ensure_these_k_everystep is None, str(path)
         else:
             assert cfg.mixed_depth_loop_choices == [1, 2, 4, 8], str(path)
-            assert cfg.ensure_k1_every_step is True, str(path)
+            assert cfg.ensure_these_k_everystep == [1], str(path)

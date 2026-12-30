@@ -60,7 +60,7 @@ training:
   mixed_depth_k1_prob: null
   mixed_depth_k1_override_fraction: 0.0
   mixed_depth_loop_choices: [1, 2, 4, 8]
-  ensure_k1_every_step: true
+  ensure_these_k_everystep: [1]
   mixed_depth_phase_steps: 1000
   truncated_bptt_steps: null
   use_compile: true

@@ -86,8 +86,8 @@ class TrainConfig(StrictModel):
     mixed_depth_k1_override_fraction: float = Field(default=0.0, ge=0.0, le=1.0)
     # Explicit loop counts to sample uniformly (e.g., [1, 2, 4, 8]); None uses 1..max_loops.
     mixed_depth_loop_choices: list[StrictInt] | None = None
-    # Guarantee >= 1 microbatch runs k=1 per optimizer step (requires grad_accum_steps >= 2).
-    ensure_k1_every_step: bool = False
+    # Explicit loop counts guaranteed in every optimizer step (e.g., [1] or [1, 2]).
+    ensure_these_k_everystep: list[StrictInt] | None = None
     mixed_depth_phase_steps: int = Field(default=1000, ge=1)
     depth_lr_scaling: Literal["none", "inv_sqrt_k", "inv_k"] = "none"
     phase_rewarmup_steps: int = Field(default=0, ge=0)
@@ -129,10 +129,23 @@ class TrainConfig(StrictModel):
                     f"mixed_depth_loop_choices must not contain duplicates, "
                     f"got {self.mixed_depth_loop_choices}."
                 )
-        if self.ensure_k1_every_step and self.fixed_num_loops is not None:
-            raise ValueError(
-                "ensure_k1_every_step=True cannot be combined with fixed_num_loops."
-            )
+        if self.ensure_these_k_everystep is not None:
+            if not self.ensure_these_k_everystep:
+                raise ValueError("ensure_these_k_everystep must not be empty when set.")
+            if any(c < 1 for c in self.ensure_these_k_everystep):
+                raise ValueError(
+                    f"ensure_these_k_everystep must contain integers >= 1, "
+                    f"got {self.ensure_these_k_everystep}."
+                )
+            if len(set(self.ensure_these_k_everystep)) != len(self.ensure_these_k_everystep):
+                raise ValueError(
+                    f"ensure_these_k_everystep must not contain duplicates, "
+                    f"got {self.ensure_these_k_everystep}."
+                )
+            if self.fixed_num_loops is not None:
+                raise ValueError(
+                    "ensure_these_k_everystep cannot be combined with fixed_num_loops."
+                )
         return self
 
     @classmethod
