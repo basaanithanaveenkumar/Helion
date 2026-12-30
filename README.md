@@ -1,117 +1,117 @@
 # Helion
 
+An open, Apache-2.0 PyTorch implementation of **Dense**, **Mixture-of-Experts (MoE 1+16 = 17 experts)**, and **Elastic-Loop Recurrent (ELR)** hybrid language models for pretraining and elastic test-time compute research.
+
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-helion-ffd21e.svg)](https://huggingface.co/basaanithanaveenkumar/helion)
 [![Project Page](https://img.shields.io/badge/Blog-Helion%20Solar-d97706.svg)](https://basaanithanaveenkumar.github.io/Helion/)
-[![Precision](https://img.shields.io/badge/Precision-BF16%20%2F%20Muon8Bit-0f766e.svg)](#training-procedure)
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
-[![Lint](https://img.shields.io/badge/lint-ruff-261230)](pyproject.toml)
-
-**Helion** is a family of open, Apache-2.0 **Dense**, **Mixture-of-Experts (MoE, 1+16 = 17 experts)**, and **Elastic-Loop Recurrent (ELR)** language models built for research on elastic test-time compute, depth-recurrent reasoning, and memory-efficient pretraining.
-
-Instead of only scaling parameter count, Helion's looped variants reuse a shared recurrent core `k` times per token (`k ∈ {1..4}`, `{1..5}`, `{1..6}`, or `{1..8}`), allowing a single checkpoint to trade inference compute for deeper reasoning while keeping `k = 1` performance anchored via per-step mixed-depth gradient mixing.
 
 ![Helion Elastic Latent Recurrence LLM Stack Overview](docs/blog/assets/helion_hero_overview.jpg)
 
-> **Release status:** Pretraining is actively in progress. Checkpoints in [`basaanithanaveenkumar/helion`](https://huggingface.co/basaanithanaveenkumar/helion) are **base pretraining checkpoints under development**, not final instruction-tuned or safety-aligned releases. Final downstream benchmark scores are **not yet published**.
+## Overview
 
----
+Helion combines hybrid sliding-window/global attention with optional depth recurrence (ELR) and sparse MoE routing (`1` shared + `16` routed experts) under a unified, config-driven Warmup-Stable-Decay (WSD) training pipeline:
 
-## Model Family
+- **Elastic Depth**: A shared middle core executes `k` times (`k ∈ {1..4, 5, 6, 8}`), trading inference compute for reasoning depth with a single checkpoint
+- **Protected `k = 1` Performance**: Adaptive-Delta updates, zero-initialized loop conditioning, and per-step `k = 1` gradient mixing prevent deeper loops from degrading single-pass accuracy
+- **Parameter & Memory Efficiency**: Hybrid `SWA-1024 / SWA-2048 / GQA` attention, `Muon8Bit` optimizer, fused/tiled linear cross-entropy, and gradient checkpointing fit 8K training on consumer GPUs
 
-All variants share the same hybrid attention backbone (`SWA-1024`, `SWA-2048`, and full `GQA` with RMSNorm, QK-Norm, and RoPE) and the `super_bpe_64k` (`65,536`-token) byte-level tokenizer.
-
-### 700M Family (`d_model = 2048`, `17L = 4 + 9 + 4`, tied embeddings, `max_seq_len = 8192`)
-
-| Variant | Config | Params (Unique) | FFN / Experts | Loop Range |
-| --- | --- | ---: | --- | --- |
-| Dense (non-looped) | `helion_700m/dense.yaml` | `648.62M` | SwiGLU (`2816`) | `k = 1` |
-| Dense ELR Looped | `helion_700m/dense_looped_k1_{4,5,6,8}.yaml` | `697.23M` | SwiGLU (`2816`) | `k ∈ {1..4,5,6,8}` |
-| MoE 17E (non-looped) | `helion_700m/moe_e17.yaml` | `643.61M` | `1` shared + `16` routed (`top_k = 2`, `d_exp = 160`) | `k = 1` |
-| MoE 17E ELR Looped | `helion_700m/moe_e17_looped_k1_{4,5,6,8}.yaml` | `692.21M` | `1` shared + `16` routed (`top_k = 2`, `d_exp = 160`) | `k ∈ {1..4,5,6,8}` |
-
-### 8B Family (`d_model = 3072`, untied embeddings, `max_seq_len = 8192`)
-
-| Variant | Config | Layers | Params (Unique) | FFN / Experts | Loop Range |
-| --- | --- | :---: | ---: | --- | --- |
-| Dense (non-looped) | `helion_8b/dense.yaml` | `15+30+15 = 60L` | `7.42B` | SwiGLU (`9216`) | `k = 1` |
-| Dense ELR Looped | `helion_8b/dense_looped_k1_{4,5,6,8}.yaml` | `15+30+15 = 60L` | `7.66B` | SwiGLU (`9216`) | `k ∈ {1..4,5,6,8}` |
-| MoE 17E (non-looped) | `helion_8b/moe_e17.yaml` | `20+40+20 = 80L` | `7.66B` | Dense edges (`6144`) + Core `1+16` (`top_k = 2`, `d_exp = 384`) | `k = 1` |
-| MoE 17E ELR Looped | `helion_8b/moe_e17_looped_k1_{4,5,6,8}.yaml` | `20+40+20 = 80L` | `7.96B` | Dense edges (`6144`) + Core `1+16` (`top_k = 2`, `d_exp = 384`) | `k ∈ {1..4,5,6,8}` |
-
-Additional legacy/ablation configs (`helion_700m_looped/k4.yaml`, `helion_8b_looped/k1.yaml`, `helion_8b_looped/k4.yaml`, `helion_8b_looped/k1_4_uniform.yaml`) remain available for controlled ablations.
-
----
+> **Status:** Pretraining is actively in progress. Checkpoints in [`basaanithanaveenkumar/helion`](https://huggingface.co/basaanithanaveenkumar/helion) are base pretraining checkpoints under development; final downstream benchmark scores are not yet published.
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    TOK["token_ids\n(B, T)"] --> EMB["Token Embedding\nvocab = 65,536"]
-    EMB --> PRE["Prelude\n(SWA-1024 / SWA-2048 / GQA)"]
-    PRE --> CORE["Recurrent Core (Dense or MoE 1+16)\nLooped k ∈ {1..k_max} with ELR Modulation"]
-    CORE --> CODA["Coda\n(SWA / GQA)"]
-    CODA --> NORM["RMSNorm"]
-    NORM --> HEAD["Causal LM Head\nlogits (B, T, V)"]
+```
+                    ┌─────────────────────────────────────────┐
+                    │   Token Embeddings (65,536 SuperBPE)    │
+                    └─────────────────────────────────────────┘
+                                         │
+                    ┌─────────────────────────────────────────┐
+                    │      Prelude (Unique Input Layers)      │  ← SWA-1024 / SWA-2048 / GQA
+                    └─────────────────────────────────────────┘
+                                         │
+              ┌───────────────────────────────────────────────────┐
+              │       Recurrent Core (Looped k = 1..k_max)        │
+              │  ┌─────────────────────────────────────────────┐  │
+              │  │   EntryModulation (RMSNorm + Reinject)      │  │  ← i >= 2
+              │  └─────────────────────────────────────────────┘  │
+              │                        │                          │
+              │  ┌─────────────────────────────────────────────┐  │
+              │  │   Hybrid Transformer (Dense or MoE 1+16)    │  │  ← AdaLN / FiLM c_i
+              │  └─────────────────────────────────────────────┘  │
+              │                        │                          │
+              │  ┌─────────────────────────────────────────────┐  │
+              │  │   AdaptiveDeltaUpdate (Gated Blend β_i)     │  │  ← pi_i + exit_gate
+              │  └─────────────────────────────────────────────┘  │
+              └───────────────────────────────────────────────────┘
+                                         │
+                    ┌─────────────────────────────────────────┐
+                    │       Coda (Unique Output Layers)       │  ← Conditioned on (1, k/K)
+                    └─────────────────────────────────────────┘
+                                         │
+                    ┌─────────────────────────────────────────┐
+                    │          RMSNorm + LM Head              │
+                    └─────────────────────────────────────────┘
 ```
 
-- **Hybrid Sliding-Window + Global Attention:** Alternates `SWA-1024`, `SWA-2048`, and full `GQA` layers (`24Q/8KV` on 8B, `16Q/4KV` on 700M) with RMSNorm, QK-Norm, RoPE (`theta = 10000`), and post-SDPA sigmoid output gating on SWA layers.
-- **Elastic-Loop Recurrent (ELR) Core:**
-  - `prelude` runs once to produce anchor state `h_in`.
-  - `core` executes `k` iterations conditioned on `(τ_i = i/k, κ = k/k_max)` with `d_cond = 256`.
-  - `EntryModulation` RMS-normalizes recurrent state from loop 2 onward with learned scale `λ_e(c)`, anchor re-injection `η(c)·h_in`, and shift `μ_e(c)` (`entry_shift: true` on 8B dense).
-  - `AdaptiveDeltaUpdate` learns per-token, per-channel step sizes between loops.
-- **Auxiliary-Loss-Free Balanced MoE (17 Experts):** `1` always-active shared expert + `16` routed experts (`top_k = 2`), sigmoid router scoring with dynamic bias balancing (`router_bias_rate = 0.001`) and lightweight auxiliary loss (`moe_aux_coeff = 0.001`).
-- **Kernels & Efficiency:** `FusedLinearCrossEntropy` (`cut-cross-entropy` CUDA path with pure-PyTorch tiled fallback), automatic `FA4 → FA2 → PyTorch SDPA` attention dispatch, gradient checkpointing, and `Muon8Bit` optimizer.
+## Features
 
----
+- **Model Variants (700M & 8B)**:
+  - **Dense (non-looped)**: Standard single-pass baseline
+  - **Dense ELR Looped**: Shared recurrent core with `k ∈ {1..4}`, `{1..5}`, `{1..6}`, or `{1..8}`
+  - **MoE 17E (non-looped & looped)**: `1` always-active shared expert + `16` routed experts (`top_k = 2`), sigmoid routing with bias balancing
 
-## Training Procedure
+- **ELR Conditioning & Stability**:
+  - Sinusoidal `(i/k, k/K)` conditioning vector `c_i` (cached during `eval()` / `no_grad()`)
+  - Zero-initialized AdaLN/FiLM modulation heads and gated low-rank adapters
+  - Adaptive-Delta state updates with rotating per-step `k = 1` microbatch overrides
 
-- **Curriculum:** Two-phase, **100% disjoint** Warmup-Stable-Decay (WSD) streaming mix (`configs/data/mixes/wsd_pretrain.yaml`), tokenized offline with `super_bpe_64k`:
-  - **Phase 1 — Stable Foundation (`45%` English / `40%` Code / `15%` Math, 8 datasets):** `fineweb_edu`, `mixturevitae`, `cosmopedia`, `common_corpus`, `ultradata_math`, `swallow_code_v2`, `ultradata_code_l2_py`, `stackv2_edu_python`.
-  - **Phase 2 — High-Purity Cooldown (`38%` Prose / `32%` Code / `30%` Math, 9 disjoint datasets):** `finepdfs_edu`, `nemotron_specialized_generative`, `nemotron_specialized_fact_seeking`, `finemath_4plus`, `proof_pile_2_algebraic_stack`, `numinamath_cot`, `opc_annealing_corpus`, `nemotron_code_concepts`, `nemotron_unconditional_algo`.
-  - **Validation:** `12.5M` tokens split equally across `english`, `code`, and `math`.
-- **Precision & Optimizer:** `bfloat16` mixed precision with `Muon8Bit` (Newton-Schulz orthogonalized momentum + 8-bit auxiliary AdamW).
-- **Per-Step `k = 1` Anchoring:** Mixed-depth looped runs enforce `grad_accum_steps × mixed_depth_k1_override_fraction >= 1.0` (e.g., `grad_accum_steps = 2`, `frac = 0.5`), guaranteeing a rotating `k = 1` microbatch in **every optimizer step** so shallow-depth performance does not drift.
-- **Checkpointing:** Default `save_every_steps = 2000`, atomic writes to `latest.pt` and `best_*.pt`, periodic background sync to Hugging Face (`interval_hours = 2.0`, `push_on_best = true`), plus `dataloader_state.json` and TensorBoard logs (`tb/`).
-- **Licensing:** Only commercial-friendly permissive datasets and libraries (`MIT`, `Apache-2.0`, `BSD-2/3-Clause`, `PSF-2.0`, `ISC`).
+- **Architecture Components**:
+  - Pre-RMSNorm + QK-Norm + RoPE (`theta = 10000`)
+  - Hybrid `SWA-1024`, `SWA-2048`, and full `GQA` with post-SDPA sigmoid gating on SWA layers
+  - SwiGLU FFNs and DeepSeek-style auxiliary-loss-free MoE (`1 + 16`)
+  - Automatic `FA4 → FA2 → PyTorch SDPA` dispatch and `cut-cross-entropy` fused linear CE
 
----
+- **Training Infrastructure**:
+  - Two-phase disjoint WSD streaming mix (`configs/data/mixes/wsd_pretrain.yaml`)
+  - `Muon8Bit` optimizer, BF16 precision, gradient checkpointing, and `save_every_steps = 2000`
+  - Automatic Hugging Face checkpoint sync/resume, TensorBoard logging, and Colab/GCP/Race launchers
 
-## Repository Layout
+## Installation
 
-```text
-configs/       layers/ blocks/ models/ (incl. helion_700m/ helion_8b/)
-               losses/ metrics/ data/ processing/ training/pretrain/
-               visualization/ logging/ pipelines/ recipes/ cloud/ tokenizer/
-src/helion/    core/ nn/ losses/ metrics/ data/ training/ evaluation/
-               visualization/ logging_utils/ hub/ cloud/ cli/
-tests/         1-to-1 mirrored tests + _held_out/
-docs/          specs/ guides/ blog/
-third_party/   mixture_of_recursions (git submodule)
+```bash
+git clone --recurse-submodules https://github.com/basaanithanaveenkumar/Helion.git
+cd Helion
+uv sync
 ```
 
----
+Optional Docker image (CUDA 12.4 + FlashAttention-2):
+
+```bash
+docker build -t helion-cuda:cu124 .
+# Optional Hopper/Blackwell (SM90+) build with FlashAttention-4
+docker build --build-arg INSTALL_FA4=1 -t helion-cuda:cu124-fa4 .
+```
 
 ## Quick Start
 
-### Train & Resume
+### Training
 
 ```bash
-# 700M family
+# 700M family (dense, MoE 1+16, and looped k=1..4/5/6/8)
 uv run helion-train --config configs/training/pretrain/helion_700m/dense.yaml
 uv run helion-train --config configs/training/pretrain/helion_700m/moe_e17_looped_k1_6.yaml
 
-# 8B family
+# 8B family (dense, MoE 1+16, and looped k=1..4/5/6/8)
 uv run helion-train --config configs/training/pretrain/helion_8b/dense_looped_k1_8.yaml
 uv run helion-train --config configs/training/pretrain/helion_8b/moe_e17.yaml
 
 # Resume automatically from Hugging Face
-uv run helion-train --config configs/training/pretrain/helion_8b_looped/k1.yaml --resume-from-hf
+uv run helion-train \
+  --config configs/training/pretrain/helion_8b_looped/k1.yaml \
+  --resume-from-hf
 ```
 
-### Section 9 Recipes, Tokenizer, Cloud & Checks
+### Section 9 Recipes, Tokenizer & Cloud
 
 ```bash
 # Run a Section 9 recipe
@@ -123,63 +123,86 @@ helion-tokenizer study --config configs/tokenizer/stage1_study.yaml
 # Launch on Google Colab or GCP (dry-run safe)
 helion-colab launch --config configs/cloud/colab.yaml --dry-run
 helion-cloud launch --config configs/cloud/gcp.yaml --dry-run
-
-# Lint, type-check & test (pre-commit runs ruff + pytest automatically)
-.venv/bin/ruff check src tests && .venv/bin/mypy src && .venv/bin/pytest -q
 ```
 
-### Docker (CUDA 12.4 + FlashAttention-2)
+### Loading a Model in Python
+
+```python
+from helion.cli.train import _load_model_from_yaml
+
+model = _load_model_from_yaml("configs/models/helion_700m/dense_looped_k1_4.yaml")
+print(f"Unique params: {sum({id(p): p.numel() for p in model.parameters()}.values()):,}")
+```
+
+## Project Structure
+
+```
+Helion/
+├── configs/
+│   ├── models/
+│   │   ├── helion_700m/          # dense, moe_e17, looped k=1..4/5/6/8
+│   │   └── helion_8b/            # dense, moe_e17, looped k=1..4/5/6/8
+│   ├── training/pretrain/
+│   │   ├── helion_700m/          # mirrored 700M pretrain configs
+│   │   └── helion_8b/            # mirrored 8B pretrain configs
+│   ├── data/mixes/               # two-phase disjoint WSD data mixes
+│   ├── blocks/ · layers/ · losses/ · metrics/ · recipes/ · cloud/
+├── src/helion/
+│   ├── core/                     # registries, ports, GraphModule, RecipeRunner
+│   ├── nn/                       # layers/ (incl. looping/), blocks/, models/
+│   ├── losses/ · metrics/        # objectives, regularizers, config-driven metrics
+│   ├── data/                     # SuperBPE tokenization, rolling cache, loaders
+│   ├── training/                 # Trainer, StepRunner, Muon8Bit, checkpointing
+│   ├── evaluation/ · visualization/ · logging_utils/ · hub/ · cloud/ · cli/
+├── tests/                        # 1-to-1 mirrored tests + _held_out/
+├── docs/                         # specs/, guides/, blog/ (Helion Solar)
+├── third_party/
+│   └── mixture_of_recursions/    # git submodule
+└── MODEL_CARD.md                 # Hugging Face model card
+```
+
+## Configuration
+
+### Model Configurations
+
+| Config | Family | Params | `d_model` | Layers | Experts | Loop Range |
+| --- | :---: | ---: | :---: | :---: | :---: | :---: |
+| `helion_700m/dense.yaml` | 700M | `648.62M` | 2048 | `4+9+4 = 17L` | Dense | `k = 1` |
+| `helion_700m/dense_looped_k1_{4,5,6,8}.yaml` | 700M | `697.23M` | 2048 | `4+9+4 = 17L` | Dense | `k ∈ {1..4,5,6,8}` |
+| `helion_700m/moe_e17.yaml` | 700M | `643.61M` | 2048 | `4+9+4 = 17L` | `1+16` (`top_k=2`) | `k = 1` |
+| `helion_700m/moe_e17_looped_k1_{4,5,6,8}.yaml` | 700M | `692.21M` | 2048 | `4+9+4 = 17L` | `1+16` (`top_k=2`) | `k ∈ {1..4,5,6,8}` |
+| `helion_8b/dense.yaml` | 8B | `7.42B` | 3072 | `15+30+15 = 60L` | Dense | `k = 1` |
+| `helion_8b/dense_looped_k1_{4,5,6,8}.yaml` | 8B | `7.66B` | 3072 | `15+30+15 = 60L` | Dense | `k ∈ {1..4,5,6,8}` |
+| `helion_8b/moe_e17.yaml` | 8B | `7.66B` | 3072 | `20+40+20 = 80L` | `1+16` (`top_k=2`) | `k = 1` |
+| `helion_8b/moe_e17_looped_k1_{4,5,6,8}.yaml` | 8B | `7.96B` | 3072 | `20+40+20 = 80L` | `1+16` (`top_k=2`) | `k ∈ {1..4,5,6,8}` |
+
+### Key Hyperparameters
+
+- `max_loops`: Maximum recursion count `K` sampled during training (`4`, `5`, `6`, or `8`)
+- `mixed_depth_k1_override_fraction`: Rotating microbatch override fraction ensuring `grad_accum_steps * frac >= 1.0` so `k = 1` runs on every optimizer step
+- `save_every_steps`: Default checkpoint interval (`2000` steps)
+- `router_bias_rate` / `moe_aux_coeff`: MoE load-balancing knobs (default `0.001` / `0.001`)
+
+## Testing
 
 ```bash
-docker build -t helion-cuda:cu124 .
-docker build --build-arg INSTALL_FA4=1 -t helion-cuda:cu124-fa4 .
+# Lint, type-check & run all tests (pre-commit runs ruff + pytest automatically)
+.venv/bin/ruff check src tests
+.venv/bin/mypy src
+.venv/bin/pytest -q
 
-docker run --rm --gpus all --ipc=host \
-  -v "$(pwd)/src:/app/src" \
-  -v "$(pwd)/configs:/app/configs" \
-  -v "$(pwd)/data:/app/data" \
-  -v "$(pwd)/outputs:/app/outputs" \
-  helion-cuda:cu124 \
-  helion-train --config configs/training/pretrain/nano.yaml
+# Run on CPU if the GPU is busy
+CUDA_VISIBLE_DEVICES="" .venv/bin/pytest -q
 ```
 
----
+## References & Related Work
 
-## Evaluation Status
+- [Helion Engineering Blog](https://basaanithanaveenkumar.github.io/Helion/) · [Blog Index](docs/blog/index.md) · [Training Playbook](https://docs.google.com/document/d/1J36v5OlIcsdCWuZdQMEieKGSAC13t55viilkngFRiYA/edit?usp=sharing)
+- [Mixture-of-Recursions (NeurIPS 2025)](https://arxiv.org/abs/2507.10524) · [`third_party/mixture_of_recursions`](https://github.com/raymin0223/mixture_of_recursions)
+- [Relaxed Recursive Transformers (ICLR 2025)](https://arxiv.org/abs/2410.20672)
+- [RoFormer (RoPE)](https://arxiv.org/abs/2104.09864) · [GLU Variants Improve Transformer (SwiGLU)](https://arxiv.org/abs/2002.05202)
+- [Guides](docs/guides/creating_configs.md) · [Training Parameters](docs/training_parameters.md) · [Datasets](docs/datasets.md) · [MODEL_CARD.md](MODEL_CARD.md)
 
-Downstream benchmark evaluations (`lm-eval-harness`, coding, and math suites) are **pending completion of pretraining**. Tracked validation metrics logged during training:
+## License
 
-| Metric | Direction | Split |
-| --- | :---: | --- |
-| `val/loss` | min | Overall |
-| `val/next_token_error_rate` | min | Overall |
-| `val/domain_loss/english` | min | English |
-| `val/domain_loss/code` | min | Code |
-| `val/domain_loss/math` | min | Math |
-
----
-
-## Intended Uses, Limitations & Acknowledgments
-
-- **Intended use:** Research on looped/recurrent transformers, elastic inference compute, sparse MoE (`1+16`) routing, and WSD pretraining curricula.
-- **Limitations:** Base pretraining checkpoints are not instruction-tuned, RLHF/RLVR-aligned, or safety-filtered. Last-loop KV caching and self-speculative decoding are not yet implemented in the training codebase.
-- **Related work & packages:** Inspired in part by [Mixture of Recursions](https://github.com/raymin0223/mixture_of_recursions) (vendored under `third_party/mixture_of_recursions`) and uses Apple `cut-cross-entropy` (Apache-2.0) for tiled/fused linear cross-entropy.
-
----
-
-## Links & Citation
-
-- **Hugging Face:** [basaanithanaveenkumar/helion](https://huggingface.co/basaanithanaveenkumar/helion) · [MODEL_CARD.md](MODEL_CARD.md)
-- **Project Page:** [basaanithanaveenkumar.github.io/Helion](https://basaanithanaveenkumar.github.io/Helion/)
-- **Playbook:** [Helion Training Playbook (Google Doc)](https://docs.google.com/document/d/1J36v5OlIcsdCWuZdQMEieKGSAC13t55viilkngFRiYA/edit?usp=sharing)
-- **Guides:** [Creating Configs](docs/guides/creating_configs.md) · [Colab CLI](docs/guides/colab_cli.md) · [Training Parameters](docs/training_parameters.md) · [Datasets](docs/datasets.md)
-- **Docs:** [Blog Index](docs/blog/index.md) · [Changelog](CHANGELOG.md) · [Notices](NOTICE.md) · [Rules](AGENTS.md)
-
-```bibtex
-@misc{helion2026,
-  title  = {Helion: Dense, MoE, and Elastic-Loop Recurrent Hybrid Language Models},
-  author = {Helion Contributors},
-  year   = {2026},
-  url    = {https://github.com/basaanithanaveenkumar/Helion}
-}
-```
+Apache-2.0 License — see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).

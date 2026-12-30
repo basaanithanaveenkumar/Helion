@@ -1,0 +1,112 @@
+# Helion 2B MoE 17E (1+16) Non-Looped (8K, bf16, 70B weighted mix).
+pipeline:
+  generate:
+    enabled: false
+  preprocess:
+    after:
+    - generate
+  pretrain:
+    after:
+    - preprocess
+  evaluate:
+    after:
+    - pretrain
+  visualize:
+    after:
+    - evaluate
+logging: default
+output_root: outputs/runs/pretrain/helion_2b_moe_e17
+seed: 42
+stages:
+  pretrain:
+    model: helion_2b/moe_e17
+    data: pretrain
+    processing: pretrain
+    losses:
+    - pretrain
+    metrics:
+    - pretrain
+    training: pretrain
+    init_from: null
+evaluation:
+  checkpoint: pretrain
+  data: pretrain
+  processing: pretrain
+  metrics:
+  - pretrain
+visualization:
+- pretrain
+training:
+  precision: bf16
+  pure_bf16: false
+  flash_attention: auto
+  optimizer:
+    type: muon_8bit
+    lr: 0.02
+    momentum: 0.95
+    nesterov: true
+    ns_steps: 5
+    weight_decay: 0.01
+    adamw_lr: 0.0003
+  schedule:
+    type: wsd
+    warmup_fraction: 0.01
+    decay_type: minus_sqrt
+    decay_fraction: 0.15
+    min_lr_ratio: 0.01
+  max_steps: null
+  num_epochs: 1
+  batch_size: 2
+  grad_accum_steps: 4
+  grad_clip_norm: 1.0
+  router_bias_rate: 0.001
+  moe_aux_coeff: 0.001
+  z_loss_coeff: 0.0
+  fused_linear_ce: true
+  use_gradient_checkpointing: true
+  checkpoint_every_n_layers: 1
+  use_mixed_depth_loops: false
+  fixed_num_loops: null
+  mixed_depth_mode: uniform
+  mixed_depth_warmup_fraction: 0.0
+  mixed_depth_k1_prob: null
+  mixed_depth_k1_override_fraction: 0.0
+  mixed_depth_loop_choices: null
+  ensure_these_k_everystep: null
+  mixed_depth_phase_steps: 1000
+  truncated_bptt_steps: null
+  use_compile: true
+  strict_grad_flow: false
+  eval_every_steps: 8000
+  save_every_steps: 500
+  save_only_best: false
+  hf_sync:
+    enabled: true
+    repo_id: basaanithanaveenkumar/helion
+    interval_hours: 2.0
+    push_on_best: true
+    private: true
+  best_metrics:
+    val/next_token_error_rate: min
+    val/loss: min
+    val/domain_loss/english: min
+    val/domain_loss/code: min
+    val/domain_loss/math: min
+  seed: 42
+  output_dir: outputs/runs/pretrain/helion_2b_moe_e17
+  timestamp_output_dir: false
+  model_config: configs/models/helion_2b/moe_e17.yaml
+  train_cache_dir: data/cache/tokens/pretrain_train
+  val_cache_dir: data/cache/tokens/pretrain_val
+  tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
+  data_mix_config: configs/data/mixes/wsd_pretrain.yaml
+  use_rolling_cache: true
+  rolling_budget_gb: 50.0
+  rolling_shard_tokens: 4000000
+  auto_prepare_data: true
+  seq_len: 8192
+  metrics_config: configs/metrics/pretrain.yaml
+  auto_resume: true
+  auto_resume_from_hf: true
+  resume_from: null
+  task_evals: []
