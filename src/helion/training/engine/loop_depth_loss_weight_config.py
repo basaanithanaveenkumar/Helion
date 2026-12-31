@@ -34,6 +34,7 @@ class LoopDepthLossWeightConfig(StrictModel):
     custom_weights: dict[int, float] | None = None
     normalize_across_step: bool = False
     scale_aux_losses: bool = False
+    scale_mtp_loss: bool = True
 
     @field_validator("custom_weights", mode="before")
     @classmethod

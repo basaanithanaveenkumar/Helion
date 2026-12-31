@@ -84,6 +84,17 @@ training:
     custom_weights: null
     normalize_across_step: false
     scale_aux_losses: false
+    scale_mtp_loss: true
+  # Opt-in MiLe entropy-weighted loss (arXiv:2310.19531v8); off by default (uses fast CE).
+  mile_loss:
+    enabled: false
+    apply_to_ntp: true
+    apply_to_mtp: false
+    gamma: 1.0
+    mtp_gamma: null
+    detach_entropy: true
+    normalize_weights: false
+    chunk_size: 1024
   # Optional DeepSeek-V3 style MTP extension (null = disabled; set variant: chained or looped).
   mtp: null
   use_compile: false  # Regional compile is handled by torch_titan_fp8 after FP8 conversion.

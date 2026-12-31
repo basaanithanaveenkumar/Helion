@@ -98,6 +98,16 @@ training:
     custom_weights: null
     normalize_across_step: false
     scale_aux_losses: false
+    scale_mtp_loss: true
+  mile_loss:
+    enabled: false
+    apply_to_ntp: true
+    apply_to_mtp: false
+    gamma: 1.0
+    mtp_gamma: null
+    detach_entropy: true
+    normalize_weights: false
+    chunk_size: 1024
   mtp:
     variant: elr_looped
     num_offsets: 4

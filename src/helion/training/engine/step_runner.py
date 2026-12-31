@@ -20,7 +20,9 @@ from helion.losses.composite.loop_depth_weighted_loss import LoopDepthWeightedLo
 from helion.losses.composite.mean_loss import MeanLoss
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
 from helion.losses.objectives.fused_linear_cross_entropy import FusedLinearCrossEntropy
+from helion.losses.objectives.fused_linear_mile_loss import FusedLinearMiLeLoss
 from helion.losses.objectives.fused_mtp_loss import FusedMtpLoss
+from helion.losses.objectives.mile_loss import MiLeLoss
 from helion.losses.objectives.mtp_loss import MtpLoss
 from helion.losses.regularizers.moe_balance_loss import MoeBalanceLoss
 from helion.losses.regularizers.ponder_loss import PonderLoss
@@ -57,9 +59,37 @@ class StepRunner:
         self.num_params, self.total_steps = num_params, total_steps if total_steps is not None else config.max_steps  # noqa: E501
         self.fp8_ctx = Fp8Context(enabled=config.use_fp8, recipe=config.fp8_recipe)
         self.scaler = torch.amp.GradScaler("cuda", enabled=config.precision == "fp16" and device.type == "cuda")  # noqa: E501
-        self.ce_loss, self.mtp_loss, self.mean_loss = CrossEntropyLoss(), MtpLoss(), MeanLoss()
+        mile_cfg = config.mile_loss
+        self.ce_loss, self.mean_loss = CrossEntropyLoss(), MeanLoss()
         self.fused_ce = FusedLinearCrossEntropy()
-        self.fused_mtp_loss = FusedMtpLoss()
+        self.mile_loss: MiLeLoss | None = (
+            MiLeLoss(
+                gamma=mile_cfg.gamma,
+                chunk_size=mile_cfg.chunk_size,
+                detach_entropy=mile_cfg.detach_entropy,
+                normalize_weights=mile_cfg.normalize_weights,
+            )
+            if mile_cfg.is_ntp_enabled()
+            else None
+        )
+        self.fused_mile: FusedLinearMiLeLoss | None = (
+            FusedLinearMiLeLoss(
+                gamma=mile_cfg.gamma,
+                chunk_size=mile_cfg.chunk_size,
+                detach_entropy=mile_cfg.detach_entropy,
+                normalize_weights=mile_cfg.normalize_weights,
+            )
+            if mile_cfg.is_ntp_enabled()
+            else None
+        )
+        mtp_mile_kw = dict(
+            use_mile=mile_cfg.is_mtp_enabled(),
+            mile_gamma=mile_cfg.resolved_mtp_gamma(),
+            mile_detach_entropy=mile_cfg.detach_entropy,
+            mile_normalize_weights=mile_cfg.normalize_weights,
+        )
+        self.mtp_loss = MtpLoss(**mtp_mile_kw)
+        self.fused_mtp_loss = FusedMtpLoss(chunk_size=mile_cfg.chunk_size, **mtp_mile_kw)
         ldw_cfg = config.loop_depth_loss_weight
         self.loop_depth_loss: LoopDepthWeightedLoss | None = (
             LoopDepthWeightedLoss(
@@ -295,6 +325,11 @@ class StepRunner:
         )
         valid = (labels != -100).float() if mask is None else (labels != -100).float() * mask
         mtp_offsets, z_val, logits = None, None, None
+        mile_l_t: Tensor | None = None
+        mile_ent_t: Tensor | None = None
+        mile_wt_t: Tensor | None = None
+        scale_aux = self.config.loop_depth_loss_weight.scale_aux_losses
+        scale_mtp = self.config.loop_depth_loss_weight.scale_mtp_loss
         use_fused = self.config.fused_linear_ce and hasattr(self.model, "lm_head")
         with self._autocast(), self.fp8_ctx:
             fwd_kw: dict[str, Any] = {}
@@ -304,31 +339,61 @@ class StepRunner:
                 fwd_kw["return_hidden"] = True
             out = self.model(input_ids, **fwd_kw)
             if use_fused and out.get("hidden_states") is not None:
-                ce_out = self.fused_ce(
-                    out["hidden_states"],
-                    self.model.lm_head.weight,
-                    labels,
-                    loss_mask=mask,
-                    z_loss_coeff=self.config.z_loss_coeff,
-                )
+                if self.fused_mile is not None:
+                    ce_out = self.fused_mile(
+                        out["hidden_states"],
+                        self.model.lm_head.weight,
+                        labels,
+                        loss_mask=mask,
+                        z_loss_coeff=self.config.z_loss_coeff,
+                    )
+                    mile_l_t = ce_out["loss"].detach().float()
+                    mile_ent_t = ce_out["entropy_mean"].detach().float()
+                    mile_wt_t = ce_out["weight_mean"].detach().float()
+                else:
+                    ce_out = self.fused_ce(
+                        out["hidden_states"],
+                        self.model.lm_head.weight,
+                        labels,
+                        loss_mask=mask,
+                        z_loss_coeff=self.config.z_loss_coeff,
+                    )
                 total_loss = ce_out["loss"]
-                if depth_weight != 1.0 and not self.config.loop_depth_loss_weight.scale_aux_losses:
+                if depth_weight != 1.0 and not scale_aux:
                     total_loss = total_loss * depth_weight
                 if self.config.z_loss_coeff > 0.0:
                     z_val = ce_out["z_loss"]
                     total_loss = total_loss + z_val
             else:
                 logits = out["logits"]
-                ce_out = self.ce_loss(logits, labels, loss_mask=mask)
+                if self.mile_loss is not None:
+                    ce_out = self.mile_loss(logits, labels, loss_mask=mask)
+                    mile_l_t = ce_out["loss"].detach().float()
+                    mile_ent_t = ce_out["entropy_mean"].detach().float()
+                    mile_wt_t = ce_out["weight_mean"].detach().float()
+                else:
+                    ce_out = self.ce_loss(logits, labels, loss_mask=mask)
                 total_loss = ce_out["loss"]
-                if depth_weight != 1.0 and not self.config.loop_depth_loss_weight.scale_aux_losses:
+                if depth_weight != 1.0 and not scale_aux:
                     total_loss = total_loss * depth_weight
                 if self.config.z_loss_coeff > 0.0:
                     z_val = self.z_loss(logits, labels=labels, loss_mask=mask)["loss"]
                     total_loss = total_loss + z_val
+            unscaled_mtp: Tensor | None = None
             if out.get("mtp_logits") is not None:
                 mtp_res = self.mtp_loss(out["mtp_logits"], labels, loss_mask=mask)
-                mtp_offsets, total_loss = mtp_res["per_offset_loss"], total_loss + mtp_res["loss"]
+                mtp_offsets = mtp_res["per_offset_loss"]
+                mtp_term = mtp_res["loss"]
+                if depth_weight != 1.0 and scale_aux and not scale_mtp:
+                    unscaled_mtp = mtp_term
+                else:
+                    if depth_weight != 1.0 and not scale_aux and scale_mtp:
+                        mtp_term = mtp_term * depth_weight
+                    total_loss = total_loss + mtp_term
+                if mile_l_t is None and mtp_res.get("mile_raw_loss") is not None:
+                    mile_l_t = mtp_res["mile_raw_loss"].detach().float()
+                    mile_ent_t = mtp_res["mile_entropy_mean"].detach().float()
+                    mile_wt_t = mtp_res["mile_weight_mean"].detach().float()
             elif out.get("mtp_hidden_states") is not None and hasattr(self.model, "lm_head"):
                 mtp_coeff = (
                     self.config.mtp.loss_coeff
@@ -347,7 +412,17 @@ class StepRunner:
                 )
                 mtp_offsets = {k: v.detach() for k, v in mtp_res["per_offset_loss"].items()}
                 if mtp_coeff > 0.0:
-                    total_loss = total_loss + mtp_res["loss"]
+                    mtp_term = mtp_res["loss"]
+                    if depth_weight != 1.0 and scale_aux and not scale_mtp:
+                        unscaled_mtp = mtp_term
+                    else:
+                        if depth_weight != 1.0 and not scale_aux and scale_mtp:
+                            mtp_term = mtp_term * depth_weight
+                        total_loss = total_loss + mtp_term
+                if mile_l_t is None and mtp_res.get("mile_raw_loss") is not None:
+                    mile_l_t = mtp_res["mile_raw_loss"].detach().float()
+                    mile_ent_t = mtp_res["mile_entropy_mean"].detach().float()
+                    mile_wt_t = mtp_res["mile_weight_mean"].detach().float()
             aux_moe = out.get("aux_losses", {}).get("moe_balance")
             if aux_moe is None and "aux_loss" in out:
                 aux_moe = self.mean_loss(out["aux_loss"])["loss"]
@@ -357,8 +432,10 @@ class StepRunner:
                 total_loss = total_loss + self.moe_loss(aux_moe)["loss"]
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
                 total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
-            if depth_weight != 1.0 and self.config.loop_depth_loss_weight.scale_aux_losses:
+            if depth_weight != 1.0 and scale_aux:
                 total_loss = total_loss * depth_weight
+            if unscaled_mtp is not None:
+                total_loss = total_loss + unscaled_mtp
         self.scaler.scale(total_loss * micro_weight).backward()
         # Fuse all per-microbatch scalar syncs into a single device-to-host transfer.
         err_known = logits is not None or ce_out.get("num_errors") is not None
@@ -372,17 +449,23 @@ class StepRunner:
         bytes_t = (
             batch["num_bytes"].sum().float() if "num_bytes" in batch else total_loss.new_zeros(())
         )
-        packed = torch.stack([
+        packed_items = [
             total_loss.detach().float(),
             z_t,
             ce_out["per_token_loss"].detach().sum().float(),
             valid.sum().float(),
             n_err_t.float(),
             bytes_t.to(device=total_loss.device, dtype=torch.float32),
-        ])
+        ]
+        has_mile = mile_l_t is not None and mile_ent_t is not None and mile_wt_t is not None
+        if has_mile:
+            assert mile_l_t is not None and mile_ent_t is not None and mile_wt_t is not None
+            packed_items.extend([mile_l_t, mile_ent_t, mile_wt_t])
+        packed = torch.stack(packed_items)
         # Keep all scalars and per-token tensors on device; _merge_micro_records syncs once/step.
         return {
             "weight": micro_weight, "packed": packed, "total_loss": total_loss.detach().float(),
+            "has_mile": has_mile,
             "per_token_loss": ce_out["per_token_loss"].detach(),
             "loss_mask": valid.detach(), "errors_known": err_known, "mtp": mtp_offsets,
             "diag": out.get("diagnostics") or getattr(self.model, "last_diagnostics", {}),
@@ -409,7 +492,7 @@ class StepRunner:
                 mtp_acc.setdefault(k, []).append(float(val))
         last_d = records[-1]["diag"]
         diag_due = self._is_diag_step(step)
-        return {
+        merged: dict[str, Any] = {
             "loss": sum(row[0] * w for row, w in zip(rows, weights, strict=True)),
             "z_loss": sum(row[1] * w for row, w in zip(rows, weights, strict=True)),
             "main_loss": total_nll / max(total_tok, 1.0), "total_nll": total_nll,
@@ -437,6 +520,15 @@ class StepRunner:
             "loop_act_rms": last_d.get("loop_act_rms"),
             "loop_state_delta_norm": last_d.get("loop_state_delta_norm"),
         }
+        if all(r.get("has_mile") for r in records):
+            merged["mile_loss"] = sum(row[6] * w for row, w in zip(rows, weights, strict=True))
+            merged["mile_entropy_mean"] = sum(
+                row[7] * w for row, w in zip(rows, weights, strict=True)
+            )
+            merged["mile_weight_mean"] = sum(
+                row[8] * w for row, w in zip(rows, weights, strict=True)
+            )
+        return merged
 
     @staticmethod
     def _is_diag_step(step: int) -> bool:
