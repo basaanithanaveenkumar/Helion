@@ -1,0 +1,316 @@
+# helion_2b_moe_e17_two_looped_k1_8: 2-looped-blocks ELR + 1L GQA bridge (num_layers=21, effective_depth=31, k=1..8).
+defaults:
+  model_dim: 2048
+  vocab_size: 65536
+  max_seq_len: 8192
+  num_layers: 21
+  effective_depth: 31
+  positional_encoding:
+    type: rope
+    theta: 10000.0
+blocks:
+  swa_1024_dense:
+    type: transformer_layer
+    operation_order:
+    - norm
+    - self_attn
+    - norm
+    - ffn
+    ops:
+      norm:
+        type: rms_norm
+        eps: 1.0e-06
+      self_attn:
+        type: sliding_window_attention
+        num_heads: 16
+        num_kv_heads: 4
+        window_size: 1024
+        is_causal: true
+        qk_norm:
+          type: rms_norm
+          eps: 1.0e-06
+        output_gate:
+          type: sigmoid
+          position: post_sdpa
+        flash_attention: auto
+        bias: false
+        dropout: 0.0
+        use_fused_projections: true
+      ffn:
+        type: swiglu_ffn
+        hidden_dim: 4096
+        bias: false
+        dropout: 0.0
+        use_fused_projections: true
+  swa_2048_dense:
+    base: swa_1024_dense
+    overrides:
+      ops.self_attn.window_size: 2048
+  dense_gqa_layer:
+    base: swa_1024_dense
+    overrides:
+      ops.self_attn:
+        type: grouped_query_attention
+        num_heads: 16
+        num_kv_heads: 4
+        is_causal: true
+        qk_norm:
+          type: rms_norm
+          eps: 1.0e-06
+        bias: false
+        dropout: 0.0
+        use_fused_projections: true
+  swa_1024_core:
+    base: swa_1024_dense
+    overrides:
+      ops.ffn:
+        type: moe_ffn
+        num_routed_experts: 16
+        num_shared_experts: 1
+        top_k: 2
+        expert_hidden_dim: 1152
+        routed_scaling_factor: 1.0
+        max_loops: 8
+        router:
+          scoring: sigmoid
+          balancing: bias
+        bias: false
+        dropout: 0.0
+  swa_2048_core:
+    base: swa_1024_core
+    overrides:
+      ops.self_attn.window_size: 2048
+  gqa_core:
+    base: swa_1024_core
+    overrides:
+      ops.self_attn:
+        type: grouped_query_attention
+        num_heads: 16
+        num_kv_heads: 4
+        is_causal: true
+        qk_norm:
+          type: rms_norm
+          eps: 1.0e-06
+        bias: false
+        dropout: 0.0
+        use_fused_projections: true
+  hybrid_edge_unit:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+    sequence:
+    - name: s1
+      type: swa_1024_dense
+    - name: s2
+      type: swa_2048_dense
+    - name: gqa
+      type: dense_gqa_layer
+    outputs:
+      tokens:
+        from: gqa.tokens
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+  edge_block:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+    sequence:
+    - name: edge_u
+      type: hybrid_edge_unit
+    - name: edge_s1
+      type: swa_1024_dense
+    - name: edge_s2
+      type: swa_2048_dense
+    outputs:
+      tokens:
+        from: edge_s2.tokens
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+  core_first_block:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+    sequence:
+    - name: s1_a
+      type: swa_1024_core
+      stack: 2
+      collect:
+      - aux_loss
+    - name: s2_a
+      type: swa_2048_core
+    - name: s1_b
+      type: swa_1024_core
+    - name: gqa_a
+      type: gqa_core
+    outputs:
+      tokens:
+        from: gqa_a.tokens
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+      s1_a_aux_loss:
+        from: s1_a.aux_loss
+        shape:
+        - 2
+        dtype: floating
+      s2_a_aux_loss:
+        from: s2_a.aux_loss
+        shape: []
+        dtype: floating
+      s1_b_aux_loss:
+        from: s1_b.aux_loss
+        shape: []
+        dtype: floating
+      gqa_a_aux_loss:
+        from: gqa_a.aux_loss
+        shape: []
+        dtype: floating
+  core_second_block:
+    inputs:
+      tokens:
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+    sequence:
+    - name: s1_c
+      type: swa_1024_core
+      stack: 2
+      collect:
+      - aux_loss
+    - name: s2_b
+      type: swa_2048_core
+    - name: s1_d
+      type: swa_1024_core
+    - name: gqa_b
+      type: gqa_core
+    outputs:
+      tokens:
+        from: gqa_b.tokens
+        shape:
+        - B
+        - T
+        - D
+        dtype: floating
+      s1_c_aux_loss:
+        from: s1_c.aux_loss
+        shape:
+        - 2
+        dtype: floating
+      s2_b_aux_loss:
+        from: s2_b.aux_loss
+        shape: []
+        dtype: floating
+      s1_d_aux_loss:
+        from: s1_d.aux_loss
+        shape: []
+        dtype: floating
+      gqa_b_aux_loss:
+        from: gqa_b.aux_loss
+        shape: []
+        dtype: floating
+models:
+  helion_2b_moe_e17_two_looped_k1_8:
+    inputs:
+      token_ids:
+        shape:
+        - B
+        - T
+        dtype: int64
+    sequence:
+    - name: embed
+      type: token_embedding_block
+    - name: prelude
+      type: edge_block
+    - name: core_first
+      type: core_first_block
+      loop: 2
+      loop_mode: elr
+      max_loops: 8
+      d_cond: 256
+      low_rank: 256
+      route_replay: true
+      use_gradient_checkpointing: true
+    - name: bridge_gqa
+      type: dense_gqa_layer
+    - name: core_second
+      type: core_second_block
+      loop: 2
+      loop_mode: elr
+      max_loops: 8
+      d_cond: 256
+      low_rank: 256
+      route_replay: true
+      use_gradient_checkpointing: true
+    - name: coda
+      type: edge_block
+    - name: final_norm
+      type: output_norm
+      eps: 1.0e-06
+    - name: lm_head
+      type: causal_lm_head
+      tie_embeddings: false
+      use_norm: false
+    outputs:
+      logits:
+        from: lm_head.logits
+        shape:
+        - B
+        - T
+        - V
+        dtype: floating
+      core_first_s1_a_aux_loss:
+        from: core_first.s1_a_aux_loss
+        shape:
+        - 2
+        dtype: floating
+      core_first_s2_a_aux_loss:
+        from: core_first.s2_a_aux_loss
+        shape: []
+        dtype: floating
+      core_first_s1_b_aux_loss:
+        from: core_first.s1_b_aux_loss
+        shape: []
+        dtype: floating
+      core_first_gqa_a_aux_loss:
+        from: core_first.gqa_a_aux_loss
+        shape: []
+        dtype: floating
+      core_second_s1_c_aux_loss:
+        from: core_second.s1_c_aux_loss
+        shape:
+        - 2
+        dtype: floating
+      core_second_s2_b_aux_loss:
+        from: core_second.s2_b_aux_loss
+        shape: []
+        dtype: floating
+      core_second_s1_d_aux_loss:
+        from: core_second.s1_d_aux_loss
+        shape: []
+        dtype: floating
+      core_second_gqa_b_aux_loss:
+        from: core_second.gqa_b_aux_loss
+        shape: []
+        dtype: floating
