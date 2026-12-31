@@ -10,6 +10,7 @@ from helion.metrics.diagnostics.gradient_norm import GradientNorm
 from helion.metrics.diagnostics.learning_rate import LearningRate
 from helion.metrics.diagnostics.loss_spike import LossSpike
 from helion.metrics.diagnostics.non_finite_count import NonFiniteCount
+from helion.metrics.diagnostics.online_depth_distill_metric import OnlineDepthDistillMetric
 from helion.metrics.diagnostics.quantization_health import QuantizationHealth
 from helion.metrics.diagnostics.update_to_weight_ratio import UpdateToWeightRatio
 from helion.metrics.diagnostics.valid_token_fraction import ValidTokenFraction
@@ -25,6 +26,7 @@ __all__ = [
     "LearningRate",
     "LossSpike",
     "NonFiniteCount",
+    "OnlineDepthDistillMetric",
     "QuantizationHealth",
     "UpdateToWeightRatio",
     "ValidTokenFraction",

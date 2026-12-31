@@ -91,7 +91,7 @@
 <li><strong>Auxiliary terms share the micro-batch weight:</strong> Because <code>total_loss = L_CE + aux</code> is scaled by <code>valid_i / total_valid</code>, auxiliary losses are weighted proportionally to each micro-batch&#x27;s valid token count as well.</li>
 <li><strong>No new GPU ablation yet:</strong> Enabling <code>z_loss_coeff: 0.0001</code> and raising <code>moe_aux_coeff</code> from <code>0.001</code> to <code>0.01</code> matches the published starting points above, but Helion has not yet run a side-by-side loss-curve comparison on the RTX 3060.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../looped_helion_lm/">← Looped Transformers in Helion: Prelude, Recurren</a><a href="../orthogonality_loss_regularizer/">Soft Orthogonality Regularization in Helion →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../looped_helion_lm/">← Looped Transformers in Helion: Prelude, Recurren</a><a href="../online_depth_self_distillation_during_pretraining/">Online Depth Self-Distillation During Pretrainin →</a></nav>
     </article>
   </main>
   <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>

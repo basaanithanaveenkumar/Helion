@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Online Depth Self-Distillation During Pretraining: Strict All-`k` CE+PPL Gating · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/online_depth_self_distillation_during_pretraining.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Online Depth Self-Distillation During Pretraining: Strict All-`k` CE+PPL Gating</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Online Depth Self-Distillation During Pretraining: Strict All-`k` CE+PPL Gating" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#1-the-idea-from-scratch-tiny-worked-example">1. The Idea From Scratch (Tiny Worked Example)</a></li><li><a href="#2-how-it-works-inside-steprunner">2. How It Works Inside StepRunner</a></li><li><a href="#3-configuration-schedule-modes">3. Configuration &amp; Schedule Modes</a></li><li><a href="#4-measured-parity-honest-limits">4. Measured Parity &amp; Honest Limits</a></li></ol></nav>
+      <p><strong>Why</strong></p>
+<p>In a looped language model like <strong>Helion 7B Elastic Latent Recurrence (ELR)</strong>, the same core block of layers runs anywhere from <code>k = 1</code> loop (fast) to <code>k = 8</code> loops (deep reasoning). Standard mixed-depth pretraining updates <code>k = 1</code> only from hard next-token labels — <strong>Cross-Entropy (CE)</strong> — so <code>k = 1</code> never gets to learn the richer token-probability distribution discovered when <code>k = 8</code> thinks longer. Waiting until after pretraining to run standalone depth distillation works, but leaves free supervision on the table during pretraining itself. Worse, naively distilling <code>k = 8 → k = 1</code> on <em>every</em> sample hurts early in training when <code>k = 8</code> is noisier than shallower depths, and materializing full <code>(B, 8192, 65536)</code> logits for both student and teacher blows past single-GPU Video RAM (VRAM).</p>
+<p><strong>What</strong></p>
+<p>We added opt-in <strong>Online Depth Self-Distillation</strong> (<code>OnlineDepthDistillConfig</code>, <code>OnlineDepthDistiller</code>, <code>ChunkedKlDistillLoss</code>, and <code>OnlineDepthDistillMetric</code>) directly inside <code>StepRunner</code>. On scheduled steps (<code>every_step</code>, <code>every_n_steps</code>, or <code>cooldown_only</code>), the trainer evaluates all candidate depths (<code>compare_loops: [1, 2, 4, 6, 8]</code>) on the <code>k = 1</code> microbatch and distills <code>k = 8 → k = 1</code> via <strong>Kullback–Leibler (KL)</strong> divergence <em>only</em> on individual samples where <code>k = 8</code> beats <strong>every other <code>k</code></strong> in both CE loss and <strong>Perplexity (PPL)</strong> by configurable percentage margins. Using chunked <code>lm_head</code> projection (<code>chunk_size: 1024</code>), fp32 KL matches full-logits <code>DepthDistillLoss</code> to <strong><code>0.000e+00</code></strong> absolute difference while shrinking fp32 logits memory from <strong><code>8.00 GiB</code> (student + teacher) to <code>0.50 GiB</code></strong>.</p>
+<p><img src="../../assets/blog/online_depth_self_distillation_diagram.jpg" alt="Online Depth Self-Distillation architecture diagram showing 4-microbatch optimizer step, strict all-k evaluation, per-sample CE+PPL gate, and chunked lm_head KL cutting logits VRAM from 8.00 GiB to 0.50 GiB" loading="lazy"></p>
+<p><em>Notice how only <strong>Sample 0</strong> (where <code>k = 8</code> beats every other <code>k</code> by <code>+12.0%</code> CE and <code>+25.9%</code> PPL) passes into the chunked <code>lm_head</code> KL loss, while Samples 1 and 2 are skipped and the other microbatches (<code>k ∈ {2, 4, 6, 8}</code>) continue normal CE pretraining.</em></p>
+<hr>
+<h2 id="1-the-idea-from-scratch-tiny-worked-example">1. The Idea From Scratch (Tiny Worked Example)</h2>
+<p>Imagine a batch of <strong>3 sequences</strong> evaluated at every loop depth <code>k ∈ {1, 2, 4, 6, 8}</code> with thresholds <code>min_loss_improvement_pct = 5.0</code> and <code>min_ppl_improvement_pct = 15.0</code>:</p>
+<table><thead><tr><th>Sample</th><th><code>k=1</code> CE</th><th><code>k=2</code> CE</th><th><code>k=4</code> CE</th><th><code>k=6</code> CE</th><th><code>k=8</code> CE</th><th>Best other <code>k</code> CE</th><th><code>k=8</code> Loss Gain</th><th><code>k=8</code> PPL Gain</th><th>Distill <code>k=8 → k=1</code>?</th></tr></thead><tbody>
+<tr><td><strong>0</strong></td><td><code>3.00</code></td><td><code>2.80</code></td><td><code>2.60</code></td><td><code>2.50</code></td><td><strong><code>2.20</code></strong></td><td><code>2.50</code> (<code>k=6</code>)</td><td><strong><code>+12.00%</code></strong></td><td><strong><code>+25.92%</code></strong></td><td><strong>Yes</strong></td></tr>
+<tr><td><strong>1</strong></td><td><code>2.50</code></td><td><code>2.40</code></td><td><code>2.30</code></td><td><code>2.20</code></td><td><code>2.15</code></td><td><code>2.20</code> (<code>k=6</code>)</td><td><code>+2.27%</code></td><td><code>+4.88%</code></td><td>No (gain too small)</td></tr>
+<tr><td><strong>2</strong></td><td><code>2.10</code></td><td><code>2.05</code></td><td><strong><code>1.90</code></strong></td><td><code>2.00</code></td><td><code>2.02</code></td><td><code>1.90</code> (<code>k=4</code>)</td><td><code>-6.32%</code></td><td><code>-12.75%</code></td><td>No (<code>k=4</code> beat <code>k=8</code>)</td></tr>
+</tbody></table>
+<p>Look at what happens on that single optimizer step:</p>
+<ol>
+<li><strong>Sample 0</strong> passes both checks (<code>12.00% &gt;= 5%</code> CE gain and <code>25.92% &gt;= 15%</code> PPL gain), so <code>k = 1</code> receives the soft probability guidance of <code>k = 8</code> via KL divergence (plus its normal CE loss when <code>keep_student_ce: true</code>).</li>
+<li><strong>Sample 1</strong> and <strong>Sample 2</strong> are masked out of the KL term completely — zero noisy gradients from weak teacher improvements.</li>
+<li>The other microbatches in the same optimizer step (<code>k ∈ {2, 4, 6, 8}</code>) continue standard CE pretraining on the same pretraining data, keeping deeper loops anchored.</li>
+</ol>
+<hr>
+<h2 id="2-how-it-works-inside-steprunner">2. How It Works Inside <code>StepRunner</code></h2>
+<pre><code>                    ┌──────────────────────────────────────────┐
+                    │   Optimizer Step (grad_accum_steps = 4)  │
+                    └────────────────────┬─────────────────────┘
+                                         │
+          ┌──────────────────────────────┼──────────────────────────────┐
+          ▼                              ▼                              ▼
+   Microbatch (k = 2)            Microbatch (k = 1)             Microbatches (k = 4, 6, 8)
+   Standard CE Pretrain          1. Student k=1 fwd (grad)      Standard CE Pretrain
+                                 2. If scheduled: eval k=2,4,6,8
+                                    under eval() + torch.no_grad()
+                                 3. Per-sample strict all-k gate
+                                    (CE gain % AND PPL gain %)
+                                 4. Qualifying rows only -&gt;
+                                    Chunked lm_head KL (k=8 -&gt; k=1)
+                                 5. Total = CE + w * KL (or CE only
+                                    on rejected rows if keep_student_ce=false)</code></pre>
+<h3>Memory Safety: Why Chunked <code>lm_head</code> KL Matters on 7B @ 8K</h3>
+<p>With <code>batch_size = 2</code>, <code>seq_len = 8192</code>, and <code>vocab_size = 65536</code>:</p>
+<ul>
+<li>Materializing full fp32 logits for <strong>both</strong> student and teacher simultaneously takes <code>2 × (2 × 8192 × 65536 × 4 bytes)</code> = <strong><code>8.00 GiB</code></strong>.</li>
+<li><code>ChunkedKlDistillLoss</code> projects hidden states in <code>chunk_size = 1024</code>-token slices (<code>(1024, D) @ (D, 65536)</code>), cutting peak fp32 logits memory to <code>2 × (1024 × 65536 × 4 bytes)</code> = <strong><code>0.50 GiB</code></strong> (a <strong><code>16×</code> reduction</strong>).</li>
+<li>Teacher projections run under <code>torch.no_grad()</code> with <code>lm_head_weight.detach()</code> and <code>teacher_hidden.detach()</code>, so zero gradients ever flow into the teacher path.</li>
+</ul>
+<hr>
+<h2 id="3-configuration-schedule-modes">3. Configuration &amp; Schedule Modes</h2>
+<p>Everything lives under <code>training.online_depth_distill</code> in any pretraining config (default <code>enabled: false</code>, so existing runs are unchanged). An opt-in 7B RTX PRO 6000 FP8 config ships at <code>configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000_self_distill.yaml</code>:</p>
+<pre><code>online_depth_distill:
+  enabled: true
+  schedule_mode: every_n_steps    # every_step | every_n_steps | cooldown_only
+  every_n_steps: 20               # run every 20 steps after warmup
+  start_step: null                # null =&gt; start after mixed_depth_warmup_steps (10,000)
+  student_loops: 1
+  teacher_loops: 8
+  compare_loops: [1, 2, 4, 6, 8]  # strict all-k comparison set
+  min_loss_improvement_pct: 5.0
+  min_ppl_improvement_pct: 15.0
+  kl_mode: forward                # forward | reverse
+  temperature: 1.0
+  distill_weight: 0.5
+  keep_student_ce: true
+  chunk_size: 1024</code></pre>
+<p>Observability is handled by the registered <code>online_depth_distill</code> metric in <code>configs/metrics/pretrain.yaml</code>, emitting <code>online_distill/kl_loss</code>, <code>online_distill/accept_frac</code>, <code>online_distill/loss_improv_pct</code>, and <code>online_distill/ppl_improv_pct</code> only on steps where distillation runs (zero extra device-to-host syncs on ordinary steps).</p>
+<hr>
+<h2 id="4-measured-parity-honest-limits">4. Measured Parity &amp; Honest Limits</h2>
+<table><thead><tr><th>Check</th><th>Measured Value</th></tr></thead><tbody>
+<tr><td>Full-logits <code>DepthDistillLoss</code> vs <code>ChunkedKlDistillLoss</code> (<code>chunk_size=5</code>, fp32, <code>B=2, T=16, D=64, V=512</code>)</td><td><strong><code>21.69433212</code> vs <code>21.69433212</code> (<code>abs_diff = 0.000e+00</code>)</strong></td></tr>
+<tr><td>Reverse KL (<code>chunk_size=5</code>, fp32, same batch)</td><td><code>22.23121262</code></td></tr>
+<tr><td>Peak fp32 logits VRAM (student + teacher, <code>B=2, T=8192, V=65536</code>)</td><td><strong><code>8.00 GiB</code> → <code>0.50 GiB</code> (<code>16×</code> lower)</strong></td></tr>
+</tbody></table>
+<p><strong>Honest limits &amp; open items:</strong></p>
+<ul>
+<li><strong>Compute overhead on distillation steps:</strong> Evaluating all extra depths (<code>k ∈ {2, 4, 6, 8}</code>) adds <code>2 + 4 + 6 + 8 = 20</code> extra core-block forward passes (under <code>no_grad</code>, no backward) on the distilled microbatch. That is why <code>schedule_mode: every_n_steps</code> (default <code>every_n_steps: 20</code>) or <code>cooldown_only</code> is recommended for single-GPU 7B training rather than <code>every_step</code>.</li>
+<li><strong>No multi-day 7B loss curve yet:</strong> This PR adds the tested, opt-in mechanism and config; live 7B RTX PRO 6000 accuracy/tok/s impact against the baseline <code>dense_looped_k1_8_fp8_rtx6000.yaml</code> run has not been measured yet.</li>
+<li><strong>No external frozen teacher:</strong> Unlike standalone post-RL Dory 2.0 Depth Distillation (which freezes a separate <code>k=4</code> checkpoint), online self-distillation uses the live model&#x27;s own <code>k=8</code> weights under <code>no_grad()</code>. The strict all-<code>k</code> CE+PPL gate prevents distilling weak or noisy teacher outputs.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../loss_weighting_and_valid_token_averaging/">← Reference Loss Weighting and Valid-Token Averagi</a><a href="../orthogonality_loss_regularizer/">Soft Orthogonality Regularization in Helion →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
