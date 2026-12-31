@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How We Pushed Helion 7B FP8 from 2,965 to 4,160 tok/s on a Single RTX PRO 6000 · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/fp8_7b_rtx6000_speedup_deep_dive.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>How We Pushed Helion 7B FP8 from 2,965 to 4,160 tok/s on a Single RTX PRO 6000</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="How We Pushed Helion 7B FP8 from 2,965 to 4,160 tok/s on a Single RTX PRO 6000" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#layer-1-keeping-the-gpu-fed-wait-0-00s">Layer 1 — Keeping the GPU Fed (wait = 0.00s)</a></li><li><a href="#layer-2-fused-projections-triton-swiglu-and-dynamic-fp8">Layer 2 — Fused Projections, Triton SwiGLU, and Dynamic FP8</a></li><li><a href="#layer-3-leaf-compilation-single-level-checkpointing-hook-detachment">Layer 3 — Leaf Compilation, Single-Level Checkpointing &amp; Hook Detachment</a></li><li><a href="#layer-4-compiled-muon8bit-single-sync-merge-hardlinked-checkpoints">Layer 4 — Compiled Muon8Bit, Single-Sync Merge &amp; Hardlinked Checkpoints</a></li><li><a href="#measured-live-results-nvidia-rtx-pro-6000-blackwell-sm120">Measured Live Results (NVIDIA RTX PRO 6000 Blackwell, SM120)</a></li><li><a href="#honest-limits-and-subtle-nuances">Honest Limits and Subtle Nuances</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Training a <strong>6.79B-parameter</strong> (<code>6,785,048,064</code> unique weights) looped language model at native <code>seq_len = 8192</code> on <strong>one</strong> NVIDIA RTX PRO 6000 Blackwell (<strong>96 GB VRAM</strong>, <code>SM120</code>) leaves almost no room to waste. Our early <strong>FP8</strong> (8-bit floating-point) pretraining run worked numerically and drove loss down cleanly, yet it topped out around <strong><code>~2,965 tok/s</code></strong> (<code>2,945–2,982 tok/s</code>) while holding <strong><code>85.9 GiB</code></strong> peak <strong>VRAM</strong> (Video Random Access Memory) — dangerously close to out-of-memory cliffs and far slower than the GPU&#x27;s Tensor Cores could sustain.</p>
+<p>Every bottleneck we hit turned out to be classic single-GPU systems engineering: host data stalls, unfused elementwise kernels, Dynamo recompilation inside checkpoint frames, <strong>double</strong> gradient checkpointing, <strong>~8,000 Python hook callbacks per step</strong>, eager optimizer math, and synchronous 34.8 GB disk writes.</p>
+<h2 id="what">What</h2>
+<p>Without touching model math, reducing <code>seq_len</code>, or changing checkpoint keys, our four-layer optimization stack moved the live RTX PRO 6000 run from <strong><code>2,965</code> → <code>4,160 tok/s</code> (<code>+40.3%</code>, ~359M tokens/day)</strong> while dropping peak VRAM from <strong><code>85.9 GiB</code> → <code>71.7 GiB</code> (<code>-14.2 GiB</code>)</strong>, pinning data-loader wait at <strong><code>wait = 0.00s</code></strong>, and smoothly driving training loss from <strong><code>11.3210</code> (step 1) → <code>9.4113</code> (step 100)</strong> with <code>zero_g = 0.00</code>.</p>
+<p><img src="../../assets/blog/fp8_7b_rtx6000_speedup_diagram.jpg" alt="Helion 7B FP8 Single-GPU Speedup" loading="lazy"></p>
+<p><em>Notice how each number connects directly to one of the four cards on the right: parallel Rust-batched data prefetch pinned <code>wait = 0.00s</code>, fused SwiGLU/QKV + <code>rowwise</code> FP8 condensed the 7B model down to <code>266</code> FP8 <strong>GEMM</strong>s (General Matrix Multiplies), single-level checkpointing + detaching <code>796</code> <code>PortValidator</code> hooks slashed peak VRAM by <code>14.2 GiB</code> and eliminated Python overhead, and compiled <code>Muon8Bit</code> CUDA kernels + single-sync microbatch merging kept the GPU busy end to end.</em></p>
+<h2 id="layer-1-keeping-the-gpu-fed-wait-0-00s">Layer 1 — Keeping the GPU Fed (<code>wait = 0.00s</code>)</h2>
+<p>Before optimizing a single GPU kernel, we noticed utilization gaps between steps. The streaming data pipeline was tokenizing one document at a time on Python&#x27;s main thread and hammering the rolling shard manifest.</p>
+<p>We replaced serial streaming with a bounded background daemon queue (<code>PrefetchDocQueue</code>) feeding Rust-parallel batch encoding (<code>HelionTokenizer.encode_batch()</code>, <code>3.32×</code> faster at <code>5.50M</code> vs <code>1.66M tok/s</code> bit-exact) plus thread-safe <code>bisect</code> manifest caching and async host-to-device copies. Here is the core queue setup pulled verbatim from <code>backup/fp8_training_7b_rtx6000pro:src/helion/data/packing/prefetch_doc_queue.py</code>:</p>
+<pre><code>class PrefetchDocQueue:
+    &quot;&quot;&quot;Prefetches string documents from an iterable on a daemon thread in batches.&quot;&quot;&quot;
+
+    def __init__(
+        self,
+        docs: Iterable[str],
+        buffer_docs: int = 128,
+        stop_event: Any | None = None,
+    ) -&gt; None:
+        if buffer_docs &lt; 1:
+            raise ValueError(f&quot;buffer_docs must be &gt;= 1, got {buffer_docs}.&quot;)
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=buffer_docs)
+        self._external_stop = stop_event
+        self._stop = threading.Event()
+        self._eof = False
+        self._deferred: Any | None = None
+        self._thread = threading.Thread(target=self._run, args=(docs,), daemon=True)
+        self._thread.start()</code></pre>
+<p>Across 4 delayed streaming sources, <code>PrefetchDocQueue</code> gave a <code>3.76×</code> feed speedup and drove live GPU wait time on RTX PRO 6000 down to <code>wait = 0.00s</code> on steps 2–20.</p>
+<h2 id="layer-2-fused-projections-triton-swiglu-and-dynamic-fp8">Layer 2 — Fused Projections, Triton SwiGLU, and Dynamic FP8</h2>
+<p>On a modern Blackwell GPU, launching many small matrix multiplies and separate activation reads is memory-bandwidth-bound.</p>
+<ol>
+<li><strong>Fused <code>QKV</code> and <code>gate_up</code>:</strong> merging separate <strong>Q/K/V</strong> (Query/Key/Value) attention projections and <strong>SwiGLU</strong> (Swish-Gated Linear Unit) <code>gate</code>/<code>up</code> projections reduced the 7B model from <code>434</code> to <strong><code>266</code> FP8 GEMMs</strong>.</li>
+<li><strong>Fused Triton <code>FusedSiLUMul</code>:</strong> instead of writing intermediate <code>g = silu(gate)</code> and <code>u = up</code> tensors to VRAM and reading them back, a single Triton kernel reads <code>(g, u)</code> once in <strong>FP32</strong> (32-bit float) registers and stores <code>silu(g) * u</code> directly (<code>src/helion/nn/layers/feedforward/fused_silu_mul.py</code>):</li>
+</ol>
+<pre><code>    # Keep Triton JIT signatures unannotated except tl.constexpr (JIT resolves annotations).
+    @triton.jit
+    def _silu_mul_fwd_kernel(  # type: ignore[no-untyped-def]
+        gate_up_ptr,
+        out_ptr,
+        n_rows,
+        hidden,
+        stride_in_row,
+        stride_out_row,
+        BLOCK: tl.constexpr,
+    ):
+        &quot;&quot;&quot;Compute ``silu(g) * u`` in float32 for one row slice of ``gate_up``.&quot;&quot;&quot;
+        row = tl.program_id(0)
+        col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+        mask = (row &lt; n_rows) &amp; (col &lt; hidden)
+        in_base = row * stride_in_row
+        g = tl.load(gate_up_ptr + in_base + col, mask=mask, other=0.0).to(tl.float32)
+        u = tl.load(gate_up_ptr + in_base + hidden + col, mask=mask, other=0.0).to(tl.float32)
+        sig = tl.sigmoid(g)
+        y = (g * sig) * u
+        tl.store(out_ptr + row * stride_out_row + col, y, mask=mask)</code></pre>
+<blockquote><p><strong>War story from SM120:</strong> Our first live run crashed inside Triton 3.9 with <code>NameError: Cannot access global variable Any from within @jit&#x27;ed function</code> because <code>@triton.jit</code> inspects type annotations at compile time. Stripping non-<code>tl.constexpr</code> annotations fixed compilation instantly.</p></blockquote>
+<ol>
+<li><strong>Selective Dynamic FP8 (<code>TorchTitanFp8Preparer</code>):</strong> Sensitive boundaries — embeddings, <code>lm_head</code>, norms, routers, and <strong>ELR</strong> (Enhanced Looped Reasoning) conditioning gates — stay in high precision (<strong>BF16</strong> / 16-bit Brain Floating Point, and FP32), while the <code>266</code> large <code>nn.Linear</code> projections convert to dynamic <code>torchao</code> FP8. On Blackwell (<code>SM100+</code>/<code>SM120</code>), we attempt native <code>mxfp8_rceil</code> microscaling and safely fall back to <code>rowwise</code> dynamic FP8 if the installed <code>torchao</code> build lacks <code>MXLinearConfig</code> (<code>src/helion/training/engine/torch_titan_fp8_preparer.py</code>):</li>
+</ol>
+<pre><code>        if config.fp8_recipe == &quot;mxfp8&quot;:
+            try:
+                converted = cls._apply_mxfp8(model, _filter)
+                logger.info(
+                    &quot;Applied TorchTitan MXFP8 (recipe=mxfp8_rceil) skipping {}&quot;,
+                    config.skip_module_patterns,
+                )
+                return converted
+            except (ImportError, AttributeError, ValueError, RuntimeError, TypeError) as exc:
+                logger.warning(
+                    &quot;MXFP8 unavailable ({}); falling back to dynamic rowwise FP8.&quot;, exc
+                )
+                return cls._apply_float8_training(
+                    model, &quot;rowwise&quot;, _filter, &quot;rowwise fallback&quot;, config.skip_module_patterns
+                )</code></pre>
+<p>That fallback actually saved our run on <code>torchao 0.18.0</code>, where <code>MXLinearConfig</code> had been moved/removed from <code>torchao.prototype.mx_formats</code>. Training kept running smoothly on <code>rowwise</code> FP8 instead of crashing on boot (<code>converted=266, kept=512</code>).</p>
+<h2 id="layer-3-leaf-compilation-single-level-checkpointing-hook-detachment">Layer 3 — Leaf Compilation, Single-Level Checkpointing &amp; Hook Detachment</h2>
+<p>Three subtle graph-level overheads were burning massive compute and Python time on every single step:</p>
+<h3>3a. Compiling leaves instead of stages (<code>CompileTargets</code>)</h3>
+<p>Wrapping entire checkpointed <code>prelude</code>/<code>core</code>/<code>coda</code> stages with <code>torch.compile</code> triggered Dynamo recompilation storms (<code>recompile_limit=8</code> hit on <code>use_ckpt == True</code>) because checkpoint frames disable Dynamo. Compiling standalone compute leaves (<code>GroupedQueryAttention</code>, <code>SlidingWindowAttention</code>, <code>SwiGLU</code>, <code>RMSNorm</code>, <code>AdaptiveDeltaUpdate</code>, <code>EntryModulation</code>, <code>LoopConditionedSublayer</code>) keeps compiled graphs completely outside checkpoint boundaries — and compiles in-place with zero <code>_orig_mod.</code> checkpoint key pollution (<code>src/helion/training/engine/compile_targets.py</code>):</p>
+<pre><code>    @staticmethod
+    def compile_leaves(model: nn.Module) -&gt; int:
+        &quot;&quot;&quot;Compile each leaf in-place; return how many were compiled (0 means none found).&quot;&quot;&quot;
+        leaves = CompileTargets.find_leaves(model)
+        if not leaves:
+            return 0
+        # Leaves of one class share a code object; window size / train-eval adds a few variants.
+        cfg = torch._dynamo.config
+        cfg.recompile_limit = max(int(cfg.recompile_limit), _MIN_RECOMPILE_LIMIT)
+        for _, mod in leaves:
+            if isinstance(mod, LoopConditionedSublayer):
+                mod.compile_modulation()
+            else:
+                mod.compile()</code></pre>
+<h3>3b. Removing nested double gradient checkpointing (<code>SegmentCheckpointer</code>)</h3>
+<p>Previously, <code>prelude</code>, <code>core.block</code>, and <code>coda</code> each wrapped their entire stage in an outer <code>checkpoint()</code> <strong>while</strong> layers inside also ran inner <code>checkpoint()</code> every 4 layers — recomputing forward passes twice in backward (~3× forward compute instead of ~2×). <code>SegmentCheckpointer</code> flattens a linear stage and runs <strong>one</strong> clean level of segment checkpointing (<code>checkpoint_every_n_layers: 4</code>), cutting wasted recompute while preserving exact gradients (<code>max_grad_diff = 0.00e+00</code>) (<code>src/helion/core/nodes/segment_checkpointer.py</code>):</p>
+<pre><code>        def _exec_seg(h: Tensor, *cond_args: Tensor) -&gt; Tensor | tuple[Tensor, ...]:
+            seg_cond = cond_args[0] if cond_args else None
+            captured: list[Tensor] = []
+            cur = h  # (B, T, D)
+            for _name, sub, in_port, primary, extras, _is_coll, keep_prim in seg:
+                raw = graph._call_mod(sub, {in_port: cur}, use_ckpt=False, cond=seg_cond)
+                raw_map = raw if isinstance(raw, Mapping) else {primary: raw}
+                cur = raw_map[primary]  # (B, T, D)
+                captured.extend(raw_map[port] for port in extras)
+                if keep_prim:
+                    captured.append(cur)
+            return (cur, *captured) if captured else cur
+
+        args: tuple[Tensor, ...] = (hidden, cond) if cond is not None else (hidden,)
+        out = checkpoint(_exec_seg, *args, use_reentrant=False)</code></pre>
+<h3>3c. Detaching <code>796</code> <code>PortValidator</code> hooks after step 1</h3>
+<p>Helion&#x27;s Section 9 node contracts validate shapes and dtypes at runtime with PyTorch forward pre/post hooks. Leaving them permanently attached fired ~1,000 Python callbacks per forward pass (~8,000 per step with checkpointing × 4 microbatches). Step 1 still validates <strong>every single contract</strong>, and then <code>GraphModule.detach_port_hooks()</code> cleanly removes them (<code>src/helion/core/nodes/graph_module.py</code>):</p>
+<pre><code>    def detach_port_hooks(self) -&gt; int:
+        &quot;&quot;&quot;Remove all attached PortValidator forward pre/post hooks across nested graphs.&quot;&quot;&quot;
+        removed = 0
+        for mod in self.modules():
+            if isinstance(mod, GraphModule) and mod._port_hook_handles:
+                for handle in mod._port_hook_handles:
+                    handle.remove()
+                removed += len(mod._port_hook_handles)
+                mod._port_hook_handles.clear()
+        return removed</code></pre>
+<p>Live log from step 1: <code>Detached 796 PortValidator hooks after step 1 contract check.</code></p>
+<h2 id="layer-4-compiled-muon8bit-single-sync-merge-hardlinked-checkpoints">Layer 4 — Compiled <code>Muon8Bit</code>, Single-Sync Merge &amp; Hardlinked Checkpoints</h2>
+<ol>
+<li><strong>Compiled <code>Muon8BitKernels</code>:</strong> On 96 GB, <code>muon_8bit</code> keeps static memory (weights + optimizer states) around <code>57.7 GiB</code> instead of pushing ~84 GB with full FP32 AdamW states. Compiling the Newton-Schulz orthogonalization + blockwise <code>int8</code>/<code>uint8</code> dequantization kernels with <code>torch.compile(fn, dynamic=True)</code> (<code>src/helion/training/optimizers/muon_8bit_kernels.py</code>) eliminates Python launch gaps and safely falls back to eager if a kernel ever fails to compile:</li>
+</ol>
+<pre><code>    @classmethod
+    def _dispatch(
+        cls, name: str, fn: Callable[..., Any], is_cuda: bool, use_compile: bool, *args: Any
+    ) -&gt; Any:
+        &quot;&quot;&quot;Run ``fn`` compiled on CUDA with per-kernel fallback across lazy compilation.&quot;&quot;&quot;
+        if not (is_cuda and use_compile and name not in cls._failed):
+            return fn(*args)
+        compiled = cls._compiled.get(name)
+        if compiled is not None and name in cls._warmed:
+            return compiled(*args)
+        try:
+            if compiled is None:
+                compiled = torch.compile(fn, dynamic=True)
+                cls._compiled[name] = compiled
+            result = compiled(*args)
+            cls._warmed.add(name)
+            return result
+        except Exception as exc:
+            cls._compiled.pop(name, None)
+            cls._failed.add(name)
+            logger.warning(
+                &quot;Muon8BitKernels failed to compile &#x27;{}&#x27;: {}; falling back to eager.&quot;, name, exc
+            )
+            return fn(*args)</code></pre>
+<ol>
+<li><strong>One </strong>D2H<strong> (Device-to-Host) sync per optimizer step:</strong> <code>StepRunner._micro_step</code> packs 6 scalar diagnostics (<code>loss</code>, <code>z_loss</code>, <code>total_nll</code>, <code>valid_tokens</code>, <code>num_errors</code>, <code>num_bytes</code>) into a single device tensor and defers <code>.cpu().tolist()</code> until <code>_merge_micro_records</code> runs <strong>after</strong> <code>optimizer.step()</code>.</li>
+<li><strong>Hardlinked 34.8 GB checkpoints:</strong> writing <code>step_XXXXXXX.pt</code> <strong>and</strong> <code>latest.pt</code> (and multiple co-improving <code>best_*.pt</code> files) used to serialize the same 34.8 GB state repeatedly on the main thread. <code>CheckpointManager._atomic_hardlink_or_save</code> writes once and atomically hardlinks duplicates, with <code>OSError</code> fallback (<code>src/helion/training/checkpointing/checkpoint_manager.py</code>):</li>
+</ol>
+<pre><code>    def _atomic_hardlink_or_save(
+        self, src: Path, target: Path, payload: dict[str, Any]
+    ) -&gt; None:
+        &quot;&quot;&quot;Atomically hardlink ``target`` to ``src``; fall back to full save on ``OSError``.&quot;&quot;&quot;
+        tmp = target.with_suffix(target.suffix + &quot;.tmp&quot;)
+        try:
+            tmp.unlink(missing_ok=True)
+            os.link(src, tmp)
+            tmp.replace(target)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            self._atomic_save(payload, target)</code></pre>
+<p>Raising <code>save_every_steps: 1000</code> and setting <code>histogram_every_steps: 0</code> removed the remaining periodic stalls.</p>
+<h2 id="measured-live-results-nvidia-rtx-pro-6000-blackwell-sm120">Measured Live Results (<code>NVIDIA RTX PRO 6000 Blackwell</code>, <code>SM120</code>)</h2>
+<table><thead><tr><th>Metric</th><th>Before (early FP8 run)</th><th>After (4-layer stack)</th><th>Delta</th></tr></thead><tbody>
+<tr><td>Steady-state throughput</td><td><code>~2,965 tok/s</code> (<code>2,945–2,982</code>)</td><td><strong><code>4,160 tok/s</code></strong> (<code>4,075–4,167</code>)</td><td><strong><code>+40.3%</code></strong></td></tr>
+<tr><td>Approx. tokens / day (24h, <code>seq_len=8192</code>)</td><td><code>~256M tok/day</code></td><td><strong><code>~359M tok/day</code></strong></td><td><code>+103M tok/day</code></td></tr>
+<tr><td>Peak VRAM</td><td><code>85.9 GiB</code></td><td><strong><code>71.7 GiB</code></strong></td><td><strong><code>-14.2 GiB</code></strong></td></tr>
+<tr><td>Static VRAM (weights + optimizer)</td><td><code>57.7 GiB</code></td><td><code>57.7 GiB</code></td><td><code>0.0 GiB</code></td></tr>
+<tr><td>Data-loader wait (<code>wait=Xs</code>)</td><td>gaps between steps</td><td><strong><code>0.00s</code></strong> (steps 2–20)</td><td>eliminated</td></tr>
+<tr><td><code>PortValidator</code> hooks per step (after step 1)</td><td><code>796</code> active</td><td><strong><code>0</code></strong> (detached)</td><td><code>-796</code> hooks</td></tr>
+<tr><td>FP8 GEMM count</td><td><code>434</code> (unfused)</td><td><strong><code>266</code></strong> (fused QKV + gate_up)</td><td><code>-168</code> GEMMs</td></tr>
+<tr><td>Live loss (<code>rowwise</code> FP8)</td><td><code>11.29 -&gt; 11.06</code> (steps 7–20)</td><td><strong><code>11.32 -&gt; 11.06 -&gt; 10.83 -&gt; 9.41</code></strong> (step 100)</td><td>clean descent (<code>zero_g=0.00</code>)</td></tr>
+</tbody></table>
+<h2 id="honest-limits-and-subtle-nuances">Honest Limits and Subtle Nuances</h2>
+<ul>
+<li><strong>Not 1B tokens/day on 1× GPU:</strong> at <code>6.79B</code> unique params with <code>seq_len = 8192</code> and activation checkpointing, <code>~4,160 tok/s</code> (<code>~359M tok/day</code>) hits real single-GPU FLOP/bandwidth ceilings. Reaching <code>1B+ tok/day</code> requires multi-GPU scaling or native hardware MXFP8 kernels once <code>torchao</code> stabilizes them on <code>SM120</code>.</li>
+<li><strong>Fused Muon orthogonalization nuance:</strong> fusing <code>QKV</code> (<code>[5120, 3072]</code>) and <code>gate_up</code> (<code>[16384, 3072]</code>) orthogonalizes the concatenated matrix jointly rather than each sub-matrix separately. That is a subtle optimizer-trajectory choice (standard in fused Muon implementations), not a forward/backward math bug — and the smooth <code>11.32 -&gt; 9.41</code> drop by step 100 confirms healthy convergence.</li>
+<li><strong>No free lunch on <code>debug_steps</code> vs steady state:</strong> step 1 is always slower (<code>976 tok/s</code>) due to initial Triton/Dynamo kernel compilation and step-1 port checking, before settling to <code>4,075–4,167 tok/s</code> by step 2.</li>
+<li><strong>Earlier <code>WsdSchedule</code> fix mattered too:</strong> the <code>rowwise</code> FP8 recipe only stabilized once two <code>WsdSchedule</code> bugs (LR clobbering and zero warmup) were fixed earlier; low-precision kernels were never the root cause of the step 1–8 divergence.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fitting_8k_pretrain_on_12gb/">← Fitting 8K-Context `helion_1b` Pretraining on a </a><a href="../fp8_muon_lr_scale_warmup_debugging/">Debugging a Live 7B FP8 Divergence: WSD LR Clobb →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

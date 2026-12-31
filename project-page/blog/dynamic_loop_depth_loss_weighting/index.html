@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dynamic Loop-Depth (`k`) Loss Weighting in Helion · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/dynamic_loop_depth_loss_weighting.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · OPTIM</p>
+    <h1>Dynamic Loop-Depth (`k`) Loss Weighting in Helion</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_pretrain_pipeline.jpg" alt="Dynamic Loop-Depth (`k`) Loss Weighting in Helion" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#a-tiny-worked-example">A Tiny Worked Example</a></li><li><a href="#weighting-modes-compared-base-weight-1-0-step-increment-0-10-max-bonus-0-80-k-max-8">Weighting Modes Compared (baseweight=1.0, stepincrement=0.10, maxbonus=0.80, kmax=8)</a></li><li><a href="#how-it-is-wired-in-code">How It Is Wired in Code</a></li><li><a href="#honest-limits-and-tradeoffs">Honest Limits and Tradeoffs</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>In a looped language model like Helion&#x27;s <strong>ELR</strong> (Enhanced Looped Reasoning) 7B architecture, every optimizer step mixes microbatches executed at different recurrent loop depths — for example, <code>k = 1</code> pass through the shared core alongside <code>k = 2</code>, <code>4</code>, <code>6</code>, or <code>8</code> passes. By default, every microbatch gets the same valid-token loss weight (<code>1.0</code>). That means a heavy <code>k = 8</code> pass (which spends far more compute refining intermediate reasoning states) receives the exact same gradient weight as a fast <code>k = 1</code> pass.</p>
+<p>If you want to push more learning signal into deeper recurrent passes without modifying model weights, checkpoint keys, or validation curves, you need a way to scale each microbatch&#x27;s backward loss by its loop depth <code>k</code> while keeping logged <strong>CE</strong> (Cross-Entropy) loss, <strong>PPL</strong> (Perplexity), and <strong>BPB</strong> (Bits-Per-Byte) completely unscaled so metrics remain directly comparable across runs.</p>
+<h2 id="what">What</h2>
+<p>Helion now adds opt-in <strong>Dynamic Loop-Depth (<code>k</code>) Loss Weighting</strong>, disabled by default (<code>enabled: false</code>) in <code>configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml</code>:</p>
+<ul>
+<li><strong>4 configurable weighting modes</strong> in <code>LoopDepthWeightedLoss</code> (<code>@LOSSES.register(&quot;loop_depth_weighted_loss&quot;)</code>):</li>
+<li><code>proportional</code> (default): <code>k = 1 -&gt; 1.0</code>, deeper passes add <code>step_increment * k</code> (<code>k = 2 -&gt; 1.2</code>, <code>k = 4 -&gt; 1.4</code>, <code>k = 6 -&gt; 1.6</code>, <strong><code>k = 8 -&gt; 1.8</code></strong>).</li>
+<li><code>linear_offset</code>: <code>base_weight + step_increment * (k - 1)</code> (<code>k = 1 -&gt; 1.0</code>, <code>k = 2 -&gt; 1.1</code>, <code>k = 8 -&gt; 1.7</code>).</li>
+<li><code>endpoint</code>: linear ramp from <code>base_weight</code> at <code>k = 1</code> to <code>base_weight + max_bonus</code> at <code>k = k_max</code> (<code>1.0</code> to <code>1.8</code>).</li>
+<li><code>custom_map</code>: explicit dictionary lookup (<code>{1: 1.0, 4: 1.5, 8: 2.0}</code>), failing fast with <code>KeyError</code> on unmapped depths.</li>
+<li><strong>Bit-exact default-off parity:</strong> when <code>enabled: false</code>, <code>0.000e+00</code> difference vs baseline on loss, <code>main_loss</code>, <code>z_loss</code>, gradient norm, and parameters, with <strong>zero</strong> changes under <code>src/helion/nn/</code> or checkpoint keys.</li>
+<li><strong>Unscaled quality metrics:</strong> <code>main_loss</code>, <code>total_nll</code>, <code>perplexity</code>, <code>perplexity_by_loop</code>, and <code>bits_per_byte</code> always read raw unscaled <strong>NLL</strong> (Negative Log-Likelihood), while TensorBoard tracks <code>loop_depth_loss_weight/mean</code> and <code>loop_depth_loss_weight/max</code> every 25 steps when enabled.</li>
+</ul>
+<p><img src="../../assets/blog/dynamic_loop_depth_loss_weighting_diagram.jpg" alt="Dynamic Loop-Depth (k) Loss Weighting" loading="lazy"></p>
+<p><em>Notice two things in the figure: on the left, <code>proportional</code> steps directly from <code>1.0</code> at <code>k = 1</code> to <code>1.2</code> at <code>k = 2</code> and reaches <code>1.8</code> at <code>k = 8</code>, whereas <code>linear_offset</code> ends at <code>1.7</code> and <code>endpoint</code> draws a straight line from <code>1.0</code> to <code>1.8</code>; on the right, <code>StepRunner</code> splits <code>per_token_loss</code> so quality metrics stay unscaled on the teal path while only the backward gradient gets multiplied by <code>w(k)</code> on the amber path.</em></p>
+<h2 id="a-tiny-worked-example">A Tiny Worked Example</h2>
+<p>Suppose one optimizer step has four equal-length microbatches running at <code>k = 1, 2, 4, 8</code>, and each produces a raw cross-entropy loss of <code>2.0</code>.</p>
+<ol>
+<li><strong>Default (<code>enabled: false</code>):</strong> weights are <code>[1.0, 1.0, 1.0, 1.0]</code>. Total gradient contribution from <code>k = 8</code> relative to <code>k = 1</code> is <code>1.0×</code>.</li>
+<li><strong>Proportional (<code>base_weight: 1.0</code>, <code>step_increment: 0.10</code>, <code>normalize_across_step: false</code>):</strong> weights are <code>[1.0, 1.2, 1.4, 1.8]</code>. The <code>k = 8</code> microbatch gets <strong><code>1.8×</code></strong> the gradient weight of <code>k = 1</code>, while the average logged <code>main_loss</code> stays strictly <code>2.0</code>.</li>
+<li><strong>With <code>normalize_across_step: true</code>:</strong> raw weights sum to <code>5.4</code>, so mean is <code>1.35</code>. Dividing each weight by <code>1.35</code> gives <code>[0.7407, 0.8889, 1.0370, 1.3333]</code>. The ratio between <code>k = 8</code> and <code>k = 1</code> stays <strong>exactly <code>1.8×</code></strong>, while the step&#x27;s effective weighted mean multiplier stays <code>1.0</code> so the global gradient scale does not drift.</li>
+</ol>
+<h2 id="weighting-modes-compared-base-weight-1-0-step-increment-0-10-max-bonus-0-80-k-max-8">Weighting Modes Compared (<code>base_weight=1.0</code>, <code>step_increment=0.10</code>, <code>max_bonus=0.80</code>, <code>k_max=8</code>)</h2>
+<table><thead><tr><th>Loop depth <code>k</code></th><th><code>proportional</code></th><th><code>linear_offset</code></th><th><code>endpoint</code></th><th><code>custom_map</code> example</th></tr></thead><tbody>
+<tr><td><code>k = 1</code></td><td><code>1.000</code></td><td><code>1.000</code></td><td><code>1.000</code></td><td><code>1.000</code></td></tr>
+<tr><td><code>k = 2</code></td><td><code>1.200</code></td><td><code>1.100</code></td><td><code>1.114</code></td><td>user-defined</td></tr>
+<tr><td><code>k = 4</code></td><td><code>1.400</code></td><td><code>1.300</code></td><td><code>1.343</code></td><td>user-defined</td></tr>
+<tr><td><code>k = 6</code></td><td><code>1.600</code></td><td><code>1.500</code></td><td><code>1.571</code></td><td>user-defined</td></tr>
+<tr><td><code>k = 8</code></td><td><strong><code>1.800</code></strong></td><td><code>1.700</code></td><td><strong><code>1.800</code></strong></td><td>user-defined</td></tr>
+</tbody></table>
+<h2 id="how-it-is-wired-in-code">How It Is Wired in Code</h2>
+<h3>1. Validated config (<code>configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml</code>)</h3>
+<pre><code>  # Dynamic loop-depth (k) loss weighting (off by default; set enabled: true to activate).
+  loop_depth_loss_weight:
+    enabled: false
+    mode: proportional
+    base_weight: 1.0
+    step_increment: 0.10
+    max_bonus: 0.80
+    custom_weights: null
+    normalize_across_step: false
+    scale_aux_losses: false</code></pre>
+<p><code>LoopDepthLossWeightConfig</code> inherits from <code>StrictModel</code> (so unknown keys and post-init mutation fail immediately), rejects <code>NaN</code>/<code>Inf</code> floats, and enforces positive integer (non-boolean) keys for <code>custom_weights</code>.</p>
+<h3>2. Registered loss combinator (<code>LoopDepthWeightedLoss</code>)</h3>
+<pre><code>@LOSSES.register(&quot;loop_depth_weighted_loss&quot;)
+class LoopDepthWeightedLoss(nn.Module):
+    def weight_for_k(self, k: int, k_max: int | None = None) -&gt; float:
+        if isinstance(k, bool) or not isinstance(k, int) or k &lt; 1:
+            raise ValueError(f&quot;Loop depth k must be an int &gt;= 1 (not bool), got {k!r}.&quot;)
+        if self.mode == &quot;proportional&quot;:
+            # k=1 stays at base_weight; deeper passes add step_increment * k (k=8 -&gt; 1.8).
+            return self.base_weight if k == 1 else self.base_weight + self.step_increment * k
+        if self.mode == &quot;linear_offset&quot;:
+            return self.base_weight + self.step_increment * (k - 1)
+        if self.mode == &quot;endpoint&quot;:
+            if k_max is None or isinstance(k_max, bool) or k_max &lt; 1:
+                raise ValueError(f&quot;endpoint mode requires k_max &gt;= 1, got {k_max!r}.&quot;)
+            if k &gt; k_max:
+                raise ValueError(f&quot;Loop depth k={k} exceeds k_max={k_max}.&quot;)
+            if k_max == 1:
+                return self.base_weight
+            return self.base_weight + self.max_bonus * (k - 1) / (k_max - 1)
+        ...</code></pre>
+<h3>3. Per-microbatch scaling without extra GPU syncs (<code>StepRunner</code>)</h3>
+<p>Because <code>StepRunner</code> executes <code>.backward()</code> inside each microbatch, we compute all Python float weights <strong>once per optimizer step</strong> before entering the microbatch loop:</p>
+<pre><code>def _resolve_depth_weights(
+    self, micro_loops: list[int | None], token_weights: list[float]
+) -&gt; tuple[list[float], dict[str, float]]:
+    if self.loop_depth_loss is None or any(k is None for k in micro_loops):
+        return [1.0] * len(micro_loops), {}
+    depths = [int(k) for k in micro_loops if k is not None]
+    k_max = int(getattr(self.model, &quot;max_loops&quot;, max(depths)))
+    depth_weights = self.loop_depth_loss.compute_weights(
+        depths, k_max=k_max, sample_weights=token_weights
+    )
+    mean_w = sum(tw * dw for tw, dw in zip(token_weights, depth_weights, strict=True))
+    return depth_weights, {
+        &quot;loop_depth_loss_weight&quot;: mean_w,
+        &quot;loop_depth_loss_weight_max&quot;: max(depth_weights),
+    }</code></pre>
+<p>When <code>scale_aux_losses: false</code> (default), only <code>ce_out[&quot;loss&quot;]</code> is multiplied by <code>depth_weight</code> before adding <code>z_loss</code>, <strong>MTP</strong> (Multi-Token Prediction) loss, <strong>MoE</strong> (Mixture of Experts) balance loss, and ponder loss. When <code>scale_aux_losses: true</code>, the full sum <code>total_loss</code> is multiplied by <code>depth_weight</code> right before <code>.backward()</code>. In both cases, <code>ce_out[&quot;per_token_loss&quot;]</code>, <code>main_loss</code>, <code>total_nll</code>, and <code>z_val</code> remain strictly unscaled.</p>
+<h3>4. Telemetry (<code>LoopDepthLossWeightMetric</code>)</h3>
+<p>Registered in <code>METRICS</code> under <code>loop_depth_loss_weight</code> and enabled in <code>configs/metrics/pretrain.yaml</code> with <code>log_console: false</code>, <code>log_tensorboard: true</code>, <code>every_n_steps: 25</code>. When weighting is disabled, <code>batch_outputs</code> omits both keys and the metric emits <code>{}</code> (zero noise in <strong>TB</strong> / TensorBoard). When enabled, it logs <code>loop_depth_loss_weight/mean</code> and <code>loop_depth_loss_weight/max</code>.</p>
+<h2 id="honest-limits-and-tradeoffs">Honest Limits and Tradeoffs</h2>
+<ul>
+<li><strong>No 7B perplexity ablation yet:</strong> this change ships the verified infrastructure, unit/integration tests, and config wiring off by default. It does <strong>not</strong> yet claim a measured validation-loss improvement on the 6.79B run.</li>
+<li><strong>Relative gradient shift against <code>k = 1</code>:</strong> with <code>normalize_across_step: false</code>, raising <code>k = 8</code> to <code>1.8×</code> increases the overall gradient magnitude before clipping; with <code>normalize_across_step: true</code>, it preserves average scale by down-weighting <code>k = 1</code> (e.g., <code>0.74×</code>). Watch <code>perplexity/k1</code> whenever turning this on.</li>
+<li><strong>Fixed <code>nn/</code> and checkpoint compatibility:</strong> the loss operates entirely inside <code>StepRunner</code>, so checkpoints saved with <code>enabled: false</code> load strictly into <code>enabled: true</code> runs and vice versa.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_muon_8bit/">← BF16 + 8-bit Muon: Quantized Momentum + 8-bit Au</a><a href="../elr_mixed_depth_loop_schedule/">Alternating Mixed-Depth Looping (`k = 1..4`) and →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

@@ -91,7 +91,7 @@
 <li><strong>No quality parity claim yet:</strong> 8-bit momentum quantization plus 5-step <code>bfloat16</code> Newton-Schulz iterations can interact with MoE routing and long-horizon pretraining stability; controlled 4,500-step ablations against <code>AdamW8Bit</code> and <code>Muon</code> are still pending.</li>
 <li><strong>Config &amp; class rollout:</strong> <code>helion_800m_bf16_muon8bit.yaml</code> and <code>Muon8Bit</code> are tracked on <code>feat/muon8bit-ext-pkgs-and-blogs</code> and require verification tests before full pretraining runs.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_adamw_8bit/">← BF16 + 8-bit AdamW: Shrinking Optimizer State 4×</a><a href="../elr_mixed_depth_loop_schedule/">Alternating Mixed-Depth Looping (`k = 1..4`) and →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_adamw_8bit/">← BF16 + 8-bit AdamW: Shrinking Optimizer State 4×</a><a href="../dynamic_loop_depth_loss_weighting/">Dynamic Loop-Depth (`k`) Loss Weighting in Helio →</a></nav>
     </article>
   </main>
   <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>

@@ -121,7 +121,7 @@ after weights: 2,366 MB
 <li><strong><code>pure_bf16</code> trades precision for VRAM:</strong> Enabling <code>pure_bf16: true</code> stores weights, gradients, and optimizer states directly in <code>bfloat16</code> (no <code>fp32</code> master copy). It is <strong>off by default</strong> and enabled only on the 1B local RTX 3060 config; larger GPUs (A100/H100) should keep <code>pure_bf16: false</code>.</li>
 <li><strong>Uninstalled <code>flash_attn</code> wheel:</strong> <code>flash_attn</code> (FA2) is not installed locally, so <code>FlashAttentionDispatch</code> logs the fallback and uses <strong>PyTorch SDPA</strong> (which still dispatches its bundled FlashAttention-2 kernel on SM86 Ampere). In our 500-step benchmark (<code>outputs/benchmarks/fa_500step_report.md</code>), SDPA ran <strong>5.09× faster / 8.9× less VRAM</strong> than eager at <code>seq_len=4096</code> and unlocked <code>seq_len=8192</code> cleanly.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../fill_in_the_middle_fim/">← Fill-in-the-Middle (FIM) Code Formatting in Heli</a><a href="../fp8_muon_lr_scale_warmup_debugging/">Debugging a Live 7B FP8 Divergence: WSD LR Clobb →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fill_in_the_middle_fim/">← Fill-in-the-Middle (FIM) Code Formatting in Heli</a><a href="../fp8_7b_rtx6000_speedup_deep_dive/">How We Pushed Helion 7B FP8 from 2,965 to 4,160  →</a></nav>
     </article>
   </main>
   <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>

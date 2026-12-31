@@ -224,7 +224,7 @@ git pull origin main
 <li><strong>Pre-PR #122 checkpoints are incompatible:</strong> Resuming a checkpoint written before PR #122 restores the old <code>1:1</code> <code>param_groups</code> dict without <code>lr_scale</code>, so diverged runs must be deleted and restarted from step 0.</li>
 <li><strong><code>weight_norm</code> refresh cadence:</strong> <code>StepRunner</code> recomputes total <code>weight_norm</code> on step 1 and every 250 steps, so immediately after a mid-run resume <code>g/w</code> briefly divides by the default <code>1.0</code> until the next 250-step tick (visible in the resumed <code>g/w = 1.56e+02</code> row above).</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../fitting_8k_pretrain_on_12gb/">← Fitting 8K-Context `helion_1b` Pretraining on a </a><a href="../fp8_training_standard/">FP8 Standard Training with Transformer Engine De →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../fp8_7b_rtx6000_speedup_deep_dive/">← How We Pushed Helion 7B FP8 from 2,965 to 4,160 </a><a href="../fp8_training_standard/">FP8 Standard Training with Transformer Engine De →</a></nav>
     </article>
   </main>
   <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>

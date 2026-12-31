@@ -74,6 +74,16 @@ training:
   ensure_these_k_everystep: [1]
   mixed_depth_phase_steps: 1000
   truncated_bptt_steps: null
+  # Dynamic loop-depth (k) loss weighting (off by default; set enabled: true to activate).
+  loop_depth_loss_weight:
+    enabled: false
+    mode: proportional
+    base_weight: 1.0
+    step_increment: 0.10
+    max_bonus: 0.80
+    custom_weights: null
+    normalize_across_step: false
+    scale_aux_losses: false
   use_compile: false  # Regional compile is handled by torch_titan_fp8 after FP8 conversion.
   strict_grad_flow: false
   eval_every_steps: 8000
