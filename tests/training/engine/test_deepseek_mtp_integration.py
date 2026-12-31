@@ -478,6 +478,8 @@ def test_7b_stage2_elr_looped_moe_training_yaml() -> None:
     assert cfg.mtp.top_k == 2
     assert cfg.mtp.expert_hidden_dim == 1024
     assert cfg.mtp.offset_dim == 512
+    assert cfg.mtp.loss_coeff == pytest.approx(0.5)
+    assert cfg.mtp_loss_coeff == pytest.approx(0.5)
 
 
 def _tiny_attachable_trunk() -> GraphModule:
