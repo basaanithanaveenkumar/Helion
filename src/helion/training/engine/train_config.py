@@ -10,6 +10,7 @@ from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.strict_model import StrictModel
 from helion.training.engine.hf_sync_config import HfSyncConfig
+from helion.training.engine.loop_depth_loss_weight_config import LoopDepthLossWeightConfig
 from helion.training.engine.progressive_layer_config import ProgressiveLayerConfig
 from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
 
@@ -99,6 +100,9 @@ class TrainConfig(StrictModel):
     route_replay: bool | None = None
     progressive_layer_training: ProgressiveLayerConfig = Field(
         default_factory=ProgressiveLayerConfig
+    )
+    loop_depth_loss_weight: LoopDepthLossWeightConfig = Field(
+        default_factory=LoopDepthLossWeightConfig
     )
     histogram_every_steps: int = Field(default=500, ge=0)
     hf_sync: HfSyncConfig = Field(default_factory=HfSyncConfig)

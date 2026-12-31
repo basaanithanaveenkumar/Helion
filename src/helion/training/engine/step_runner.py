@@ -16,6 +16,7 @@ from torch.optim import Optimizer
 
 from helion.evaluation.gradient_flow_probe import GradientFlowProbe
 from helion.evaluation.loop_health_probe import LoopHealthProbe
+from helion.losses.composite.loop_depth_weighted_loss import LoopDepthWeightedLoss
 from helion.losses.composite.mean_loss import MeanLoss
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
 from helion.losses.objectives.fused_linear_cross_entropy import FusedLinearCrossEntropy
@@ -57,6 +58,19 @@ class StepRunner:
         self.scaler = torch.amp.GradScaler("cuda", enabled=config.precision == "fp16" and device.type == "cuda")  # noqa: E501
         self.ce_loss, self.mtp_loss, self.mean_loss = CrossEntropyLoss(), MtpLoss(), MeanLoss()
         self.fused_ce = FusedLinearCrossEntropy()
+        ldw_cfg = config.loop_depth_loss_weight
+        self.loop_depth_loss: LoopDepthWeightedLoss | None = (
+            LoopDepthWeightedLoss(
+                mode=ldw_cfg.mode,
+                base_weight=ldw_cfg.base_weight,
+                step_increment=ldw_cfg.step_increment,
+                max_bonus=ldw_cfg.max_bonus,
+                custom_weights=ldw_cfg.custom_weights,
+                normalize_across_step=ldw_cfg.normalize_across_step,
+            )
+            if ldw_cfg.enabled
+            else None
+        )
         self.moe_loss, self.z_loss = MoeBalanceLoss(config.moe_aux_coeff), ZLoss(config.z_loss_coeff)  # noqa: E501
         self.ponder_loss = PonderLoss(config.ponder_prior_p, config.ponder_loss_coeff)
         self.grad_probe = GradientFlowProbe(strict=config.strict_grad_flow)
@@ -245,8 +259,29 @@ class StepRunner:
         mask = batch.get("loss_mask")
         return float((valid * mask.to(valid) if mask is not None else valid).sum().item())
 
+    def _resolve_depth_weights(
+        self, micro_loops: list[int | None], token_weights: list[float]
+    ) -> tuple[list[float], dict[str, float]]:
+        """Compute per-microbatch loop-depth weights and step diagnostic scalars."""
+        if self.loop_depth_loss is None or any(k is None for k in micro_loops):
+            return [1.0] * len(micro_loops), {}
+        depths = [int(k) for k in micro_loops if k is not None]
+        k_max = int(getattr(self.model, "max_loops", max(depths)))
+        depth_weights = self.loop_depth_loss.compute_weights(
+            depths, k_max=k_max, sample_weights=token_weights
+        )
+        mean_w = sum(tw * dw for tw, dw in zip(token_weights, depth_weights, strict=True))
+        return depth_weights, {
+            "loop_depth_loss_weight": mean_w,
+            "loop_depth_loss_weight_max": max(depth_weights),
+        }
+
     def _micro_step(
-        self, batch: dict[str, Tensor], micro_weight: float, num_loops: int | None = None
+        self,
+        batch: dict[str, Tensor],
+        micro_weight: float,
+        num_loops: int | None = None,
+        depth_weight: float = 1.0,
     ) -> dict[str, Any]:
         non_blocking = self.device.type == "cuda"
         input_ids = batch["input_ids"].to(self.device, non_blocking=non_blocking)
@@ -275,6 +310,8 @@ class StepRunner:
                     z_loss_coeff=self.config.z_loss_coeff,
                 )
                 total_loss = ce_out["loss"]
+                if depth_weight != 1.0 and not self.config.loop_depth_loss_weight.scale_aux_losses:
+                    total_loss = total_loss * depth_weight
                 if self.config.z_loss_coeff > 0.0:
                     z_val = ce_out["z_loss"]
                     total_loss = total_loss + z_val
@@ -282,6 +319,8 @@ class StepRunner:
                 logits = out["logits"]
                 ce_out = self.ce_loss(logits, labels, loss_mask=mask)
                 total_loss = ce_out["loss"]
+                if depth_weight != 1.0 and not self.config.loop_depth_loss_weight.scale_aux_losses:
+                    total_loss = total_loss * depth_weight
                 if self.config.z_loss_coeff > 0.0:
                     z_val = self.z_loss(logits, labels=labels, loss_mask=mask)["loss"]
                     total_loss = total_loss + z_val
@@ -297,6 +336,8 @@ class StepRunner:
                 total_loss = total_loss + self.moe_loss(aux_moe)["loss"]
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
                 total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
+            if depth_weight != 1.0 and self.config.loop_depth_loss_weight.scale_aux_losses:
+                total_loss = total_loss * depth_weight
         self.scaler.scale(total_loss * micro_weight).backward()
         # Fuse all per-microbatch scalar syncs into a single device-to-host transfer.
         err_known = logits is not None or ce_out.get("num_errors") is not None
@@ -545,9 +586,10 @@ class StepRunner:
         counts = [self._valid_count(b) for b in batches]
         weights = [c / sum(counts) if sum(counts) > 0 else 1.0 / len(batches) for c in counts]
         micro_loops = self._step_microbatch_plan(step, len(batches), num_loops)
+        depth_weights, depth_stats = self._resolve_depth_weights(micro_loops, weights)
         records = [
-            self._micro_step(b, w, k)
-            for b, w, k in zip(batches, weights, micro_loops, strict=True)
+            self._micro_step(b, w, k, dw)
+            for b, w, k, dw in zip(batches, weights, micro_loops, depth_weights, strict=True)
         ]
         wait_total = wait_total if callable(data_wait_seconds) else float(data_wait_seconds)
         probe_res, grad_norm, eff_norm, weight_norm = self._optimizer_step(
@@ -562,7 +604,7 @@ class StepRunner:
         if merged["expert_load"] and self.config.router_bias_rate > 0.0 and callable(update_fn):
             update_fn(merged["expert_load"], self.config.router_bias_rate)
         batch_outputs: dict[str, Any] = {
-            **merged, **loop_stats, "domain_names": self.domain_names,
+            **merged, **loop_stats, **depth_stats, "domain_names": self.domain_names,
             "grad_norm": grad_norm, "update_norm": lr * eff_norm, "weight_norm": weight_norm,
             "lr": lr, "step_time_seconds": max(1e-9, time.perf_counter() - t0),
             "data_wait_seconds": wait_total, "num_active_params": self.num_params,

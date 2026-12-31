@@ -117,7 +117,7 @@ return rng.randint(1, max_loops)  # uniform {1, 2, 3, 4}</code></pre>
 <li>Validation skipping is still active when <code>use_rolling_cache: true</code> in <code>src/helion/cli/train.py</code>, so per-<code>k</code> validation logs require a static <code>val_cache_dir</code> or removing that guard.</li>
 <li><code>checkpoint_every_n_layers</code> in <code>GraphModule</code> currently only skips checkpointing inside <code>nn.ModuleList</code> or plain <code>loop</code> nodes, not inside <code>ElrLoopRunner</code> — setting it to <code>2</code> gave identical VRAM and step time on this model.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_muon_8bit/">← BF16 + 8-bit Muon: Quantized Momentum + 8-bit Au</a><a href="../elr_phase_schedule_and_partial_init/">ELR Phase-Marker Loop Scheduling, Exact Paper De →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../dynamic_loop_depth_loss_weighting/">← Dynamic Loop-Depth (`k`) Loss Weighting in Helio</a><a href="../elr_phase_schedule_and_partial_init/">ELR Phase-Marker Loop Scheduling, Exact Paper De →</a></nav>
     </article>
   </main>
   <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>

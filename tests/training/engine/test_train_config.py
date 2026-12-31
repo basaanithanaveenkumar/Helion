@@ -644,3 +644,21 @@ def test_pretrain_metrics_yaml_tier1_and_7b_rtx6000_best_metrics() -> None:
         for key in ("val/loss", "val/perplexity", "val/bits_per_byte"):
             assert key in cfg.best_metrics, f"{cfg_path} missing {key} in best_metrics"
         assert "val/next_token_error_rate" not in cfg.best_metrics
+
+
+def test_7b_dense_looped_rtx6000_loop_depth_loss_weight_block() -> None:
+    """Requirement: 7B dense_looped_k1_8_fp8_rtx6000.yaml sets loop_depth_loss_weight."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    raw = RecipeRunner().load_recipe(
+        "configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml"
+    )
+    cfg = TrainConfig(**raw["training"])
+    ldw = cfg.loop_depth_loss_weight
+    assert ldw.enabled is False
+    assert ldw.mode == "proportional"
+    assert ldw.base_weight == pytest.approx(1.0)
+    assert ldw.step_increment == pytest.approx(0.10)
+    assert ldw.max_bonus == pytest.approx(0.80)
+    assert ldw.normalize_across_step is False
+    assert ldw.scale_aux_losses is False
