@@ -318,7 +318,7 @@ def test_pretrain_recipes_and_metrics_yaml_defaults() -> None:
     runner = RecipeRunner()
     dense_path = Path("configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml")
     mtp_paths = sorted(Path("configs/training/pretrain/helion_7b_mtp").glob("*.yaml"))
-    assert len(mtp_paths) == 4
+    assert len(mtp_paths) == 5
 
     for path in [dense_path, *mtp_paths]:
         recipe = runner.load_recipe(path)

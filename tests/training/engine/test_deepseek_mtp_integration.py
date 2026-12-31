@@ -386,3 +386,249 @@ def test_metrics_yaml_and_train_config_mtp_loss_coeff_validation() -> None:
     for bad in (-0.1, math.nan, math.inf):
         with pytest.raises(ValidationError):
             TrainConfig(mtp_loss_coeff=bad)  # type: ignore[call-arg]
+
+
+def test_7b_elr_looped_moe_meta_device_audit() -> None:
+    """Spec 1.4 & 2.8: 7B elr_looped_moe meta audit matches exact param/key/FP8/Muon/compile."""
+    from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
+
+    model_path = _REPO / "configs/models/helion_7b_mtp/dense_looped_k1_8_mtp_elr_looped_moe.yaml"
+    base_spec, base_blocks = _expand_yaml(_BASE_7B)
+    mtp_spec, mtp_blocks = _expand_yaml(model_path)
+    with torch.device("meta"):
+        base_model = GraphModule(base_spec, block_defs=base_blocks, attach_hooks=False)
+        mtp_model = GraphModule(mtp_spec, block_defs=mtp_blocks, attach_hooks=False)
+
+    total_params = sum(p.numel() for p in mtp_model.parameters())
+    base_params = sum(p.numel() for p in base_model.parameters())
+    assert total_params == 7_054_939_136
+    assert total_params - base_params == 269_891_072
+
+    report = PartialCheckpointLoader.load_matching(mtp_model, base_model.state_dict())
+    assert len(report["matched"]) == 1008
+    assert len(report["missing"]) == 117
+    assert report["shape_mismatch"] == []
+    assert report["unexpected"] == []
+
+    missing_set = set(report["missing"])
+    skip_patterns = TorchTitanFp8Config().skip_module_patterns
+    fp8_count = 0
+    bf16_count = 0
+    for name, mod in mtp_model.named_modules():
+        if not isinstance(mod, torch.nn.Linear):
+            continue
+        if f"{name}.weight" not in missing_set:
+            continue
+        if TorchTitanFp8Preparer.should_convert_module(name, mod, skip_patterns):
+            fp8_count += 1
+        else:
+            bf16_count += 1
+    assert fp8_count == 59
+    assert bf16_count == 36
+
+    muon = Muon8BitBuilder()
+    muon_new = 0
+    adamw_new = 0
+    for name, param in mtp_model.named_parameters():
+        if name not in missing_set:
+            continue
+        if muon._is_muon_param(name, param):
+            muon_new += param.numel()
+        else:
+            adamw_new += param.numel()
+    assert muon_new == 240_648_192
+    assert adamw_new == 29_242_880
+
+    mtp_leaves = [
+        fqn
+        for fqn, _ in CompileTargets.find_leaves(mtp_model)
+        if any(k.startswith(f"{fqn}.") for k in missing_set)
+    ]
+    assert len(mtp_leaves) == 34
+
+
+def test_7b_stage2_elr_looped_moe_training_yaml() -> None:
+    """Spec 2.8: Stage 2 training YAML validates and matches all exact hyperparameters."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    train_path = (
+        _REPO
+        / "configs/training/pretrain/helion_7b_mtp/"
+        "dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe.yaml"
+    )
+    runner = RecipeRunner()
+    raw = runner.load_recipe(str(train_path))
+    runner.validate_recipe(raw)
+    cfg = TrainConfig(**raw["training"])
+
+    assert cfg.mixed_depth_loop_choices == [2, 4, 6, 8]
+    assert cfg.ensure_these_k_everystep == [1]
+    assert cfg.mixed_depth_warmup_steps == 0
+    assert cfg.mixed_depth_warmup_fraction == pytest.approx(0.0)
+    assert cfg.loop_depth_loss_weight.enabled is True
+    assert cfg.loop_depth_loss_weight.scale_mtp_loss is True
+    assert cfg.new_param_warmup_steps == 500
+    assert cfg.init_from_hf_path == "helion_7b_dense_looped_k1_8_fp8_rtx6000"
+    assert cfg.init_restore_loader is True
+    assert cfg.output_dir.endswith("helion_7b_dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe")
+    assert cfg.mtp is not None
+    assert cfg.mtp.variant == "elr_looped_moe"
+    assert cfg.mtp.num_routed_experts == 8
+    assert cfg.mtp.num_shared_experts == 1
+    assert cfg.mtp.top_k == 2
+    assert cfg.mtp.expert_hidden_dim == 1024
+    assert cfg.mtp.offset_dim == 512
+
+
+def _tiny_attachable_trunk() -> GraphModule:
+    """Build a tiny CPU GraphModule with embed, core attn, final_norm, and lm_head."""
+    spec: dict[str, Any] = {
+        "inputs": {"token_ids": {"shape": ["B", "T"], "dtype": "int64"}},
+        "direct_layers": ["core"],
+        "nodes": {
+            "embed": {
+                "type": "token_embedding_block",
+                "vocab_size": 32,
+                "model_dim": 16,
+                "inputs": {"token_ids": "token_ids"},
+            },
+            "core": {
+                "type": "grouped_query_attention",
+                "model_dim": 16,
+                "num_heads": 2,
+                "num_kv_heads": 1,
+                "is_causal": True,
+                "use_qk_norm": True,
+                "use_rope": True,
+                "max_seq_len": 16,
+                "inputs": {"tokens": "embed.tokens"},
+            },
+            "final_norm": {
+                "type": "output_norm",
+                "model_dim": 16,
+                "eps": 1e-6,
+                "inputs": {"tokens": "core.output"},
+            },
+            "lm_head": {
+                "type": "causal_lm_head",
+                "model_dim": 16,
+                "vocab_size": 32,
+                "tie_embeddings": False,
+                "inputs": {"hidden_states": "final_norm.tokens"},
+            },
+        },
+        "outputs": {
+            "logits": {"from": "lm_head.logits", "shape": ["B", "T", 32], "dtype": "floating"}
+        },
+    }
+    return GraphModule(spec, level="model", attach_hooks=False)
+
+
+def test_step_runner_elr_looped_moe_aux_loss_and_router_bias() -> None:
+    """Spec 2.5: mtp_aux_loss enters total loss when moe_aux_coeff > 0 and router bias updates."""
+    from helion.training.engine.deepseek_mtp_config import DeepSeekMtpConfig
+
+    def _build_tiny_moe() -> GraphModule:
+        torch.manual_seed(71)
+        model = _tiny_attachable_trunk()
+        DeepSeekMtpAttacher.attach(
+            model,
+            DeepSeekMtpConfig(
+                variant="elr_looped_moe",
+                num_offsets=2,
+                ffn_hidden_dim=32,
+                d_cond=16,
+                low_rank=8,
+                offset_dim=16,
+                offset_emb_dim=16,
+                num_routed_experts=4,
+                num_shared_experts=1,
+                top_k=2,
+                expert_hidden_dim=16,
+            ),
+        )
+        return model
+
+    batch = next(iter(_DummyLoader(num_batches=1)))
+    model_no_aux = _build_tiny_moe()
+    model_with_aux = _build_tiny_moe()
+    model_with_aux.load_state_dict(model_no_aux.state_dict())
+
+    cfg_no_aux = TrainConfig(
+        precision="fp32", max_steps=2, batch_size=2, seq_len=8,
+        mtp_loss_coeff=0.3, moe_aux_coeff=0.0, router_bias_rate=0.0,
+        strict_grad_flow=False,
+    )
+    cfg_with_aux = TrainConfig(
+        precision="fp32", max_steps=2, batch_size=2, seq_len=8,
+        mtp_loss_coeff=0.3, moe_aux_coeff=0.1, router_bias_rate=0.05,
+        strict_grad_flow=False,
+    )
+    runner_no = StepRunner(
+        cfg_no_aux, model_no_aux, torch.optim.AdamW(model_no_aux.parameters(), lr=1e-3),
+        WarmupCosine(base_lr=1e-3, total_steps=2), torch.device("cpu"), {},
+        sum(p.numel() for p in model_no_aux.parameters()),
+    )
+    runner_yes = StepRunner(
+        cfg_with_aux, model_with_aux, torch.optim.AdamW(model_with_aux.parameters(), lr=1e-3),
+        WarmupCosine(base_lr=1e-3, total_steps=2), torch.device("cpu"), {},
+        sum(p.numel() for p in model_with_aux.parameters()),
+    )
+
+    stage = model_with_aux.deepseek_mtp.shared_stage  # type: ignore[union-attr]
+    bias_before = stage.layers[0].ffn.router.expert_bias.detach().clone()
+
+    loss_no, _, _, _ = runner_no.run_step(1, lambda: batch)
+    loss_yes, _, _, _ = runner_yes.run_step(1, lambda: batch)
+    assert loss_yes > loss_no
+    bias_after = stage.layers[0].ffn.router.expert_bias.detach()
+    assert not torch.equal(bias_before, bias_after)
+
+
+def test_new_param_warmup_500_freezes_trunk_trains_elr_looped_moe() -> None:
+    """Spec 2.7: new_param_warmup_steps=500 freezes matched trunk at step 1 while MTP MoE trains."""
+    from helion.training.engine.deepseek_mtp_config import DeepSeekMtpConfig
+
+    torch.manual_seed(73)
+    base = _tiny_attachable_trunk()
+    model = _tiny_attachable_trunk()
+    DeepSeekMtpAttacher.attach(
+        model,
+        DeepSeekMtpConfig(
+            variant="elr_looped_moe",
+            num_offsets=2,
+            ffn_hidden_dim=32,
+            d_cond=16,
+            low_rank=8,
+            offset_dim=16,
+            offset_emb_dim=16,
+            num_routed_experts=4,
+            num_shared_experts=1,
+            top_k=2,
+            expert_hidden_dim=16,
+        ),
+    )
+    report = PartialCheckpointLoader.load_matching(model, base.state_dict())
+    unmatched = PartialCheckpointLoader.unmatched_parameter_names(model, report)
+    assert unmatched
+
+    sched = NewParamWarmupScheduler(model, unmatched, warmup_steps=500)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-2)
+    cfg = TrainConfig(
+        precision="fp32", max_steps=5, batch_size=2, seq_len=8,
+        mtp_loss_coeff=0.3, moe_aux_coeff=0.01, strict_grad_flow=False,
+    )
+    runner = StepRunner(
+        cfg, model, opt, WarmupCosine(base_lr=1e-2, total_steps=5),
+        torch.device("cpu"), {}, sum(p.numel() for p in model.parameters()),
+    )
+    batch = next(iter(_DummyLoader(num_batches=1)))
+    trunk_before = model.embed.embedding.weight.detach().clone()  # type: ignore[union-attr]
+    mtp_param = next(p for n, p in model.named_parameters() if n in unmatched)
+    mtp_before = mtp_param.detach().clone()
+
+    sched.apply(1)
+    runner.run_step(1, lambda: batch)
+    assert model.embed.embedding.weight.grad is None  # type: ignore[union-attr]
+    assert torch.equal(model.embed.embedding.weight.detach(), trunk_before)  # type: ignore[union-attr]
+    assert not torch.equal(mtp_param.detach(), mtp_before)

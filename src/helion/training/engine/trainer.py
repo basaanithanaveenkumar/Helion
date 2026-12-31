@@ -25,6 +25,7 @@ from helion.training.checkpointing.checkpoint_manager import CheckpointManager
 from helion.training.checkpointing.dataloader_state_store import DataloaderStateStore
 from helion.training.checkpointing.partial_checkpoint_loader import PartialCheckpointLoader
 from helion.training.checkpointing.rng_state import RngState
+from helion.training.checkpointing.stage_init_loader import StageInitLoader
 from helion.training.engine.fp8_diagnostics import Fp8Diagnostics
 from helion.training.engine.hf_run_syncer import HfRunSyncer
 from helion.training.engine.histogram_watcher import HistogramWatcher
@@ -117,6 +118,7 @@ class Trainer:
             else None
         )
         self.new_param_warmup: NewParamWarmupScheduler | None = None
+        self._checkpoint_load_summary: dict[str, Any] | None = None
         n_params = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
         self.histogram_watcher: HistogramWatcher | None = (
             HistogramWatcher(self.model, every_n_steps=config.histogram_every_steps)
@@ -187,6 +189,7 @@ class Trainer:
         report = PartialCheckpointLoader.load_from_file(
             self.model, init_path, map_location=str(self.device)
         )
+        self._checkpoint_load_summary = {"mode": "init_from", "path": str(init_path), **report}
         unmatched = PartialCheckpointLoader.unmatched_parameter_names(self.model, report)
         if unmatched and self.config.new_param_warmup_steps > 0:
             self.new_param_warmup = NewParamWarmupScheduler(
@@ -202,6 +205,11 @@ class Trainer:
                 "Found {} unmatched parameters from init_from; new_param_warmup_steps=0 "
                 "(training all parameters immediately).",
                 len(unmatched),
+            )
+        if self.config.init_restore_loader:
+            rebased = bool(getattr(self.train_loader, "_helion_rebased_fresh_cache", False))
+            StageInitLoader.restore_loader(
+                self.train_loader, init_path, rebased_fresh_cache=rebased
             )
 
     def _restore(self, resume_path: str | Path) -> int:
@@ -230,6 +238,14 @@ class Trainer:
             self.new_param_warmup = NewParamWarmupScheduler(self.model, [], 0)
             self.new_param_warmup.load_state_dict(ckpt["new_param_warmup"])
         RngState.restore(ckpt.get("rng"))
+        self._checkpoint_load_summary = {
+            "mode": "resume_from",
+            "path": str(resume_path),
+            "matched": sorted(self.model.state_dict().keys()),
+            "missing": [],
+            "shape_mismatch": [],
+            "unexpected": [],
+        }
         return ckpt_step
 
     def _render_plots(
@@ -463,6 +479,8 @@ class Trainer:
             latest_tag=True,
         )
         ModelSummaryLogger.log_startup(self.model, self.config)
+        if self._checkpoint_load_summary is not None:
+            ModelSummaryLogger.log_checkpoint_match(self._checkpoint_load_summary)
         fp8_diag: Fp8Diagnostics | None = None
         if self.config.torch_titan_fp8.enabled:
             fp8_diag = Fp8Diagnostics(

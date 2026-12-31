@@ -221,3 +221,47 @@ def test_attach_on_meta_7b_base_preserves_all_1008_keys(variant: str) -> None:
     assert report["shape_mismatch"] == []
     assert report["unexpected"] == []
     assert len(report["missing"]) > 0
+
+
+def test_attach_elr_looped_moe_forwards_fields_and_preserves_trunk() -> None:
+    """Spec 2.6: DeepSeekMtpAttacher attaches elr_looped_moe, forwards all 7 fields, keeps trunk."""
+    from helion.nn.layers.looping.offset_conditioner import OffsetConditioner
+
+    base_state = _tiny_trunk().state_dict()
+    model = _tiny_trunk()
+    cfg = DeepSeekMtpConfig(
+        variant="elr_looped_moe",
+        num_offsets=3,
+        ffn_hidden_dim=32,
+        d_cond=16,
+        low_rank=8,
+        offset_dim=16,
+        offset_emb_dim=16,
+        num_routed_experts=4,
+        num_shared_experts=1,
+        top_k=2,
+        expert_hidden_dim=16,
+    )
+    DeepSeekMtpAttacher.attach(model, cfg)
+    head = model.deepseek_mtp
+    assert isinstance(head, DeepSeekMtpHead)
+    assert head.share_weights is True
+    assert head.use_elr is True
+    assert head.use_moe is True
+    assert head.offset_dim == 16
+    assert isinstance(head.offset_embed, OffsetConditioner)
+    assert head.offset_embed.emb_dim == 16
+    assert head.shared_stage is not None
+    assert head.shared_stage.use_moe is True
+    assert head.shared_stage.offset_dim == 16
+
+    report = PartialCheckpointLoader.load_matching(model, base_state)
+    assert len(report["matched"]) == len(base_state)
+    assert report["shape_mismatch"] == []
+    assert report["unexpected"] == []
+
+    out = model(torch.randint(0, 32, (2, 6)), return_hidden=True)
+    assert "mtp_hidden_states" in out
+    assert "mtp_aux_loss" in out
+    assert out["mtp_aux_loss"].ndim == 0
+    assert len(model.diagnostics.expert_load) == 2

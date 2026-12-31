@@ -116,7 +116,7 @@
 <li><strong>Step-0 zero-gradient note:</strong> because <code>LoopConditionedSublayer</code> and <code>AdaptiveDeltaUpdate</code> zero-initialize their gating heads for exact step-0 parity, <code>loop_conditioner</code> and <code>entry_modulation</code> see <code>0.0</code> gradients specifically on step <code>0</code> before the first update moves <code>exit_gate</code> off zero.</li>
 <li><strong>Extra AdamW state for ELR adapters:</strong> <code>elr_looped</code> adds <code>28.75M</code> AdamW-managed parameters (<code>~57.5 MB</code> in 8-bit AdamW) and <code>31</code> small BF16/FP32 linear ops on top of <code>looped</code>, which slightly increases per-step overhead relative to unconditioned <code>looped</code>.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_muon_8bit/">← BF16 + 8-bit Muon: Quantized Momentum + 8-bit Au</a><a href="../deepseek_mtp_looped_shared_7b/">Variant B: Looped Shared-Block DeepSeek-V3 MTP o →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_muon_8bit/">← BF16 + 8-bit Muon: Quantized Momentum + 8-bit Au</a><a href="../deepseek_mtp_elr_looped_moe_7b/">Variant D: ELR-Conditioned Looped MoE DeepSeek-V →</a></nav>
     </article>
   </main>
 </body>

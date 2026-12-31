@@ -1,0 +1,307 @@
+"""Unit tests for StageInitLoader, TrainConfig HF-init validation, and cli/train priority."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+from pydantic import ValidationError
+
+from helion.training.checkpointing.stage_init_loader import StageInitLoader
+from helion.training.engine.hf_sync_config import HfSyncConfig
+from helion.training.engine.train_config import TrainConfig
+
+
+class _FakeLoader:
+    """Minimal loader recording load_state_dict calls."""
+
+    def __init__(self) -> None:
+        self.loaded_state: dict[str, Any] | None = None
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        self.loaded_state = dict(state)
+
+
+def test_pull_hf_init_downloads_only_latest_and_dataloader_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec 2.7: pull_hf_init pulls only latest.pt & dataloader_state.json into _init_source/."""
+    captured: dict[str, Any] = {}
+
+    class _FakeHfApi:
+        def __init__(self, token: Any = None) -> None:
+            self.token = token
+
+        def file_exists(self, repo_id: str, filename: str, repo_type: str = "model") -> bool:
+            return filename.endswith("latest.pt")
+
+    def _fake_snapshot_download(**kwargs: Any) -> str:
+        captured.update(kwargs)
+        local_dir = Path(kwargs["local_dir"])
+        target_dir = local_dir / "stage1_run"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / "latest.pt").write_bytes(b"ckpt")
+        (target_dir / "dataloader_state.json").write_text("{}", encoding="utf-8")
+        return str(local_dir)
+
+    monkeypatch.setattr("huggingface_hub.HfApi", _FakeHfApi)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", _fake_snapshot_download)
+
+    out_dir = tmp_path / "stage2_run"
+    hf_sync = HfSyncConfig(enabled=True, repo_id="org/helion-ckpts")
+    pulled = StageInitLoader.pull_hf_init(out_dir, hf_sync, "stage1_run")
+
+    assert pulled == out_dir / "_init_source" / "latest.pt"
+    assert pulled.is_file()
+    assert not (out_dir / "latest.pt").exists()
+    allow = captured.get("allow_patterns", [])
+    assert any("latest.pt" in p for p in allow)
+    assert any("dataloader_state.json" in p for p in allow)
+    assert not any("tb" in p for p in allow)
+
+
+def test_pull_hf_init_returns_none_on_missing_repo_file_or_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec 2.7: pull_hf_init returns None cleanly on missing repo_id, missing file, or error."""
+    out_dir = tmp_path / "run"
+    assert (
+        StageInitLoader.pull_hf_init(out_dir, HfSyncConfig(enabled=True, repo_id=""), "s1") is None
+    )
+
+    class _MissingApi:
+        def __init__(self, token: Any = None) -> None:
+            pass
+
+        def file_exists(self, repo_id: str, filename: str, repo_type: str = "model") -> bool:
+            return False
+
+    monkeypatch.setattr("huggingface_hub.HfApi", _MissingApi)
+    hf_sync = HfSyncConfig(enabled=True, repo_id="org/helion-ckpts")
+    assert StageInitLoader.pull_hf_init(out_dir, hf_sync, "s1") is None
+
+    class _ExplodingApi:
+        def __init__(self, token: Any = None) -> None:
+            pass
+
+        def file_exists(self, repo_id: str, filename: str, repo_type: str = "model") -> bool:
+            raise RuntimeError("network down")
+
+    monkeypatch.setattr("huggingface_hub.HfApi", _ExplodingApi)
+    assert StageInitLoader.pull_hf_init(out_dir, hf_sync, "s1") is None
+
+
+def test_load_loader_state_prefers_sidecar_then_ckpt_then_none(tmp_path: Path) -> None:
+    """Spec 2.7: load_loader_state prefers dataloader_state.json, falls back to ckpt['loader']."""
+    init_dir = tmp_path / "_init_source"
+    init_dir.mkdir()
+    init_path = init_dir / "latest.pt"
+    torch.save({"loader": {"epoch": 1, "step": 100}}, init_path)
+
+    # Fallback to ckpt['loader'] when sidecar absent.
+    fallback = StageInitLoader.load_loader_state(init_path)
+    assert fallback is not None
+    assert fallback["step"] == 100
+
+    # Sidecar takes precedence when present.
+    sidecar = init_dir / "dataloader_state.json"
+    sidecar.write_text(
+        json.dumps({"epoch": 2, "step": 12000, "producer_state": {"k": 1}}),
+        encoding="utf-8",
+    )
+    from_sidecar = StageInitLoader.load_loader_state(init_path)
+    assert from_sidecar is not None
+    assert from_sidecar["step"] == 12000
+
+    # Neither sidecar nor ckpt['loader'] -> None.
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    empty_ckpt = empty_dir / "latest.pt"
+    torch.save({"model": {}}, empty_ckpt)
+    assert StageInitLoader.load_loader_state(empty_ckpt) is None
+
+
+def test_seed_rolling_cache_and_restore_loader_rebased_flag(tmp_path: Path) -> None:
+    """Spec 2.7: seed_rolling_cache seeds empty manifest; restore_loader honors rebased flag."""
+    init_dir = tmp_path / "_init_source"
+    init_dir.mkdir()
+    init_path = init_dir / "latest.pt"
+    torch.save(
+        {
+            "loader": {
+                "epoch": 1,
+                "step": 12000,
+                "producer_state": {"stream_idx": 3, "doc_offset": 42},
+            }
+        },
+        init_path,
+    )
+
+    cache_dir = tmp_path / "rolling_cache"
+    cache_dir.mkdir()
+    seeded = StageInitLoader.seed_rolling_cache(init_path, cache_dir, seq_len=16)
+    assert seeded is True
+    assert (cache_dir / "interleave_state.json").is_file()
+
+    # Non-empty manifest -> returns False.
+    (cache_dir / "manifest.jsonl").write_text(
+        json.dumps({"shard_id": 0, "status": "ready", "num_tokens": 100}) + "\n",
+        encoding="utf-8",
+    )
+    assert StageInitLoader.seed_rolling_cache(init_path, cache_dir, seq_len=16) is False
+
+    # Missing producer_state -> returns False.
+    no_prod = tmp_path / "no_prod"
+    no_prod.mkdir()
+    no_prod_ckpt = no_prod / "latest.pt"
+    torch.save({"loader": {"epoch": 0, "step": 5}}, no_prod_ckpt)
+    fresh_cache = tmp_path / "fresh_cache"
+    fresh_cache.mkdir()
+    assert StageInitLoader.seed_rolling_cache(no_prod_ckpt, fresh_cache, seq_len=16) is False
+
+    # restore_loader with rebased_fresh_cache=True forces step=0 even though manifest now exists.
+    loader_rebased = _FakeLoader()
+    assert (
+        StageInitLoader.restore_loader(loader_rebased, init_path, rebased_fresh_cache=True) is True
+    )
+    assert loader_rebased.loaded_state is not None
+    assert loader_rebased.loaded_state["step"] == 0
+    assert loader_rebased.loaded_state["epoch"] == 1
+    assert loader_rebased.loaded_state["producer_state"] == {"stream_idx": 3, "doc_offset": 42}
+
+    # restore_loader with rebased_fresh_cache=False preserves step=12000.
+    loader_exact = _FakeLoader()
+    assert (
+        StageInitLoader.restore_loader(loader_exact, init_path, rebased_fresh_cache=False) is True
+    )
+    assert loader_exact.loaded_state is not None
+    assert loader_exact.loaded_state["step"] == 12000
+
+    # Missing loader state -> returns False.
+    empty_ckpt = tmp_path / "empty.pt"
+    torch.save({"model": {}}, empty_ckpt)
+    assert StageInitLoader.restore_loader(_FakeLoader(), empty_ckpt) is False
+
+
+def test_train_config_init_from_hf_path_validation() -> None:
+    """Spec 2.7: rejects init_from_hf_path+resume_from and self-overwrite when hf_sync enabled."""
+    with pytest.raises(ValidationError):
+        TrainConfig(init_from_hf_path="stage1_run", resume_from="/tmp/latest.pt")
+
+    with pytest.raises(ValidationError):
+        TrainConfig(
+            output_dir="outputs/runs/stage1_run",
+            init_from_hf_path="stage1_run",
+            hf_sync=HfSyncConfig(enabled=True, repo_id="org/repo"),
+        )
+
+    with pytest.raises(ValidationError):
+        TrainConfig(
+            output_dir="outputs/runs/stage2_run",
+            init_from_hf_path="/stage1_run/",
+            hf_sync=HfSyncConfig(enabled=True, repo_id="org/repo", path_in_repo="stage1_run"),
+        )
+
+    # Allowed when hf_sync is disabled or points to a different path.
+    cfg_disabled = TrainConfig(
+        output_dir="outputs/runs/stage1_run",
+        init_from_hf_path="stage1_run",
+        hf_sync=HfSyncConfig(enabled=False),
+    )
+    assert cfg_disabled.init_from_hf_path == "stage1_run"
+
+    cfg_diff = TrainConfig(
+        output_dir="outputs/runs/stage2_run",
+        init_from_hf_path="stage1_run",
+        hf_sync=HfSyncConfig(enabled=True, repo_id="org/repo"),
+    )
+    assert cfg_diff.init_from_hf_path == "stage1_run"
+
+
+def test_cli_train_resolution_priority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spec 2.7: cli/train resolves local Stage 2 > remote Stage 2 > Stage 1 HF seed."""
+    from helion.cli import train as train_cli
+
+    calls: list[str] = []
+
+    def _spy_pull_latest(self: Any) -> Path | None:
+        calls.append("pull_latest")
+        return None
+
+    def _spy_pull_hf_init(
+        output_dir: str | Path, hf_sync: HfSyncConfig, source_path_in_repo: str
+    ) -> Path | None:
+        calls.append("pull_hf_init")
+        target = Path(output_dir) / "_init_source" / "latest.pt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"seed")
+        return target
+
+    monkeypatch.setattr(
+        "helion.training.checkpointing.hf_checkpoint_puller.HfCheckpointPuller.pull_latest",
+        _spy_pull_latest,
+    )
+    monkeypatch.setattr(StageInitLoader, "pull_hf_init", staticmethod(_spy_pull_hf_init))
+
+    # Case 1: local Stage 2 latest.pt exists + auto_resume=True -> neither HF puller called.
+    out_local = tmp_path / "stage2_local"
+    out_local.mkdir()
+    (out_local / "latest.pt").write_bytes(b"local")
+    cfg_local = TrainConfig(
+        output_dir=str(out_local),
+        auto_resume=True,
+        auto_resume_from_hf=True,
+        init_from_hf_path="stage1_run",
+        hf_sync=HfSyncConfig(enabled=True, repo_id="org/repo"),
+    )
+    resolved_local = train_cli._resolve_checkpoint_source(cfg_local, model=None)
+    assert calls == []
+    assert resolved_local.init_from is None
+
+    # Case 2: remote Stage 2 exists -> resumes Stage 2, does NOT call pull_hf_init.
+    out_remote = tmp_path / "stage2_remote"
+    out_remote.mkdir()
+    remote_ckpt = out_remote / "latest.pt"
+
+    def _found_pull_latest(self: Any) -> Path | None:
+        calls.append("pull_latest")
+        remote_ckpt.write_bytes(b"remote")
+        return remote_ckpt
+
+    monkeypatch.setattr(
+        "helion.training.checkpointing.hf_checkpoint_puller.HfCheckpointPuller.pull_latest",
+        _found_pull_latest,
+    )
+    cfg_remote = TrainConfig(
+        output_dir=str(out_remote),
+        auto_resume=True,
+        auto_resume_from_hf=True,
+        init_from_hf_path="stage1_run",
+        hf_sync=HfSyncConfig(enabled=True, repo_id="org/repo"),
+    )
+    resolved_remote = train_cli._resolve_checkpoint_source(cfg_remote, model=None)
+    assert calls == ["pull_latest"]
+    assert resolved_remote.resume_from == str(remote_ckpt) or resolved_remote.init_from == str(
+        remote_ckpt
+    )
+
+    # Case 3: neither local nor remote Stage 2 exists -> calls pull_hf_init, sets init_from.
+    calls.clear()
+    monkeypatch.setattr(
+        "helion.training.checkpointing.hf_checkpoint_puller.HfCheckpointPuller.pull_latest",
+        _spy_pull_latest,
+    )
+    out_seed = tmp_path / "stage2_seed"
+    out_seed.mkdir()
+    cfg_seed = TrainConfig(
+        output_dir=str(out_seed),
+        auto_resume=True,
+        auto_resume_from_hf=True,
+        init_from_hf_path="stage1_run",
+        hf_sync=HfSyncConfig(enabled=True, repo_id="org/repo"),
+    )
+    resolved_seed = train_cli._resolve_checkpoint_source(cfg_seed, model=None)
+    assert calls == ["pull_latest", "pull_hf_init"]
+    assert resolved_seed.init_from == str(out_seed / "_init_source" / "latest.pt")
+    assert resolved_seed.init_from_hf_path is None

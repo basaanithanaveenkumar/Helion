@@ -35,6 +35,7 @@ from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.logging_utils.exception_handler import ExceptionHandler
 from helion.logging_utils.metric_suite import MetricSuite
 from helion.training.checkpointing.hf_checkpoint_puller import HfCheckpointPuller
+from helion.training.checkpointing.stage_init_loader import StageInitLoader
 from helion.training.engine.deepseek_mtp_attacher import DeepSeekMtpAttacher
 from helion.training.engine.train_config import TrainConfig
 from helion.training.engine.trainer import Trainer
@@ -182,6 +183,11 @@ def _build_rolling_train_loader(
 ) -> tuple[RollingBatchLoader, MpEvent, BaseProcess]:
     """Start an independent ``RollingProducer`` process and paired ``RollingBatchLoader``."""
     _seed_rolling_cache_from_checkpoint(cfg)
+    rebased_fresh = False
+    if cfg.init_from and cfg.init_restore_loader:
+        rebased_fresh = StageInitLoader.seed_rolling_cache(
+            cfg.init_from, cfg.train_cache_dir, cfg.seq_len
+        )
     ctx = mp.get_context("spawn")
     stop_event = ctx.Event()
     mix_config = (
@@ -228,6 +234,7 @@ def _build_rolling_train_loader(
         pin_memory=torch.cuda.is_available(),
         token_byte_lengths=token_byte_lengths,
     )
+    loader._helion_rebased_fresh_cache = rebased_fresh  # type: ignore[attr-defined]
     return loader, stop_event, proc
 
 
@@ -240,6 +247,32 @@ def _should_resume_hf_checkpoint(ckpt_path: Path, model: torch.nn.Module) -> boo
     if not isinstance(state_dict, dict):
         return False
     return set(model.state_dict().keys()).issubset(state_dict.keys())
+
+
+def _resolve_checkpoint_source(
+    cfg: TrainConfig, model: torch.nn.Module | None
+) -> TrainConfig:
+    """Resolve checkpoint source: explicit > local Stage 2 > remote Stage 2 > Stage 1 HF seed."""
+    has_local_stage2 = cfg.auto_resume and (Path(cfg.output_dir) / "latest.pt").is_file()
+    if cfg.resume_from is not None or cfg.init_from is not None or has_local_stage2:
+        return cfg
+    if cfg.auto_resume_from_hf:
+        pulled = HfCheckpointPuller(cfg.output_dir, cfg.hf_sync).pull_latest()
+        if pulled is not None:
+            is_full = cfg.new_param_warmup_steps <= 0 or (
+                model is not None and _should_resume_hf_checkpoint(pulled, model)
+            )
+            key = "resume_from" if is_full else "init_from"
+            return cfg.model_copy(update={key: str(pulled)})
+    if cfg.init_from_hf_path:
+        pulled_seed = StageInitLoader.pull_hf_init(
+            cfg.output_dir, cfg.hf_sync, cfg.init_from_hf_path
+        )
+        if pulled_seed is not None:
+            return cfg.model_copy(
+                update={"init_from": str(pulled_seed), "init_from_hf_path": None}
+            )
+    return cfg
 
 
 def _run_train_cli(argv: Sequence[str] | None = None) -> int:
@@ -266,16 +299,7 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     assert isinstance(model, torch.nn.Module)
     if cfg.mtp is not None:
         model = DeepSeekMtpAttacher.attach(model, cfg.mtp)
-    if (
-        cfg.auto_resume_from_hf
-        and cfg.resume_from is None
-        and cfg.init_from is None
-    ):
-        pulled = HfCheckpointPuller(cfg.output_dir, cfg.hf_sync).pull_latest()
-        if pulled is not None:
-            is_full = cfg.new_param_warmup_steps <= 0 or _should_resume_hf_checkpoint(pulled, model)
-            key = "resume_from" if is_full else "init_from"
-            cfg = cfg.model_copy(update={key: str(pulled)})
+    cfg = _resolve_checkpoint_source(cfg, model)
     stop_event: MpEvent | None = None
     producer_proc: BaseProcess | None = None
     if cfg.use_rolling_cache:
