@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Atomic Decoder-Block Progressive Layer Training: 10% Active + 10% Equally Sampled = 20% · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/progressive_decoder_block_20pct_training.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · TRAIN</p>
+    <h1>Atomic Decoder-Block Progressive Layer Training: 10% Active + 10% Equally Sampled = 20%</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Atomic Decoder-Block Progressive Layer Training: 10% Active + 10% Equally Sampled = 20%" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#1-the-idea-from-scratch-tiny-worked-example">1. The Idea From Scratch (Tiny Worked Example)</a></li><li><a href="#2-how-equal-sampling-works-zero-skipped-blocks">2. How Equal Sampling Works (Zero Skipped Blocks)</a></li><li><a href="#3-configuration-opt-in-off-by-default">3. Configuration (Opt-In — Off by Default)</a></li><li><a href="#4-measured-checks-honest-7b-vram-estimate">4. Measured Checks &amp; Honest 7B VRAM Estimate</a></li></ol></nav>
+      <p><strong>Why</strong></p>
+<p>Pretraining a <strong>7-billion-parameter (7B)</strong> looped language model like <strong>Helion 7B Elastic Latent Recurrence (ELR)</strong> on a single <strong>96 GB RTX PRO 6000</strong> keeps <strong>FP32</strong> master weights, <strong>FP32</strong> gradients, <strong>8-bit Muon</strong> optimizer states, and activations in Video RAM (<strong>VRAM</strong>) at the same time — <strong><code>71.7 GiB</code> peak</strong> at <code>k = 1</code> loop. Previously, Helion&#x27;s <code>ProgressiveLayerScheduler</code> had three practical flaws on looped transformers: (1) <code>granularity: &quot;auto&quot;</code> collapsed the whole model into <strong>3 giant macro stages</strong> (<code>prelude</code> 22%, <code>core</code> 48%, <code>coda</code> 24%), (2) even <code>granularity: &quot;layer&quot;</code> did not recurse into nested <code>ModuleList</code> groups and sampled only <code>10%</code> of <em>remaining</em> upper stages instead of <code>10%</code> of total blocks, and (3) independent <code>random.sample()</code> calls could repeatedly hit some upper blocks while skipping others.</p>
+<p><strong>What</strong></p>
+<p>We upgraded <code>ProgressiveLayerScheduler</code> and added <code>DecoderBlockDiscoverer</code> to perform <strong>atomic decoder-block progressive training</strong> by default on <strong>both looped and non-looped transformers</strong> (while keeping <code>progressive_layer_training.enabled: false</code> by default so existing runs stay untouched). On Helion 7B (<code>56</code> unique decoder blocks = <code>14</code> prelude + <code>28</code> core + <code>14</code> coda, <code>93.9%</code> of all parameters), every decoder block (<code>RMSNorm + Self-Attention + RMSNorm + SwiGLU FFN + ELR Modulator</code>) is kept strictly indivisible. Each stage trains <strong>10% contiguous active blocks (<code>6</code> blocks)</strong> plus <strong>10% equally-sampled upper blocks (<code>6</code> blocks via a persistent shuffled round-robin bag)</strong> = <strong><code>12 / 56</code> (<code>21.4%</code>)</strong> trainable blocks at a time. Measured over <strong>50 sampling buckets × 6 draws = 300 draws</strong> across the 50 upper blocks on Stage 1, every single block was drawn <strong><code>min = 6</code>, <code>max = 6</code>, <code>spread = 0</code></strong>, with <strong>100% parameter coverage</strong> on both 7B Dense (<code>1,008 / 1,008</code> tensors) and 7B MoE-17E (<code>2,408 / 2,408</code> tensors).</p>
+<p><img src="../../assets/blog/progressive_decoder_block_20pct_diagram.jpg" alt="Atomic Decoder-Block Progressive Layer Training architecture diagram showing one indivisible decoder block, 56-block Helion 7B progression across Stages 1, 5, and 10, round-robin shuffled-bag equal sampling, and ~19-22 GiB estimated VRAM savings" loading="lazy"></p>
+<p><em>Notice how every decoder block (<code>RMSNorm</code>, <code>Self-Attention</code>, <code>RMSNorm</code>, <code>SwiGLU FFN</code>, <code>ELR Modulator</code>) toggles atomically together, the shared ELR heads stay ON whenever any Core block (<code>14..41</code>) is trainable, and the shuffled-bag sampler guarantees uniform frequency (<code>max - min &lt;= 1</code>) across every cycle.</em></p>
+<hr>
+<h2 id="1-the-idea-from-scratch-tiny-worked-example">1. The Idea From Scratch (Tiny Worked Example)</h2>
+<p>Think of a <strong>10-block</strong> transformer (<code>Block 0</code> through <code>Block 9</code>). Each block is a single self-contained decoder unit containing its layer norms (<strong>Root Mean Square Normalization / RMSNorm</strong>), attention (<strong>Self-Attention</strong>), feed-forward network (<strong>SwiGLU FFN</strong>), and—for looped core and coda layers—its <strong>ELR Modulator</strong>. We <strong>never</strong> freeze half of a block and train the other half.</p>
+<p>With <code>active_block_fraction: 0.10</code> and <code>upper_sample_fraction: 0.10</code>:</p>
+<ul>
+<li><strong>Active window (<code>10%</code> of 10 = <code>1</code> block):</strong> fully trained every step during its stage.</li>
+<li><strong>Equally-sampled upper pool (<code>10%</code> of 10 = <code>1</code> block):</strong> rotated from the <em>not-yet-active</em> blocks above it using a shuffled deck of cards (a <strong>round-robin shuffled bag</strong>). Every block gets drawn once before the deck reshuffles.</li>
+<li><strong>Everything else:</strong> frozen (<code>requires_grad = False</code>, <code>param.grad = None</code>).</li>
+</ul>
+<table><thead><tr><th>Stage</th><th>Frozen (Completed)</th><th>Active Window (<code>10%</code>)</th><th>Equally-Sampled Upper Pool (<code>10%</code>)</th><th>Trainable Total</th></tr></thead><tbody>
+<tr><td><strong>Stage 1</strong></td><td>none</td><td><code>Block 0</code></td><td><code>1</code> card drawn from <code>{1..9}</code></td><td><strong><code>2 / 10</code> (<code>20%</code>)</strong></td></tr>
+<tr><td><strong>Stage 2</strong></td><td><code>Block 0</code></td><td><code>Block 1</code></td><td><code>1</code> card drawn from <code>{2..9}</code></td><td><strong><code>2 / 10</code> (<code>20%</code>)</strong></td></tr>
+<tr><td><strong>Stage 6</strong></td><td><code>Blocks 0..4</code></td><td><code>Block 5</code></td><td><code>1</code> card drawn from <code>{6..9}</code></td><td><strong><code>2 / 10</code> (<code>20%</code>)</strong></td></tr>
+<tr><td><strong>Stage 10</strong></td><td><code>Blocks 0..8</code></td><td><code>Block 9</code></td><td>none left</td><td><code>1 / 10</code> (<code>10%</code>)</td></tr>
+</tbody></table>
+<h3>Scaling Up to Helion 7B Looped (<code>56</code> Unique Decoder Blocks)</h3>
+<ul>
+<li><code>active_k = round(56 × 0.10) = 6</code> contiguous decoder blocks (<code>10</code> stage windows: <code>(0, 6), (6, 12), …, (48, 54), (54, 56)</code>).</li>
+<li><code>sample_k = round(56 × 0.10) = 6</code> equally-sampled upper decoder blocks until fewer than <code>6</code> remain.</li>
+<li><strong>Total trainable:</strong> <code>6 + 6 = 12 / 56</code> whole decoder blocks (<code>21.4%</code>) during Stages 1–9.</li>
+<li><strong>Shared ELR conditioning heads</strong> (<code>loop_conditioner</code>, <code>entry_modulation</code>, <code>adaptive_delta</code> = <code>12,720,640</code> params) stay <strong>ON</strong> whenever <em>any</em> core block (<code>14..41</code>) is in the active window or sampled upper set, and freeze automatically otherwise.</li>
+</ul>
+<hr>
+<h2 id="2-how-equal-sampling-works-zero-skipped-blocks">2. How Equal Sampling Works (Zero Skipped Blocks)</h2>
+<p>Earlier progressive schedulers called <code>random.sample(upper, k)</code> independently at every interval. Just like rolling dice, some upper blocks got picked twice as often as others.</p>
+<p><code>ProgressiveLayerScheduler._draw_equal_upper()</code> fixes this with a <strong>persistent shuffled bag</strong>:</p>
+<ol>
+<li>Fill <code>upper_bag</code> with one copy of every upper block index and shuffle it.</li>
+<li>Pop <code>count</code> distinct indices without replacement for the current <code>sample_interval_steps</code> bucket.</li>
+<li>If <code>upper_bag</code> runs empty mid-draw, refill a fresh full shuffled permutation of all upper indices; any index that collides with one already picked in the <em>current</em> draw is saved in <code>deferred</code> and pushed back into <code>upper_bag</code> afterward so <strong>zero</strong> indices are ever dropped from a cycle.</li>
+<li>Persist <code>upper_bag</code> and the RNG state in <code>state_dict()</code> / <code>load_state_dict()</code>, so resuming from a checkpoint picks up the exact next card in the deck.</li>
+</ol>
+<hr>
+<h2 id="3-configuration-opt-in-off-by-default">3. Configuration (Opt-In — Off by Default)</h2>
+<p>An opt-in 7B FP8 config is provided at <code>configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000_progressive.yaml</code>:</p>
+<pre><code>progressive_layer_training:
+  enabled: true                  # Default in ProgressiveLayerConfig is false
+  granularity: auto              # Resolves to atomic decoder_block on looped &amp; non-looped LMs
+  steps_per_stage: 10000
+  active_block_fraction: 0.10    # 1st 10% -&gt; 6 contiguous whole decoder blocks on 7B
+  upper_sample_fraction: 0.10    # 2nd 10% -&gt; 6 equally-sampled upper blocks (12/56 trainable)
+  sample_interval_steps: 100
+  min_upper_sampled: 1
+  freeze_embeddings: false
+  freeze_head: false
+  seed: 42</code></pre>
+<p>Use <code>active_blocks: 1</code> and <code>sampled_upper_blocks: 1</code> if you want exact integer counts instead of fractions, or set <code>granularity: macro</code> to keep the legacy 3-stage <code>prelude / core / coda</code> schedule.</p>
+<hr>
+<h2 id="4-measured-checks-honest-7b-vram-estimate">4. Measured Checks &amp; Honest 7B VRAM Estimate</h2>
+<table><thead><tr><th>Check</th><th>Measured Result</th></tr></thead><tbody>
+<tr><td>7B Dense Looped (<code>dense_looped_k1_8.yaml</code>) discovery</td><td><strong><code>56</code> atomic decoder blocks (<code>14</code> + <code>28</code> + <code>14</code>), <code>1,008 / 1,008</code> tensors covered</strong></td></tr>
+<tr><td>7B MoE-17E Looped (<code>moe_e17_looped_k1_8.yaml</code>) discovery</td><td><strong><code>56</code> atomic decoder blocks (<code>14</code> + <code>28</code> + <code>14</code>), <code>2,408 / 2,408</code> tensors covered</strong></td></tr>
+<tr><td>Shared ELR runner heads (<code>loop_conditioner</code> + <code>entry_modulation</code> + <code>adaptive_delta</code>)</td><td><code>12,720,640</code> params (coupled to <code>core_indices = 14..41</code>)</td></tr>
+<tr><td>Equal sampling (<code>50</code> buckets × <code>6</code> draws = <code>300</code> draws over <code>50</code> upper blocks)</td><td><strong><code>min = 6</code>, <code>max = 6</code>, <code>spread = 0</code></strong></td></tr>
+<tr><td>Stage 1 trainable block count (7B)</td><td><code>12 / 56</code> (<code>21.4%</code> — <code>6</code> active + <code>6</code> sampled)</td></tr>
+</tbody></table>
+<h3>Estimated VRAM Savings on 1× RTX PRO 6000 (96 GB, <code>k = 1</code>, <code>muon_8bit</code>)</h3>
+<table><thead><tr><th>Memory Bucket</th><th>Full (56 / 56 trainable)</th><th>Progressive (12 / 56 trainable)</th><th>Savings</th></tr></thead><tbody>
+<tr><td>FP32 master weights</td><td><code>25.3 GiB</code></td><td><code>25.3 GiB</code></td><td><code>0 GiB</code> (forward still runs all blocks)</td></tr>
+<tr><td><strong>FP32 gradients (<code>param.grad</code>)</strong></td><td><strong><code>25.3 GiB</code></strong></td><td><strong><code>~6.5 GiB</code></strong></td><td><strong><code>~18.8 GiB</code></strong></td></tr>
+<tr><td><code>Muon8Bit</code> optimizer states</td><td><code>~7.0 GiB</code></td><td><code>~7.0 GiB</code> (lazy; no auto-eviction yet)</td><td><code>0 GiB</code></td></tr>
+<tr><td>Activations (<code>k = 1</code>, <code>ckpt = 4</code>)</td><td><code>~14.0 GiB</code></td><td><code>~11–14 GiB</code></td><td><code>~0–3 GiB</code></td></tr>
+<tr><td><strong>Estimated Peak VRAM (<code>k = 1</code>)</strong></td><td><strong><code>~71.7 GiB</code></strong></td><td><strong><code>~50–53 GiB</code></strong></td><td><strong><code>~19–22 GiB (~27–30%)</code></strong></td></tr>
+</tbody></table>
+<p><strong>Honest limits &amp; open items:</strong></p>
+<ul>
+<li><strong>No multi-day 7B loss curve yet:</strong> Progressive training is opt-in (<code>enabled: false</code> by default). Final validation perplexity vs. full-model training at matched wall-clock time on 7B has not been measured yet.</li>
+<li><strong>Optimizer states are not evicted when blocks freeze:</strong> <code>Muon8Bit</code> allocates state tensors lazily on first update; once an upper block has been sampled once, its <code>~0.12 GiB</code> int8 state remains allocated even after freezing later.</li>
+<li><strong>Input activations still require backward <code>dX</code>:</strong> Because <code>embed</code> stays trainable by default, autograd still computes <code>dX</code> (but skips weight-gradient <code>dW</code> GEMMs) through frozen blocks.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../permissive_data_licensing/">← Permissive Data Licensing, Offline Packing, and </a><a href="../progressive_layer_training/">Progressive Layer-by-Layer Training in Helion →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
