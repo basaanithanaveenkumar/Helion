@@ -25,6 +25,7 @@ from helion.losses.regularizers.ponder_loss import PonderLoss
 from helion.losses.regularizers.z_loss import ZLoss
 from helion.training.engine.fp8_context import Fp8Context
 from helion.training.engine.histogram_watcher import HistogramWatcher
+from helion.training.engine.online_depth_distiller import OnlineDepthDistiller
 from helion.training.engine.train_config import TrainConfig
 from helion.training.schedules.warmup_cosine import WarmupCosine
 
@@ -65,6 +66,9 @@ class StepRunner:
         self._loop_rng, self.loop_probe = random.Random(config.seed), LoopHealthProbe()
         self._diag_modules = [m for m in model.modules() if hasattr(m, "collect_diagnostics")]
         self._phase2_started = False
+        self.online_distiller = OnlineDepthDistiller(
+            config.online_depth_distill, self.fused_ce, self.ce_loss
+        )
         self._warn_if_k1_override_inactive()
 
     def _warn_k1_accum_one(self, max_loops: int, accum: int, frac: float) -> None:
@@ -245,8 +249,52 @@ class StepRunner:
         mask = batch.get("loss_mask")
         return float((valid * mask.to(valid) if mask is not None else valid).sum().item())
 
+    def _warmup_end_step(self) -> int:
+        """Return the last step index of ``k=1`` warmup for online distillation scheduling."""
+        if self.config.mixed_depth_warmup_steps is not None:
+            return int(self.config.mixed_depth_warmup_steps)
+        if self.total_steps is not None and self.config.mixed_depth_mode != "uniform":
+            return int(round(self.total_steps * self.config.mixed_depth_warmup_fraction))
+        return 0
+
+    def _apply_online_distill(
+        self, total_loss: Tensor, ce_loss: Tensor, out: dict[str, Any], ce_out: dict[str, Any],
+        input_ids: Tensor, labels: Tensor, valid: Tensor, mask: Tensor | None,
+        logits: Tensor | None, use_fused: bool,
+    ) -> tuple[Tensor, dict[str, float]]:
+        """Run strict all-k gate and fold chunked KL into ``total_loss``."""
+        cfg = self.config.online_depth_distill
+        student_hidden = out.get("hidden_states") if use_fused else None
+        lm_head = getattr(self.model, "lm_head", None) if use_fused else None
+        raw_lm_w = getattr(lm_head, "weight", None)
+        lm_w: Tensor | None = raw_lm_w if isinstance(raw_lm_w, Tensor) else None
+        d_out = self.online_distiller.compute_distill_loss(
+            self.model, input_ids, labels, valid, mask, ce_out["per_token_loss"],
+            student_hidden=student_hidden, student_logits=logits, lm_head_weight=lm_w,
+        )
+        if d_out["distilled_samples"] > 0 and cfg.distill_weight > 0.0:
+            if not cfg.keep_student_ce:
+                non_qual = valid * (~d_out["qualifies"]).to(valid.dtype).unsqueeze(-1)
+                denom = valid.sum().clamp_min(1.0)
+                if student_hidden is not None and lm_w is not None:
+                    nq_ce = self.fused_ce(student_hidden, lm_w, labels, loss_mask=non_qual, z_loss_coeff=0.0)["loss"]  # noqa: E501
+                else:
+                    assert logits is not None
+                    nq_ce = self.ce_loss(logits, labels, loss_mask=non_qual)["loss"]
+                ce_keep = nq_ce * (non_qual.sum() / denom)
+                total_loss = (total_loss - ce_loss) + ce_keep
+            total_loss = total_loss + cfg.distill_weight * d_out["kl_loss"]
+        stats = {
+            "kl_loss": float(d_out["kl_loss"].detach().item()),
+            "accept_frac": float(d_out["accept_frac"]),
+            "loss_improv_pct": float(d_out["loss_improv_pct"]),
+            "ppl_improv_pct": float(d_out["ppl_improv_pct"]),
+        }
+        return total_loss, stats
+
     def _micro_step(
-        self, batch: dict[str, Tensor], micro_weight: float, num_loops: int | None = None
+        self, batch: dict[str, Tensor], micro_weight: float, num_loops: int | None = None,
+        distill_active: bool = False,
     ) -> dict[str, Any]:
         non_blocking = self.device.type == "cuda"
         input_ids = batch["input_ids"].to(self.device, non_blocking=non_blocking)
@@ -297,6 +345,17 @@ class StepRunner:
                 total_loss = total_loss + self.moe_loss(aux_moe)["loss"]
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
                 total_loss = total_loss + self.ponder_loss(out["halting_probs"], valid)["loss"]
+            student_diag = out.get("diagnostics") or getattr(self.model, "last_diagnostics", {})
+            distill_stats: dict[str, float] | None = None
+            if (
+                distill_active
+                and num_loops == self.config.online_depth_distill.student_loops
+                and hasattr(self.model, "max_loops")
+            ):
+                total_loss, distill_stats = self._apply_online_distill(
+                    total_loss, ce_out["loss"], out, ce_out, input_ids, labels, valid, mask,
+                    logits, use_fused,
+                )
         self.scaler.scale(total_loss * micro_weight).backward()
         # Fuse all per-microbatch scalar syncs into a single device-to-host transfer.
         err_known = logits is not None or ce_out.get("num_errors") is not None
@@ -323,7 +382,7 @@ class StepRunner:
             "weight": micro_weight, "packed": packed, "total_loss": total_loss.detach().float(),
             "per_token_loss": ce_out["per_token_loss"].detach(),
             "loss_mask": valid.detach(), "errors_known": err_known, "mtp": mtp_offsets,
-            "diag": out.get("diagnostics") or getattr(self.model, "last_diagnostics", {}),
+            "diag": student_diag, "distill_stats": distill_stats,
             "domain_id": batch["domain_id"].detach() if "domain_id" in batch else None,
         }
 
@@ -342,7 +401,18 @@ class StepRunner:
                 mtp_acc.setdefault(int(k), []).append(float(v.detach().item()))
         last_d = records[-1]["diag"]
         diag_due = self._is_diag_step(step)
+        d_items = [r["distill_stats"] for r in records if r.get("distill_stats") is not None]
+        d_extra: dict[str, float] = {}
+        if d_items:
+            inv_d = 1.0 / len(d_items)
+            d_extra = {
+                "online_distill_kl": sum(d["kl_loss"] for d in d_items) * inv_d,
+                "online_distill_accept_frac": sum(d["accept_frac"] for d in d_items) * inv_d,
+                "online_distill_loss_improv_pct": sum(d["loss_improv_pct"] for d in d_items) * inv_d,  # noqa: E501
+                "online_distill_ppl_improv_pct": sum(d["ppl_improv_pct"] for d in d_items) * inv_d,
+            }
         return {
+            **d_extra,
             "loss": sum(row[0] * w for row, w in zip(rows, weights, strict=True)),
             "z_loss": sum(row[1] * w for row, w in zip(rows, weights, strict=True)),
             "main_loss": total_nll / max(total_tok, 1.0), "total_nll": total_nll,
@@ -523,6 +593,7 @@ class StepRunner:
     def run_step(
         self, step: int, next_batch_fn: Callable[[], dict[str, Tensor]],
         data_wait_seconds: float | Callable[[], float] = 0.0, inspect_grads: bool | None = None,
+        in_cooldown: bool = False,
     ) -> tuple[float, dict[str, Any], dict[str, Any], Tensor | None]:
         """Run one optimizer step and return ``(loss, batch_outputs, grad_probe, attn_weights)``."""
         t0, num_loops = time.perf_counter(), self._select_num_loops(step)
@@ -545,8 +616,11 @@ class StepRunner:
         counts = [self._valid_count(b) for b in batches]
         weights = [c / sum(counts) if sum(counts) > 0 else 1.0 / len(batches) for c in counts]
         micro_loops = self._step_microbatch_plan(step, len(batches), num_loops)
+        distill_due = self.online_distiller.should_distill(
+            step, in_cooldown=in_cooldown, warmup_end_step=self._warmup_end_step()
+        )
         records = [
-            self._micro_step(b, w, k)
+            self._micro_step(b, w, k, distill_active=distill_due)
             for b, w, k in zip(batches, weights, micro_loops, strict=True)
         ]
         wait_total = wait_total if callable(data_wait_seconds) else float(data_wait_seconds)

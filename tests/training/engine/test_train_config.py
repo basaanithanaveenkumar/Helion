@@ -587,7 +587,7 @@ def test_7b_fp8_non_looped_config_and_launch_scripts() -> None:
 
 
 def test_rolling_cache_wsd_pretrain_configs_have_explicit_warmup_steps() -> None:
-    """All 55 open-ended rolling-cache WSD pretrain configs set warmup_steps=2000."""
+    """All 56 open-ended rolling-cache WSD pretrain configs set warmup_steps=2000."""
     from helion.core.nodes.recipe_runner import RecipeRunner
 
     runner = RecipeRunner()
@@ -613,7 +613,23 @@ def test_rolling_cache_wsd_pretrain_configs_have_explicit_warmup_steps() -> None
             matched_paths.append(path)
             assert cfg.schedule.get("warmup_steps") == 2000, str(path)
 
-    assert len(matched_paths) == 55
+    assert len(matched_paths) == 56
+
+
+def test_7b_rtx6000_self_distill_config_validates() -> None:
+    """Validates dense_looped_k1_8_fp8_rtx6000_self_distill.yaml recipe and online_depth_distill."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    runner = RecipeRunner()
+    raw = runner.load_recipe(
+        "configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000_self_distill.yaml"
+    )
+    runner.validate_recipe(raw)
+    cfg = TrainConfig(**raw["training"])
+    assert cfg.online_depth_distill.enabled is True
+    assert cfg.online_depth_distill.student_loops == 1
+    assert cfg.online_depth_distill.teacher_loops == 8
+    assert cfg.ensure_these_k_everystep == [1]
 
 
 def test_pretrain_metrics_yaml_tier1_and_7b_rtx6000_best_metrics() -> None:

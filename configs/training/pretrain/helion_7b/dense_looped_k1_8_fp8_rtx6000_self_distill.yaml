@@ -1,0 +1,127 @@
+# Helion 7B Dense ELR Looped — k=1..8, single RTX PRO 6000 Blackwell (96 GB, SM120) FP8
+# with opt-in online depth self-distillation (strict all-k CE+PPL gate: k=8 -> k=1).
+pipeline:
+  generate: {enabled: false}
+  preprocess: {after: [generate]}
+  pretrain: {after: [preprocess]}
+  evaluate: {after: [pretrain]}
+  visualize: {after: [evaluate]}
+logging: default
+output_root: outputs/runs/pretrain/helion_7b_dense_looped_k1_8_fp8_rtx6000_self_distill
+seed: 42
+stages:
+  pretrain:
+    model: helion_7b/dense_looped_k1_8
+    data: pretrain
+    processing: pretrain
+    losses: [pretrain]
+    metrics: [pretrain]
+    training: pretrain
+    init_from: null
+evaluation:
+  checkpoint: pretrain
+  data: pretrain
+  processing: pretrain
+  metrics: [pretrain]
+visualization: [pretrain]
+training:
+  precision: bf16
+  pure_bf16: false
+  flash_attention: auto
+  torch_titan_fp8:
+    enabled: true
+    fp8_recipe: mxfp8  # Native Blackwell SM100+/SM120 MXFP8; auto-falls back to rowwise if unavailable.
+    regional_compile: true
+    use_fsdp2: false
+    core_reshard_after_forward: false
+    non_core_reshard_after_forward: true
+    pipeline_parallel_degree: 1
+    debug_steps: 20
+  online_depth_distill:
+    enabled: true
+    schedule_mode: every_n_steps  # every_step | every_n_steps | cooldown_only
+    every_n_steps: 20
+    start_step: null              # null => start after mixed_depth_warmup_steps (10,000)
+    student_loops: 1
+    teacher_loops: 8
+    compare_loops: [1, 2, 4, 6, 8]
+    min_loss_improvement_pct: 5.0
+    min_ppl_improvement_pct: 15.0
+    kl_mode: forward              # forward | reverse
+    temperature: 1.0
+    distill_weight: 0.5
+    keep_student_ce: true
+    chunk_size: 1024
+  optimizer:
+    type: muon_8bit
+    lr: 0.015
+    momentum: 0.95
+    nesterov: true
+    ns_steps: 5
+    weight_decay: 0.01
+    adamw_lr: 0.0003
+  schedule:
+    type: wsd
+    warmup_fraction: 0.01
+    warmup_steps: 2000
+    decay_type: minus_sqrt
+    decay_fraction: 0.15
+    min_lr_ratio: 0.01
+  max_steps: null
+  num_epochs: 1
+  batch_size: 2
+  grad_accum_steps: 4
+  grad_clip_norm: 1.0
+  z_loss_coeff: 1.0e-05
+  fused_linear_ce: true
+  use_gradient_checkpointing: true
+  checkpoint_every_n_layers: 4
+  # Pure k=1 for the first 10,000 steps (~655M tokens), then shuffled-bag [1] + [2,4,6,8].
+  use_mixed_depth_loops: true
+  fixed_num_loops: null
+  mixed_depth_mode: warmup_then_sample
+  mixed_depth_warmup_fraction: 0.0
+  mixed_depth_warmup_steps: 10000
+  mixed_depth_k1_prob: null
+  mixed_depth_k1_override_fraction: 0.0
+  mixed_depth_loop_choices: [2, 4, 6, 8]
+  ensure_these_k_everystep: [1]
+  mixed_depth_phase_steps: 1000
+  truncated_bptt_steps: null
+  use_compile: false  # Regional compile is handled by torch_titan_fp8 after FP8 conversion.
+  strict_grad_flow: false
+  eval_every_steps: 8000
+  save_every_steps: 1000
+  histogram_every_steps: 0
+  save_only_best: false
+  hf_sync:
+    enabled: true
+    repo_id: basaanithanaveenkumar/helion
+    interval_hours: 2.0
+    push_on_best: true
+    private: true
+  best_metrics:
+    val/loss: min
+    val/perplexity: min
+    val/bits_per_byte: min
+    val/domain_loss/english: min
+    val/domain_loss/code: min
+    val/domain_loss/math: min
+  seed: 42
+  output_dir: outputs/runs/pretrain/helion_7b_dense_looped_k1_8_fp8_rtx6000_self_distill
+  timestamp_output_dir: false
+  model_config: configs/models/helion_7b/dense_looped_k1_8.yaml
+  train_cache_dir: data/cache/tokens/pretrain_train
+  val_cache_dir: data/cache/tokens/pretrain_val
+  tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
+  data_mix_config: configs/data/mixes/wsd_pretrain.yaml
+  use_rolling_cache: true
+  rolling_budget_gb: 70.0
+  rolling_shard_tokens: 4000000
+  auto_prepare_data: true
+  seq_len: 8192
+  metrics_config: configs/metrics/pretrain.yaml
+  auto_resume: true
+  auto_resume_from_hf: true
+  resume_from: null
+  task_evals: []

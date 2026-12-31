@@ -367,6 +367,7 @@ class Trainer:
                     loss_val, batch_out, probe_res, attn = self.step_runner.run_step(
                         step, lambda: self._next_batch(loader_state),
                         lambda: self.train_loader.last_wait_seconds, step == start_step + 1,
+                        in_cooldown=self._cooldown_started,
                     )
                 except StopIteration:
                     logger.info(
