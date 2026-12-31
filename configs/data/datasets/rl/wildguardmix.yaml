@@ -1,0 +1,15 @@
+# #136 (safety_guardrail / gated): 86.8K adversarial/benign safety prompts, harm labels & refusal labels (`wildguardtrain` config)
+type: hf_rl
+name: wildguardmix
+hf_repo: allenai/wildguardmix
+subset: wildguardtrain
+split: train
+domain: safety
+license: odc-by
+requires_attribution: true
+enabled: true
+requires_hf_token: true
+compliance_tier: gated
+rl_category: safety_guardrail
+rl_stream_type: safety
+filters: {}

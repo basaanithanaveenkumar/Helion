@@ -1,0 +1,15 @@
+# #42 (code_swe_rlvr / clean): Contamination-dated competitive coding problems + pruned unit tests (`release_v1`–`v5`)
+type: hf_rl
+name: code_generation_lite
+hf_repo: livecodebench/code_generation_lite
+subset: null
+split: train
+domain: code
+license: mit
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

@@ -1,0 +1,22 @@
+# #35 (code_swe_rlvr / filter_rows): 2.4K real-world Python repository issue-resolution RL tasks; filter repo licenses
+type: hf_rl
+name: swe_gym
+hf_repo: SWE-Gym/SWE-Gym
+subset: null
+split: train
+domain: code
+license: mit
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: filter_rows
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+license_field: license
+filters:
+  allowed_record_licenses:
+  - mit
+  - apache-2.0
+  - bsd-2-clause
+  - bsd-3-clause
+  - isc

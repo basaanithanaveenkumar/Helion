@@ -1,0 +1,16 @@
+# #61 (agentic_tool_rlvr / clean): MemAgent long-context multi-hop RL QA (stream `data_files="hotpotqa_train.parquet"`)
+type: hf_rl
+name: hotpotqa
+hf_repo: BytedTsinghua-SIA/hotpotqa
+subset: null
+split: train
+domain: agentic
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+data_files: hotpotqa_train.parquet
+filters: {}

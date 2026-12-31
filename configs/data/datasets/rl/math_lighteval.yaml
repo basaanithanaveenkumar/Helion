@@ -1,0 +1,15 @@
+# #20 (math_rlvr / clean): 12.5K competition math problems with clean boxed ground-truth answers
+type: hf_rl
+name: math_lighteval
+hf_repo: DigitalLearningGmbH/MATH-lighteval
+subset: null
+split: train
+domain: math
+license: mit
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: math_rlvr
+rl_stream_type: rlvr
+filters: {}

@@ -1,0 +1,15 @@
+# #75 (if_logic_rlvr / clean): 5.71K diagnostic capability & reasoning litmus RLVR tasks
+type: hf_rl
+name: nemotron_rl_litmus_bench_v0_1
+hf_repo: nvidia/Nemotron-RL-litmus-bench-v0.1
+subset: null
+split: train
+domain: instruction_following
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: if_logic_rlvr
+rl_stream_type: rlvr
+filters: {}

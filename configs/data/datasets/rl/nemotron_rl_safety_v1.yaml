@@ -1,0 +1,15 @@
+# #129 (safety_guardrail / clean): 89.1K verifiable refusal & safety-alignment RL prompts (NeMo Gym)
+type: hf_rl
+name: nemotron_rl_safety_v1
+hf_repo: nvidia/Nemotron-RL-Safety-v1
+subset: null
+split: train
+domain: safety
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: safety_guardrail
+rl_stream_type: rlvr
+filters: {}

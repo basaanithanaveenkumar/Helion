@@ -1,0 +1,15 @@
+# #16 (math_rlvr / clean): 92K cross-domain RLVR prompts spanning math, code, science, logic, simulation & tables
+type: hf_rl
+name: guru_rl_92k
+hf_repo: IFM/guru-RL-92k
+subset: null
+split: train
+domain: math
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: math_rlvr
+rl_stream_type: rlvr
+filters: {}

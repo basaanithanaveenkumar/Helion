@@ -1,0 +1,15 @@
+# #47 (agentic_tool_rlvr / clean): 4K constraint-verified calendar scheduling agent RL environment
+type: hf_rl
+name: nemotron_rl_agent_calendar_scheduling
+hf_repo: nvidia/Nemotron-RL-agent-calendar_scheduling
+subset: null
+split: train
+domain: agentic
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

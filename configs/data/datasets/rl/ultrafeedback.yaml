@@ -1,0 +1,15 @@
+# #99 (preference_dpo / teacher_tos): 64K prompts / 256K multi-model completions; filter to open models if required
+type: hf_rl
+name: ultrafeedback
+hf_repo: openbmb/UltraFeedback
+subset: null
+split: train
+domain: preference
+license: mit
+requires_attribution: false
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}

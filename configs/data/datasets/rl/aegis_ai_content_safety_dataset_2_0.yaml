@@ -1,0 +1,15 @@
+# #131 (safety_guardrail / clean): 33.4K human-labeled prompt/response safety taxonomy for safety RMs/RLVR
+type: hf_rl
+name: aegis_ai_content_safety_dataset_2_0
+hf_repo: nvidia/Aegis-AI-Content-Safety-Dataset-2.0
+subset: null
+split: train
+domain: safety
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: safety_guardrail
+rl_stream_type: safety
+filters: {}

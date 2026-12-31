@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>136 Commercial-Permissive RL Datasets &amp; Decoupled Streaming Pipeline · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rl_136_datasets_commercial_pipeline.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · DATA</p>
+    <h1>136 Commercial-Permissive RL Datasets &amp; Decoupled Streaming Pipeline</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="136 Commercial-Permissive RL Datasets &amp; Decoupled Streaming Pipeline" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#ideas-from-scratch">Ideas from Scratch</a></li><li><a href="#excluded-traps">Excluded Traps</a></li><li><a href="#limitations-open-work">Limitations &amp; Open Work</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Post-training a language model with <strong>Reinforcement Learning (RL)</strong> is easy to break on two quiet bugs: legal contamination and mixed data streams. Many popular RL datasets carry non-commercial clauses (<code>CC-BY-NC</code>), share-alike terms (<code>CC-BY-SA</code>), or legacy Python loader scripts that download gigabytes before failing. At the same time, <strong>Reinforcement Learning with Verifiable Rewards (RLVR)</strong>—where the model generates fresh answers and a checker scores them—needs only <code>{domain, prompt, verifier_target}</code>, whereas offline <strong>Direct Preference Optimization (DPO)</strong> and <strong>Reward Modeling (RM)</strong> need <code>{domain, prompt, chosen, rejected}</code> pairs or ratings. Mixing both schemas into one loader wastes rollout worker memory and risks training on disallowed rows.</p>
+<h2 id="what">What</h2>
+<p>Helion now registers <strong>136 verified Hugging Face RL datasets</strong> under <code>configs/data/datasets/rl/</code> (all using licenses already allowed by <code>configs/data/license_policy.yaml</code>), backed by a zero-disk streaming pipeline and two decoupled commercial-clean mixes:</p>
+<ul>
+<li><strong>Catalog (<code>136</code> YAMLs):</strong> <code>106</code> <code>clean</code>, <code>14</code> <code>filter_rows</code>, <code>3</code> <code>gated</code> (<code>requires_hf_token: true</code>), and <code>13</code> <code>teacher_tos</code> (<code>enabled: false</code>), with <strong>0</strong> of the <strong>8</strong> excluded license/loader traps.</li>
+<li><strong>Licenses (<code>136</code> total):</strong> <code>55</code> <code>cc-by-4.0</code>, <code>40</code> <code>apache-2.0</code>, <code>29</code> <code>mit</code>, <code>11</code> <code>odc-by</code> (including <code>#77</code> normalized from <code>ODC-By / MIT</code>), and <code>1</code> <code>cc0</code> (<code>#33</code> <code>PrimeIntellect/Multi-SWE-RL-Verified</code>, ByteDance notice in <code>NOTICE.md</code>). All <strong>67</strong> attribution/notice entries are recorded in <code>NOTICE.md</code>.</li>
+<li><strong>Code (<code>4</code> files, all <code>&lt;= 200</code> lines):</strong> backward-compatible <code>DatasetSpec</code> fields (<code>47</code> lines), <code>RlRecordFormatter</code> (<code>196</code> lines, <code>@PROCESSORS.register(&quot;rl_record_formatter&quot;)</code>), <code>RlStreamDataset</code> (<code>179</code> lines, <code>@DATASETS.register(&quot;hf_rl&quot;)</code>), and <code>RlStreamMixer</code> (<code>190</code> lines, <code>@LOADERS.register(&quot;rl_stream_mixer&quot;)</code>).</li>
+<li><strong>Decoupled mixes:</strong> <code>rlvr_commercial_clean.yaml</code> (<code>17</code> clean RLVR sets, weight sum <code>1.00</code>) and <code>rl_preference_commercial_clean.yaml</code> (<code>14</code> clean offline preference/RM/safety sets, weight sum <code>1.00</code>). Existing <code>hf_text_dataset.py</code>, <code>license_policy.yaml</code>, <code>rl_dpo.yaml</code>, and pretrain/SFT dataset YAMLs are untouched.</li>
+</ul>
+<p><img src="../../assets/blog/rl_136_datasets_pipeline_diagram.jpg" alt="Helion 136 RL Datasets Commercial Streaming Pipeline" loading="lazy"></p>
+<p><em>Notice how online RLVR prompts and offline preference/reward-model pairs never merge inside the same mixer, and how <code>teacher_tos</code> (disabled) and <code>gated</code> (token-required) tiers stay outside both default commercial-clean mixes.</em></p>
+<h2 id="ideas-from-scratch">Ideas from Scratch</h2>
+<h3>1. Online RLVR vs Offline Preference Alignment (Worked Example)</h3>
+<p>Imagine teaching a student to solve arithmetic:</p>
+<ul>
+<li><strong>Online RLVR</strong> (used by <strong>Group Relative Policy Optimization (GRPO)</strong>, <strong>Decoupled Clip and Dynamic Sampling Policy Optimization (DAPO)</strong>, and <strong>Proximal Policy Optimization (PPO)</strong>) hands the student a problem and a secret answer key:</li>
+</ul>
+<pre><code>  {&quot;domain&quot;: &quot;math&quot;, &quot;prompt&quot;: &quot;What is 17 * 6?&quot;, &quot;verifier_target&quot;: &quot;102&quot;}</code></pre>
+<p>The model writes several attempts live, and a programmatic checker awards <code>1</code> for <code>102</code> and <code>0</code> otherwise.</p>
+<ul>
+<li><strong>Offline Preference / Reward Modeling</strong> (used by DPO, <strong>Odds Ratio Preference Optimization (ORPO)</strong>, <strong>Kahneman-Tversky Optimization (KTO)</strong>, <strong>Outcome Reward Models (ORM)</strong>, <strong>Generative Reward Models (GenRM)</strong>, and <strong>Process Reward Models (PRM)</strong>) hands the trainer pre-written comparisons or ratings:</li>
+</ul>
+<pre><code>  {&quot;domain&quot;: &quot;preference&quot;, &quot;prompt&quot;: &quot;Explain caching simply.&quot;, &quot;chosen&quot;: &quot;...&quot;, &quot;rejected&quot;: &quot;...&quot;}</code></pre>
+<p><code>RlStreamMixer</code> groups <code>rl_stream_type</code> into two disjoint families:</p>
+<ul>
+<li><code>&quot;rlvr&quot;</code> -&gt; online <code>&quot;rlvr&quot;</code> family (84 datasets: <code>#1..#82</code>, plus RLVR safety <code>#129..#130</code>).</li>
+<li><code>&quot;preference&quot;</code>, <code>&quot;reward_model&quot;</code>, <code>&quot;safety&quot;</code> -&gt; offline <code>&quot;preference&quot;</code> family (52 datasets: <code>#83..#128</code>, <code>#131..#136</code>).</li>
+</ul>
+<p>If a mix tries to combine any <code>&quot;rlvr&quot;</code> dataset with any <code>&quot;preference&quot;</code>, <code>&quot;reward_model&quot;</code>, or <code>&quot;safety&quot;</code> dataset, <code>RlStreamMixer</code> raises <code>ConfigSchemaError</code> immediately.</p>
+<h3>2. Data Flow &amp; Compliance Gates</h3>
+<div class="mermaid">flowchart LR
+    Y[&quot;configs/data/datasets/rl/*.yaml (136)&quot;] --&gt; D[&quot;RlStreamDataset (hf_rl, streaming=True)&quot;]
+    D --&gt; L[&quot;LicensePolicy + enabled + compliance_tier&quot;]
+    L --&gt; F[&quot;RlRecordFormatter (row filters + 0.05..0.85 band)&quot;]
+    F --&gt;|rlvr| MR[&quot;RlStreamMixer (rlvr_commercial_clean: 17 sets)&quot;]
+    F --&gt;|preference / reward_model / safety| MP[&quot;RlStreamMixer (rl_preference_commercial_clean: 14 sets)&quot;]</div>
+<p><em>Notice that <code>load_dataset(..., streaming=True)</code> is only called with <code>token=True</code> when <code>requires_hf_token: true</code>, and never downloads shards to disk.</em></p>
+<h3>3. Catalog Breakdown (Verified Counts)</h3>
+<table><thead><tr><th>Category (<code>rl_category</code>)</th><th>Count</th><th>Range</th><th>Default <code>rl_stream_type</code></th></tr></thead><tbody>
+<tr><td><code>math_rlvr</code></td><td>24</td><td><code>#1..#24</code></td><td><code>rlvr</code></td></tr>
+<tr><td><code>code_swe_rlvr</code></td><td>19</td><td><code>#25..#43</code></td><td><code>rlvr</code></td></tr>
+<tr><td><code>agentic_tool_rlvr</code></td><td>19</td><td><code>#44..#62</code></td><td><code>rlvr</code></td></tr>
+<tr><td><code>if_logic_rlvr</code></td><td>20</td><td><code>#63..#82</code></td><td><code>rlvr</code></td></tr>
+<tr><td><code>preference_dpo</code></td><td>30</td><td><code>#83..#112</code></td><td><code>preference</code></td></tr>
+<tr><td><code>reward_modeling</code></td><td>16</td><td><code>#113..#128</code></td><td><code>reward_model</code></td></tr>
+<tr><td><code>safety_guardrail</code></td><td>8</td><td><code>#129..#136</code></td><td><code>rlvr</code> (<code>#129..#130</code>), <code>safety</code> (<code>#131..#136</code>)</td></tr>
+<tr><td><strong>Total</strong></td><td><strong>136</strong></td><td><code>#1..#136</code></td><td><code>84</code> online / <code>52</code> offline</td></tr>
+</tbody></table>
+<table><thead><tr><th>Compliance Tier (<code>compliance_tier</code>)</th><th>Count</th><th>Runtime Behavior</th></tr></thead><tbody>
+<tr><td><code>clean</code></td><td>106</td><td>Enabled by default; allowed in commercial-clean mixes</td></tr>
+<tr><td><code>filter_rows</code></td><td>14</td><td>Enabled; requires explicit <code>license_field</code> or row filters (<code>#3</code>, <code>#35</code>, <code>#38..#40</code>, <code>#78..#80</code>, <code>#109..#112</code>, <code>#119..#120</code>)</td></tr>
+<tr><td><code>gated</code></td><td>3</td><td>Enabled with <code>requires_hf_token: true</code> (<code>#10</code>, <code>#11</code>, <code>#136</code>); excluded from default mixes</td></tr>
+<tr><td><code>teacher_tos</code></td><td>13</td><td>Disabled (<code>enabled: false</code>, <code>#99..#108</code>, <code>#125..#127</code>); raises <code>LicenseViolationError</code> unless opted in</td></tr>
+</tbody></table>
+<h3>4. Difficulty-Band &amp; Row-Level Filtering</h3>
+<p>In critic-free RLVR (like GRPO), prompts that a model solves <strong>0%</strong> or <strong>100%</strong> of the time give identical rewards across a group and zero learning signal. Two datasets ship precomputed solve rates:</p>
+<ul>
+<li><code>SynthLabsAI/Big-Math-RL-Verified</code> (<code>#10</code>): <code>solve_rate_field: llama8b_solve_rate</code>, <code>filters: {min_solve_rate: 0.05, max_solve_rate: 0.85}</code>.</li>
+<li><code>PrimeIntellect/INTELLECT-3-RL</code> (<code>#57</code>): <code>solve_rate_field: avg@8_qwen3_4b</code> (and <code>RlRecordFormatter</code> supports trailing-asterisk prefix matching such as <code>avg@8_*</code>), <code>filters: {min_solve_rate: 0.05, max_solve_rate: 0.85}</code>.</li>
+</ul>
+<p>Missing, <code>None</code>, <code>bool</code>, non-numeric, <code>NaN</code>, or <code>Inf</code> solve rates return <code>False</code> so bad metadata never slips through.</p>
+<p>For <code>filter_rows</code> datasets, <code>RlRecordFormatter.passes_row_filters(...)</code> applies three inline checks before normalization:</p>
+<ul>
+<li><strong>Per-row license</strong> via <code>LicenseFilter</code> (<code>license_field</code> + optional <code>allowed_record_licenses</code>; missing fails closed).</li>
+<li><strong>Source allow/deny</strong> (<code>source_field</code>, <code>allowed_sources</code>, <code>exclude_sources</code>).</li>
+<li><strong>Generator model allow/deny</strong> (<code>model_fields</code>, <code>allowed_models</code>, <code>exclude_models</code>).</li>
+</ul>
+<p>Exact Hugging Face loading overrides are pinned in YAML: <code>#8</code> (<code>subset: all</code>), <code>#19</code> (<code>subset: main</code>), <code>#61</code> (<code>data_files: hotpotqa_train.parquet</code>), <code>#100</code> (<code>split: train_prefs</code>), <code>#115</code> (<code>subset: preference</code>), and <code>#136</code> (<code>subset: wildguardtrain</code>).</p>
+<h3>5. Default Commercial-Clean Mixes</h3>
+<p>Both mixes use <code>stages: {stable: [...]}</code> so they stay compatible with existing <code>tests/data/mixing/test_mixture_sampler.py</code>:</p>
+<ul>
+<li><strong><code>configs/data/mixes/rlvr_commercial_clean.yaml</code> (<code>17</code> datasets, weight sum <code>1.00</code>):</strong> Math <code>0.30</code>, Code &amp; Software Engineering (SWE) <code>0.28</code>, Agentic / Tool / Search <code>0.20</code>, Instruction-Following (IF) / Logic <code>0.14</code>, Safety RLVR <code>0.08</code>.</li>
+<li><strong><code>configs/data/mixes/rl_preference_commercial_clean.yaml</code> (<code>14</code> datasets, weight sum <code>1.00</code>):</strong> Preference / DPO <code>0.45</code>, Reward Modeling / GenRM / PRM <code>0.40</code>, Offline Safety <code>0.15</code>.</li>
+</ul>
+<h2 id="excluded-traps">Excluded Traps</h2>
+<p>Eight widely used repos are explicitly absent from <code>configs/data/datasets/rl/</code>: <code>PKU-Alignment/PKU-SafeRLHF</code> (<code>CC-BY-NC-4.0</code>), <code>PKU-Alignment/BeaverTails</code> (<code>CC-BY-NC-4.0</code>), <code>berkeley-nest/Nectar</code> (non-commercial), <code>argilla/distilabel-intel-orca-dpo-pairs</code> (<code>CC-BY-NC-4.0</code>), <code>K-and-K/knights-and-knaves</code> (<code>CC-BY-NC-SA-4.0</code>), <code>HuggingFaceH4/stack-exchange-preferences</code> (<code>CC-BY-SA-4.0</code>), <code>openai/summarize_from_feedback</code> (legacy <code>.py</code> loader), and <code>openai/webgpt_comparisons</code> (legacy <code>.py</code> loader).</p>
+<h2 id="limitations-open-work">Limitations &amp; Open Work</h2>
+<ul>
+<li>No live Hugging Face Hub streaming was executed during implementation or tests; all unit, dataset, mixer, and catalog tests run offline on CPU using mocked iterables and local YAML validation.</li>
+<li>Raw column names vary across 136 upstream repos; <code>RlRecordFormatter</code> provides configurable overrides plus common fallback keys, so live runs should inspect a small sample per dataset before long training jobs.</li>
+<li>Inline <code>filter_rows</code> predicates depend on upstream metadata columns being accurate; commercial deployments should still perform legal review on third-party corpora.</li>
+<li><code>RlStreamMixer</code> removes exhausted streams cleanly rather than cycling indefinitely; multi-epoch RL training requires re-iterating the mixer externally.</li>
+<li>Neither default commercial-clean mix enables <code>gated</code> or <code>teacher_tos</code> datasets; opting into them requires explicit config/code overrides.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>

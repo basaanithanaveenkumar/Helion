@@ -1,0 +1,39 @@
+name: rlvr_commercial_clean
+stream_type: rlvr
+seed: 42
+stages:
+  stable:
+  - dataset: dapo_math_17k_processed
+    weight: 0.1
+  - dataset: deepscaler_preview_dataset
+    weight: 0.08
+  - dataset: nemotron_rl_math_openmathreasoning
+    weight: 0.06
+  - dataset: numinamath_tir
+    weight: 0.06
+  - dataset: verifiable_coding_problems_python
+    weight: 0.1
+  - dataset: deepcoder_preview_dataset
+    weight: 0.07
+  - dataset: nemotron_rl_coding_competitive_coding
+    weight: 0.06
+  - dataset: nemotron_cascade_rl_swe
+    weight: 0.05
+  - dataset: nemotron_rl_agentic_function_calling_pivot_v1
+    weight: 0.06
+  - dataset: openagent_toolcall_rlvr_250k
+    weight: 0.06
+  - dataset: nq_hotpotqa_train
+    weight: 0.04
+  - dataset: intellect_3_rl
+    weight: 0.04
+  - dataset: rlvr_ifeval
+    weight: 0.05
+  - dataset: rlvr_gsm_math_if_mixed_constraints
+    weight: 0.05
+  - dataset: nemotron_rl_reasoninggym_v1
+    weight: 0.04
+  - dataset: nemotron_rl_safety_v1
+    weight: 0.05
+  - dataset: nemotron_rl_agentic_indirect_prompt_injection_v1
+    weight: 0.03

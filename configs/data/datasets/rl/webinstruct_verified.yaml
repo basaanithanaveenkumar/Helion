@@ -1,0 +1,15 @@
+# #82 (if_logic_rlvr / clean): Verified short-answer STEM/general Q&A pairs usable directly as RLVR targets
+type: hf_rl
+name: webinstruct_verified
+hf_repo: TIGER-Lab/WebInstruct-verified
+subset: null
+split: train
+domain: instruction_following
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: if_logic_rlvr
+rl_stream_type: rlvr
+filters: {}

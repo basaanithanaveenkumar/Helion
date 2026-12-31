@@ -1,0 +1,15 @@
+# #114 (reward_modeling / clean): 21.4K flagship commercial-clean human preference & multi-attribute RM set
+type: hf_rl
+name: helpsteer2
+hf_repo: nvidia/HelpSteer2
+subset: null
+split: train
+domain: reward_model
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

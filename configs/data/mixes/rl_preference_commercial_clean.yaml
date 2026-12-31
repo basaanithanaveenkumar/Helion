@@ -1,0 +1,33 @@
+name: rl_preference_commercial_clean
+stream_type: preference
+seed: 42
+stages:
+  stable:
+  - dataset: ultrainteract_pair
+    weight: 0.12
+  - dataset: hh_rlhf_helpful_base
+    weight: 0.09
+  - dataset: shp_standard
+    weight: 0.08
+  - dataset: tldr_preference
+    weight: 0.06
+  - dataset: oasst2
+    weight: 0.05
+  - dataset: math_step_dpo_10k
+    weight: 0.05
+  - dataset: helpsteer3
+    weight: 0.12
+  - dataset: helpsteer2
+    weight: 0.08
+  - dataset: nemotron_rlhf_genrm_v1
+    weight: 0.08
+  - dataset: nemotron_cascade_rm_training
+    weight: 0.06
+  - dataset: prm800k
+    weight: 0.06
+  - dataset: aegis_ai_content_safety_dataset_2_0
+    weight: 0.07
+  - dataset: nemotron_safety_guard_dataset_v3
+    weight: 0.05
+  - dataset: nemotron_content_safety_reasoning_dataset
+    weight: 0.03

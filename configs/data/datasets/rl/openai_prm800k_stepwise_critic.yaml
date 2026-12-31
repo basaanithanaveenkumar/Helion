@@ -1,0 +1,15 @@
+# #122 (reward_modeling / clean): 1.09M flattened stepwise critic examples formatted from PRM800K
+type: hf_rl
+name: openai_prm800k_stepwise_critic
+hf_repo: Birchlabs/openai-prm800k-stepwise-critic
+subset: null
+split: train
+domain: reward_model
+license: mit
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

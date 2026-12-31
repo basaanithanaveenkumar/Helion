@@ -1,0 +1,15 @@
+# #60 (agentic_tool_rlvr / clean): Canonical Search-R1 multi-hop retrieval RLVR dataset (NQ + HotpotQA)
+type: hf_rl
+name: nq_hotpotqa_train
+hf_repo: PeterJinGo/nq_hotpotqa_train
+subset: null
+split: train
+domain: agentic
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

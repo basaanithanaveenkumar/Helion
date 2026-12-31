@@ -1,0 +1,15 @@
+# #29 (code_swe_rlvr / clean): ~26K Python algorithmic problems with structured `stdin_stdout` / function test cases
+type: hf_rl
+name: verifiable_coding_problems_python
+hf_repo: open-r1/verifiable-coding-problems-python
+subset: null
+split: train
+domain: code
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

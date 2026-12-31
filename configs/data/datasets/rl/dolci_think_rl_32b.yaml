@@ -1,0 +1,21 @@
+# #80 (if_logic_rlvr / filter_rows): 102K OLMo 3 32B Think hard RLVR mix (30K Math, 30K IF, 21K Code, 21K General)
+type: hf_rl
+name: dolci_think_rl_32b
+hf_repo: allenai/Dolci-Think-RL-32B
+subset: null
+split: train
+domain: instruction_following
+license: odc-by
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: filter_rows
+rl_category: if_logic_rlvr
+rl_stream_type: rlvr
+filters:
+  source_field: source
+  allowed_sources:
+  - math
+  - code
+  - ifeval
+  - general_rlvr

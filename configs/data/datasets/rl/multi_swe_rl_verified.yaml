@@ -1,0 +1,15 @@
+# #33 (code_swe_rlvr / clean): Multi-language SWE RL tasks with verified gold/test patches (ByteDance notice)
+type: hf_rl
+name: multi_swe_rl_verified
+hf_repo: PrimeIntellect/Multi-SWE-RL-Verified
+subset: null
+split: train
+domain: code
+license: cc0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

@@ -1,0 +1,15 @@
+# #105 (preference_dpo / teacher_tos): 2.42K standardized chat-format Argilla math DPO pairs
+type: hf_rl
+name: argilla_math_dpo_standard
+hf_repo: RLHFlow/Argilla-Math-DPO-standard
+subset: null
+split: train
+domain: preference
+license: apache-2.0
+requires_attribution: false
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}

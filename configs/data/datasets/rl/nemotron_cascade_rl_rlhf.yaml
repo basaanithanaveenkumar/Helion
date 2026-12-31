@@ -1,0 +1,15 @@
+# #83 (preference_dpo / clean): 45.9K general helpfulness & alignment RLHF prompts/data
+type: hf_rl
+name: nemotron_cascade_rl_rlhf
+hf_repo: nvidia/Nemotron-Cascade-RL-RLHF
+subset: null
+split: train
+domain: preference
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}

@@ -1,0 +1,15 @@
+# #13 (math_rlvr / clean): Skywork-OR1 math subset normalized for `prime-rl` / `verifiers`
+type: hf_rl
+name: skywork_or1_rl_data_v1_math_prime_rl_format
+hf_repo: PrimeIntellect/Skywork-OR1-RL-Data-v1-math-prime-rl-format
+subset: null
+split: train
+domain: math
+license: mit
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: math_rlvr
+rl_stream_type: rlvr
+filters: {}

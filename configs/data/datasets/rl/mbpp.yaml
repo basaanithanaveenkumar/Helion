@@ -1,0 +1,15 @@
+# #43 (code_swe_rlvr / clean): 974 Python programming tasks with assertion tests for rapid RL loop debugging
+type: hf_rl
+name: mbpp
+hf_repo: google-research-datasets/mbpp
+subset: null
+split: train
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

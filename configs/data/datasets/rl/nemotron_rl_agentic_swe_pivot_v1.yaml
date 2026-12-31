@@ -1,0 +1,15 @@
+# #26 (code_swe_rlvr / clean): 33.8K step-level agentic software engineering RL tasks
+type: hf_rl
+name: nemotron_rl_agentic_swe_pivot_v1
+hf_repo: nvidia/Nemotron-RL-Agentic-SWE-Pivot-v1
+subset: null
+split: train
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

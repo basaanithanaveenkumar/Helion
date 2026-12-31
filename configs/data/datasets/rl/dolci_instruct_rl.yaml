@@ -1,0 +1,22 @@
+# #78 (if_logic_rlvr / filter_rows): OLMo 3 non-thinking RLVR mix (Multi-Subject RLVR, Tulu 3 IF, WildChat)
+type: hf_rl
+name: dolci_instruct_rl
+hf_repo: allenai/Dolci-Instruct-RL
+subset: null
+split: train
+domain: instruction_following
+license: odc-by
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: filter_rows
+rl_category: if_logic_rlvr
+rl_stream_type: rlvr
+filters:
+  source_field: source
+  allowed_sources:
+  - math
+  - code
+  - ifeval
+  - tulu_if
+  - multi_subject_rlvr

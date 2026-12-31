@@ -1,0 +1,15 @@
+# #6 (math_rlvr / clean): 49.6K curated competition math RLVR prompts for AceReason-Nemotron
+type: hf_rl
+name: acereason_math
+hf_repo: nvidia/AceReason-Math
+subset: null
+split: train
+domain: math
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: math_rlvr
+rl_stream_type: rlvr
+filters: {}

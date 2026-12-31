@@ -1,0 +1,15 @@
+# #19 (math_rlvr / clean): 7.47K grade-school arithmetic word problems in native Parquet (`main` config)
+type: hf_rl
+name: gsm8k
+hf_repo: openai/gsm8k
+subset: main
+split: train
+domain: math
+license: mit
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: math_rlvr
+rl_stream_type: rlvr
+filters: {}

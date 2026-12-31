@@ -1,0 +1,15 @@
+# #11 (math_rlvr / gated): Harder companion split for custom sandbox/verifier filtering
+type: hf_rl
+name: big_math_rl_unverified
+hf_repo: SynthLabsAI/Big-Math-RL-UNVERIFIED
+subset: null
+split: train
+domain: math
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: true
+compliance_tier: gated
+rl_category: math_rlvr
+rl_stream_type: rlvr
+filters: {}

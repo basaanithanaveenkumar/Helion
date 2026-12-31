@@ -1,0 +1,15 @@
+# #59 (agentic_tool_rlvr / clean): 1.1K financial tool-calling GRPO queries with exact JSON ground-truth calls
+type: hf_rl
+name: synthetic_financial_tool_calling_grpo_rlvr_1k
+hf_repo: pranavvmurthy26/synthetic-financial-tool-calling-grpo-rlvr-1k
+subset: null
+split: train
+domain: agentic
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

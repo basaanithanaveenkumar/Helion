@@ -1,0 +1,15 @@
+# #125 (reward_modeling / teacher_tos): 100K rubric-based absolute scoring & critique pairs for LLM-as-a-Judge
+type: hf_rl
+name: feedback_collection
+hf_repo: prometheus-eval/Feedback-Collection
+subset: null
+split: train
+domain: reward_model
+license: apache-2.0
+requires_attribution: false
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

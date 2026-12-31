@@ -1,0 +1,15 @@
+# #45 (agentic_tool_rlvr / clean): 97K multi-turn conversational tool-calling RL tasks
+type: hf_rl
+name: nemotron_rl_agentic_conversational_tool_use_pivot_v1
+hf_repo: nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Pivot-v1
+subset: null
+split: train
+domain: agentic
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

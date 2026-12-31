@@ -1,0 +1,15 @@
+# #22 (math_rlvr / clean): 72K Tool-Integrated Reasoning (Python sandbox) verifiable math problems
+type: hf_rl
+name: numinamath_tir
+hf_repo: AI-MO/NuminaMath-TIR
+subset: null
+split: train
+domain: math
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: math_rlvr
+rl_stream_type: rlvr
+filters: {}

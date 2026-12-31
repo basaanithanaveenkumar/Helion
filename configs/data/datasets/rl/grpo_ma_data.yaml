@@ -1,0 +1,15 @@
+# #62 (agentic_tool_rlvr / clean): Multi-answer / multi-agent GRPO RLVR training corpus
+type: hf_rl
+name: grpo_ma_data
+hf_repo: whcpumpkin/GRPO-MA-data
+subset: null
+split: train
+domain: agentic
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

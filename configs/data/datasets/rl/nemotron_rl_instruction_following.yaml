@@ -1,0 +1,15 @@
+# #63 (if_logic_rlvr / clean): 46.4K verifiable instruction-following RL environment
+type: hf_rl
+name: nemotron_rl_instruction_following
+hf_repo: nvidia/Nemotron-RL-instruction_following
+subset: null
+split: train
+domain: instruction_following
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: if_logic_rlvr
+rl_stream_type: rlvr
+filters: {}
