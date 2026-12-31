@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reinforcement Pre-Training (RPT): Next-Token Reasoning with Byte-Boundary Verification · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rpt_next_token_reasoning.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Reinforcement Pre-Training (RPT): Next-Token Reasoning with Byte-Boundary Verification</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Reinforcement Pre-Training (RPT): Next-Token Reasoning with Byte-Boundary Verification" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#tiny-worked-example">Tiny Worked Example</a></li><li><a href="#key-implementation-snippets">Key Implementation Snippets</a></li><li><a href="#verification-honest-limits">Verification &amp; Honest Limits</a></li></ol></nav>
+      <p><img src="../../assets/blog/rpt_next_token_reasoning_diagram.jpg" alt="Reinforcement Pre-Training (RPT) pipeline diagram in Helion Solar style showing the 7-step flow from raw text corpus through proxy top-16 entropy filtering, Table 10 prompt formatting, G=8 on-policy rollouts, byte-boundary prefix matching reward, dynamic zero-variance group filtering, and GRPO update, branching into Table 9 pattern probing and Eq. 5 scaling-law fitting." loading="lazy"></p>
+<p><em>Notice how every stage sits on a single verifiable loop: the proxy entropy filter skips trivial tokens before spending rollout compute, the byte-boundary reward replaces human labels with exact pretraining text, and the dynamic filter drops zero-variance groups after step 500 so GRPO updates only informative gradients.</em></p>
+<h2 id="why">Why</h2>
+<p>Standard <strong>Next-Token Prediction (NTP)</strong> trains a language model to imitate the next token in one forward pass. When a token is easy (like predicting <code>&quot;of&quot;</code> after <code>&quot;United States&quot;</code>), one pass is plenty. When a token is hard (like deciding the next step in a math proof or a subtle fact), a single forward pass has to guess immediately without thinking first.</p>
+<p><strong>Reinforcement Learning with Verifiable Rewards (RLVR)</strong> solves that for curated question-answer datasets, where a checker verifies the final answer. The catch is that RLVR usually needs labeled problems, which run out quickly compared to trillions of raw pretraining tokens.</p>
+<p><strong>Reinforcement Pre-Training (RPT)</strong> (<code>arXiv:2506.08007v1</code>, Dong et al., Microsoft Research, June 2025) bridges the two: it turns raw pretraining text itself into a <strong>Reinforcement Learning (RL)</strong> environment with verifiable rewards. The model is asked to think inside <code>&lt;think&gt;...&lt;/think&gt;</code> tags, predict the next token(s) inside <code>\boxed{...}</code>, and receive a binary reward if its prediction matches the true continuation along a valid token boundary.</p>
+<h2 id="what">What</h2>
+<p>This change adds the modular Helion RPT subsystem (zero new dependencies, zero edits to base model weights or pretrain configs):</p>
+<ul>
+<li><code>RptConfig</code> (<code>StrictModel</code> with Table 5 defaults and bool-rejecting numeric validators)</li>
+<li><code>RptPromptFormatter</code> (Appendix D Table 10 templates <code>v0</code>–<code>v6</code> and balanced-brace <code>\boxed{...}</code> parser)</li>
+<li><code>PrefixMatchReward</code> (Eq. 3 byte-boundary prefix matching plus <code>first_token</code>, <code>dense</code>, and <code>conditional_dense</code>)</li>
+<li><code>ProxyEntropyFilter</code> (safe <strong>32-bit Floating-Point (FP32)</strong> top-16 Shannon entropy filter and easy/medium/hard splits)</li>
+<li><code>DynamicSamplingFilter</code> (<strong>Decoupled Clip and Dynamic Sampling Policy Optimization (DAPO)</strong>-style zero-variance group filter gated at <code>step &gt;= 500</code>)</li>
+<li><code>RptStep</code> (on-policy <strong>Group Relative Policy Optimization (GRPO)</strong> step reusing <code>GrpoLoss</code>, optional entropy bonus, safe skip when all groups are dropped)</li>
+<li><code>RptPatternAnalyzer</code> (Table 9 reasoning-pattern probe across 6 categories)</li>
+<li><code>RptScalingLawFitter</code> (Eq. 5 pure-PyTorch fitter for $P(C) = A / C^\alpha + P^*$)</li>
+<li><code>RptTelemetryMetric</code> (<code>@METRICS.register(&quot;rpt_telemetry&quot;)</code>, outputting <code>rpt/*</code> diagnostics and returning <code>{}</code> when absent)</li>
+<li><code>configs/training/rlp/helion_7b_rpt_next_token_reasoning.yaml</code> (continual/mid-training config targeting <code>helion_7b/dense_looped_k1_8</code>)</li>
+</ul>
+<p><strong>Headline verification (CPU unit tests only):</strong> <strong>81 / 81</strong> new blind unit tests pass in <strong>1.51s</strong>. A full 7B RPT training run has <strong>not</strong> been executed yet.</p>
+<h2 id="tiny-worked-example">Tiny Worked Example</h2>
+<h3>1. Byte-Boundary Prefix Matching (Eq. 3)</h3>
+<p>Suppose the ground-truth continuation tokens from a <strong>Byte-Pair Encoding (BPE)</strong> tokenizer are:</p>
+<pre><code>gt_tokens = [&quot;inter&quot;, &quot;national&quot;]</code></pre>
+<p>In <strong>8-bit Unicode Transformation Format (UTF-8)</strong> bytes:</p>
+<ul>
+<li><code>&quot;inter&quot;</code> has length 5</li>
+<li><code>&quot;national&quot;</code> has length 8</li>
+<li>Concatenated bytes: <code>b&quot;international&quot;</code> (length 13)</li>
+<li>Valid cumulative token byte-boundary set: <code>L_gt = {5, 13}</code></li>
+</ul>
+<table><thead><tr><th>Model prediction</th><th>Prefix of <code>b&quot;international&quot;</code>?</th><th>Byte length in <code>{5, 13}</code>?</th><th><code>prefix_match</code></th><th><code>dense</code></th><th><code>conditional_dense</code></th></tr></thead><tbody>
+<tr><td><code>&quot;inter&quot;</code></td><td>Yes</td><td>Yes (<code>5</code>)</td><td><strong>1.0</strong></td><td><code>5/13</code></td><td><code>5/13</code></td></tr>
+<tr><td><code>&quot;international&quot;</code></td><td>Yes</td><td>Yes (<code>13</code>)</td><td><strong>1.0</strong></td><td><code>1.0</code></td><td><code>1.0</code></td></tr>
+<tr><td><code>&quot;int&quot;</code> (mid-token!)</td><td>Yes</td><td><strong>No</strong> (<code>3</code>)</td><td><strong>0.0</strong></td><td><code>3/13</code></td><td><strong>0.0</strong></td></tr>
+<tr><td><code>&quot;interx&quot;</code></td><td><strong>No</strong></td><td>No</td><td><strong>0.0</strong></td><td><code>5/13</code></td><td><strong>0.0</strong></td></tr>
+</tbody></table>
+<p>The byte-boundary check stops the model from gaming the reward by predicting a single trivial letter like <code>&quot;i&quot;</code>.</p>
+<h3>2. Balanced-Brace <code>\boxed{...}</code> Extraction</h3>
+<p>A naive regex like <code>r&quot;\\boxed\{([^}]*)\}&quot;</code> breaks on math expressions such as <code>\boxed{\frac{1}{2}}</code>, returning only <code>\frac{1</code>. Helion tracks brace depth explicitly and reads only after the last <code>&lt;/think&gt;</code> tag:</p>
+<ul>
+<li>Input: <code>&lt;think&gt;draft \boxed{wrong}&lt;/think&gt; final \boxed{\frac{1}{2}}</code></li>
+<li>Output: <code>(&quot;\\frac{1}{2}&quot;, True)</code></li>
+</ul>
+<h3>3. Dynamic Zero-Variance Group Filter</h3>
+<p>When all $G = 8$ rollouts in a group get the exact same reward (all <code>1.0</code> or all <code>0.0</code>), the GRPO advantage <code>(r - mean) / (std + eps)</code> is zero, so the group carries no policy-gradient signal. Before <code>step = 500</code>, <code>DynamicSamplingFilter</code> stays inactive and keeps every group. From <code>step &gt;= 500</code>, any group with <code>max(r) - min(r) &lt;= 1e-8</code> is dropped; if an entire batch is dropped, <code>RptStep</code> skips <code>backward()</code> and <code>optimizer.step()</code> and reports <code>rpt_skipped_step = 1.0</code>.</p>
+<h2 id="key-implementation-snippets">Key Implementation Snippets</h2>
+<p>Verbatim balanced-brace reader from <code>src/helion/rl/policies/rpt_prompt_formatter.py</code>:</p>
+<pre><code>def _extract_balanced_after(text: str, start_idx: int) -&gt; tuple[str | None, int]:
+    &quot;&quot;&quot;Read balanced braces starting at ``start_idx`` right after ``\\boxed{``.&quot;&quot;&quot;
+    depth = 1
+    idx = start_idx
+    length = len(text)
+    while idx &lt; length and depth &gt; 0:
+        char = text[idx]
+        if char == &quot;{&quot;:
+            depth += 1
+        elif char == &quot;}&quot;:
+            depth -= 1
+        idx += 1
+    if depth != 0:
+        return None, length
+    return text[start_idx : idx - 1], idx</code></pre>
+<p>Verbatim safe FP32 top-<code>k</code> Shannon entropy calculation from <code>src/helion/rl/policies/proxy_entropy_filter.py</code> (<strong>Kullback-Leibler (KL)</strong> penalty defaults to <code>0.0</code> in Table 5):</p>
+<pre><code>        # Step 1: cast to float32 and keep the top-k candidate logits per position.
+        k = min(self.top_k, logits.shape[-1])
+        logits_fp32 = logits.float()  # (B, T, V)
+        topk_vals, _ = torch.topk(logits_fp32, k=k, dim=-1)  # (B, T, k)
+        # Step 2: compute normalized log-probs and safe Shannon entropy (avoid 0 * -inf NaN).
+        log_probs = F.log_softmax(topk_vals, dim=-1)  # (B, T, k)
+        probs = log_probs.exp()  # (B, T, k)
+        safe_lp = torch.where(probs &gt; 0, log_probs, log_probs.new_zeros(()))  # (B, T, k)
+        entropies = -(probs * safe_lp).sum(dim=-1)  # (B, T)</code></pre>
+<p>Notice the <code>torch.where(probs &gt; 0, log_probs, log_probs.new_zeros(()))</code> guard before <code>probs <em> safe_lp</code>: it prevents <code>0 </em> -inf = NaN</code> in both the forward pass and the backward pass when logits contain <code>-inf</code>.</p>
+<h2 id="verification-honest-limits">Verification &amp; Honest Limits</h2>
+<table><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody>
+<tr><td>Targeted blind RPT unit tests (<code>pytest</code>)</td><td><strong>81 passed in 1.51s</strong></td></tr>
+<tr><td>New dependencies added</td><td><strong>0</strong> (pure PyTorch + stdlib <code>math</code>)</td></tr>
+<tr><td>Existing base model / pretrain checkpoint keys changed</td><td><strong>0</strong></td></tr>
+<tr><td>Live 7B RPT rollout + GRPO run</td><td><strong>Not yet executed</strong></td></tr>
+</tbody></table>
+<p><strong>What is still open:</strong></p>
+<ul>
+<li>End-to-end <strong>Graphics Processing Unit (GPU)</strong> rollout generation wiring (connecting the Helion KV-cache/inference loop to <code>RptStep</code> and a real corpus stream) is not part of this foundational module PR.</li>
+<li><code>RptScalingLawFitter</code> uses pure PyTorch grid-search plus Adam variable projection on synthetic or logged curves; real scaling-law exponents for Helion 7B remain unmeasured until an RPT run completes.</li>
+<li><code>RptPatternAnalyzer</code> uses Table 9 keyword matching, which is transparent and fast but can miss implicit paraphrases of reflection or deduction.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../rolling_token_cache_and_pico_tokens/">← Bounded Rolling Token Cache &amp; Pi-Co (512M) Token</a><a href="../section9_muon_and_colab/">Section 9 Config-Driven Nodes, Muon Optimizer, G →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
