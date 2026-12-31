@@ -1,0 +1,68 @@
+# Helion 7B RLP (Information-Gain + Lagged EMA No-Think Teacher) Mid-Training Config.
+#
+# IMPORTANT: RLP continual/mid-training MUST initialize from a trained base checkpoint
+# (set `stages.rlp_midtrain.init_from` below) — do NOT launch from step-0 random weights.
+# All RLP telemetry is logged through the registered `rlp_telemetry` diagnostic metric.
+pipeline:
+  generate: {enabled: false}
+  preprocess: {after: [generate]}
+  rlp_midtrain: {after: [preprocess]}
+  evaluate: {after: [rlp_midtrain]}
+logging: default
+output_root: outputs/runs/rlp/helion_7b_dense_looped_k1_8_rlp_midtrain
+seed: 42
+stages:
+  rlp_midtrain:
+    model: helion_7b/dense_looped_k1_8
+    model_config: configs/models/helion_7b/dense_looped_k1_8.yaml
+    data: midtrain
+    processing: pretrain
+    metrics: [pretrain]
+    init_from: outputs/runs/pretrain/helion_7b_dense_looped_k1_8_fp8_rtx6000/checkpoints/latest
+rlp:
+  group_size: 8
+  num_positions: 16
+  position_sampler: entropy_top_k
+  entropy_top_frac: 0.2
+  max_thought_tokens: 128
+  min_thought_tokens: 1
+  dynamic_budget: false
+  min_budget_tokens: 32
+  lookahead_k: 1
+  teacher_mode: ema
+  ema_tau: 0.999
+  advantage_mode: unbiased
+  clip_eps_low: 0.2
+  clip_eps_high: 0.28
+  kl_coeff: 0.0
+  lambda_ntp: 0.1
+  truncation_penalty: 0.0
+  temperature: 0.8
+  grad_clip_norm: 1.0
+  seed: 42
+  think_start_id: null  # Resolved from SpecialTokens(vocab_size).id_of("<think>")
+  think_end_id: null    # Resolved from SpecialTokens(vocab_size).id_of("</think>")
+training:
+  precision: bf16
+  pure_bf16: false
+  flash_attention: auto
+  optimizer:
+    type: adamw
+    lr: 1.0e-5
+    weight_decay: 0.01
+  grad_clip_norm: 1.0
+  seq_len: 4096
+  batch_size: 1
+  seed: 42
+  tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
+  metrics:
+    enabled:
+      - rlp_telemetry
+    log_console:
+      - rlp_telemetry
+    log_tensorboard:
+      - rlp_telemetry
+evaluation:
+  probe: rlp_thought_swap_probe
+  min_gain: 0.0
+  max_ppl_ratio: 2.0
