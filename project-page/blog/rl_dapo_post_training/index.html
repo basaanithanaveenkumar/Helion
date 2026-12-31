@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DAPO in Helion: Decoupled Clip and Dynamic Sampling Policy Optimization · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rl_dapo_post_training.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>DAPO in Helion: Decoupled Clip and Dynamic Sampling Policy Optimization</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="DAPO in Helion: Decoupled Clip and Dynamic Sampling Policy Optimization" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#worked-example-from-scratch">Worked Example From Scratch</a></li><li><a href="#core-implementation">Core Implementation</a></li><li><a href="#live-cpu-sample-model-run">Live CPU Sample-Model Run</a></li><li><a href="#interactive-tutorial-notebook">Interactive Tutorial Notebook</a></li><li><a href="#honest-limits-what-is-still-open">Honest Limits &amp; What Is Still Open</a></li></ol></nav>
+      <p><img src="../../assets/blog/rl_dapo_diagram.jpg" alt="DAPO: 4 Fixes Over Vanilla GRPO" loading="lazy"></p>
+<p><em>Figure 1. Overview of the four targeted fixes DAPO applies on top of vanilla Group Relative Policy Optimization (GRPO): Soft Overlong Shaping (Eq. 13), Dynamic Sampling, Clip-Higher, and Token-Level Loss (Eq. 8).</em></p>
+<h2 id="why">Why</h2>
+<p>Training a large language model (LLM) to solve verifiable reasoning tasks—such as math proofs or unit-tested code—often uses <strong>Reinforcement Learning with Verifiable Rewards (RLVR)</strong> via <strong>Group Relative Policy Optimization (GRPO)</strong>. Unlike standard cross-entropy pretraining, where every next token has a ground-truth label, GRPO samples a group of <code>G</code> candidate answers (<strong>rollouts</strong>) per prompt, scores each answer with a verifier (<strong>reward</strong>), and nudges the model (<strong>policy</strong>) toward answers that beat the group average.</p>
+<p>In practice, vanilla GRPO hits four failure modes:</p>
+<ol>
+<li><strong>Entropy collapse.</strong> Symmetric probability-ratio clipping <code>[0.80, 1.20]</code> caps upside moves on rare, high-value reasoning tokens just as tightly as downside moves, causing the policy to stop exploring too early.</li>
+<li><strong>Dead batches.</strong> When every rollout in a prompt group fails (<code>[0, 0, 0, 0]</code>) or passes (<code>[1, 1, 1, 1]</code>), reward variance is zero, advantages collapse to <code>0</code>, and the optimizer step wastes compute.</li>
+<li><strong>Length bias.</strong> Averaging loss <em>per sequence</em> gives short wrong answers a larger per-token gradient than long multi-step reasoning chains.</li>
+<li><strong>Truncation cliffs.</strong> Assigning a sharp cliff penalty at <code>max_len</code> punishes near-complete reasoning chains that barely exceeded the token budget.</li>
+</ol>
+<h2 id="what">What</h2>
+<p>Helion now implements <strong>DAPO (Decoupled Clip and Dynamic Sampling Policy Optimization, Yu et al., 2025, <code>arXiv:2503.14476</code>)</strong> as a modular, tested post-training package under <code>src/helion/rl/</code> with:</p>
+<ul>
+<li><code>DapoConfig</code> (<code>StrictModel</code> with boolean rejection and cross-field validation),</li>
+<li><code>OverlongRewardShaper</code> (DAPO Eq. 13 smooth linear buffer penalty),</li>
+<li><code>DapoDynamicSampler</code> (drops zero-variance prompt groups and reports <code>zero_var_frac</code>),</li>
+<li><code>DapoLoss</code> (decoupled Clip-Higher <code>[1 - clip_eps_low, 1 + clip_eps_high]</code>, token-level Eq. 8 averaging, optional sequence-level ablation, and optional unbiased Schulman k3 Kullback–Leibler (KL) divergence penalty),</li>
+<li><code>DapoStep</code> (orchestrates shaping, filtering, safe zero-group step skipping, clipping, and optimizer step),</li>
+<li><code>DapoTelemetryMetric</code> (registered as <code>dapo_telemetry</code> in <code>METRICS</code>, emitting <code>dapo/*</code> keys only when active),</li>
+<li><code>configs/training/rl/helion_7b_dapo.yaml</code> (referencing <code>configs/models/helion_7b/dense_looped_k1_8.yaml</code>), and</li>
+<li>an interactive beginner-friendly notebook with a live CPU sample model, diagram, and looping animation.</li>
+</ul>
+<p><strong>Headline CPU sample-model result:</strong> On a tiny <code>19,980</code>-parameter GRU policy solving verifiable modulo-10 addition (<code>a + b mod 10</code>), 30 live <code>DapoStep</code> updates finished in <strong><code>0.08 s</code></strong> on CPU and lifted mean exact-match reward from <strong><code>0.042</code> (step 1) → <code>0.667</code> (step 30)</strong> with <code>0</code> errors across 58 unit tests.</p>
+<p><img src="../../assets/blog/rl_dapo_animation.gif" alt="Helion DAPO Looping Animation" loading="lazy"></p>
+<p><em>Figure 2. Looping animation showing how (1) Clip-Higher expands the upper ratio bound from <code>1.20</code> to <code>1.28</code>, (2) Dynamic Sampling drops zero-variance <code>0/G</code> and <code>G/G</code> prompt groups while keeping mixed groups, and (3) Soft Overlong Shaping ramps smoothly from <code>0</code> to <code>-penalty</code> across <code>(L_max - L_cache, L_max]</code>.</em></p>
+<h2 id="worked-example-from-scratch">Worked Example From Scratch</h2>
+<p>Suppose we sample <code>G = 4</code> rollouts for <code>N = 3</code> prompts with <code>L_max = 16</code>, <code>L_cache = 4</code>, and <code>penalty_factor = 1.0</code> (so the buffer starts at <code>16 - 4 = 12</code>):</p>
+<ul>
+<li><strong>Prompt 0</strong> has rewards <code>[0, 0, 0, 0]</code> and lengths <code>[8, 10, 9, 11]</code> → zero variance → <strong>dropped (<code>dropped_all_fail = 1</code>)</strong>.</li>
+<li><strong>Prompt 1</strong> has rewards <code>[1, 1, 1, 1]</code> and lengths <code>[7, 8, 6, 9]</code> → zero variance → <strong>dropped (<code>dropped_all_pass = 1</code>)</strong>.</li>
+<li><strong>Prompt 2</strong> has rewards <code>[1, 0, 1, 0]</code> and lengths <code>[8, 10, 14, 18]</code>:</li>
+<li><code>len = 8 &lt;= 12</code>: penalty <code>0.0</code> (shaped reward <code>1.0</code>).</li>
+<li><code>len = 10 &lt;= 12</code>: penalty <code>0.0</code> (shaped reward <code>0.0</code>).</li>
+<li><code>len = 14</code> (midpoint of <code>(12, 16]</code>): penalty <code>-(14 - 12) / 4 = -0.5</code> (shaped reward <code>0.5</code>).</li>
+<li><code>len = 18 &gt; 16</code> (truncated): capped penalty <code>-1.0</code> (shaped reward <code>-1.0</code>).</li>
+<li>Mixed rewards → <strong>kept (<code>kept_indices = [2]</code>, <code>zero_var_frac = 0.667</code>)</strong>.</li>
+</ul>
+<p>On that kept group with unequal rollout lengths <code>[4, 2, 5, 6]</code> and a good token ratio pushed to <code>1.25</code>:</p>
+<table><thead><tr><th>Loss Variant</th><th>Clip Bounds</th><th>Reduction</th><th>Measured Loss</th></tr></thead><tbody>
+<tr><td><code>GrpoLoss</code> (vanilla)</td><td><code>[0.80, 1.20]</code></td><td>Token-level</td><td><code>+0.07358</code></td></tr>
+<tr><td><code>DapoLoss</code> (ablation)</td><td><code>[0.80, 1.28]</code></td><td>Sequence-level</td><td><code>-0.07395</code></td></tr>
+<tr><td><code>DapoLoss</code> (default)</td><td><code>[0.80, 1.28]</code></td><td>Token-level (Eq. 8)</td><td><code>+0.05966</code></td></tr>
+</tbody></table>
+<p>Because <code>1.25</code> stays below <code>1.28</code> without clipping, <code>DapoLoss</code> yields a lower (better) objective than vanilla <code>GrpoLoss</code> (<code>+0.05966</code> vs <code>+0.07358</code>) while preserving equal gradient weight per valid token.</p>
+<h2 id="core-implementation">Core Implementation</h2>
+<h3>Decoupled Clip-Higher &amp; Token-Level Loss (<code>DapoLoss</code>)</h3>
+<pre><code># Step 1: compute detached group-relative advantages.
+advantages = self.compute_advantages(rewards).detach().unsqueeze(-1)  # (..., 1)
+# Step 2: compute decoupled Clip-Higher policy ratio surrogate.
+log_ratio = log_probs - old_log_probs  # (..., T)
+ratio = torch.exp(log_ratio.clamp(-10.0, 10.0))  # (..., T)
+low_bound = 1.0 - self.clip_eps_low
+high_bound = 1.0 + self.clip_eps_high
+clipped = ratio.clamp(low_bound, high_bound)  # (..., T)
+pg_loss = -torch.minimum(ratio * advantages, clipped * advantages)  # (..., T)</code></pre>
+<h3>Smooth Overlong Penalty (<code>OverlongRewardShaper</code>)</h3>
+<pre><code>buffer_start = float(self.max_len - self.buffer_len)
+excess = lengths_f - buffer_start  # (...)
+ramp = -(excess / float(self.buffer_len)) * self.penalty_factor  # (...)
+# Clamp penalty into [-penalty_factor, 0]: 0 below buffer, linear inside, capped beyond max_len.
+penalties = ramp.clamp(min=-self.penalty_factor, max=0.0)  # (...)
+shaped_rewards = rewards + penalties  # (...)</code></pre>
+<h2 id="live-cpu-sample-model-run">Live CPU Sample-Model Run</h2>
+<p><img src="../../assets/blog/rl_dapo_summary.png" alt="Helion DAPO Tiny Arithmetic LM Summary" loading="lazy"></p>
+<p><em>Figure 3. Thirty live <code>DapoStep</code> updates on a <code>19,980</code>-parameter GRU policy trained on CPU (<code>0.08 s</code> total). Exact-match reward climbs from <code>0.042</code> to <code>0.667</code> while Dynamic Sampling automatically drops occasional zero-variance groups (<code>dapo/zero_var_frac = 0.0167</code>).</em></p>
+<table><thead><tr><th>Metric (<code>DapoTelemetryMetric</code>)</th><th>Mean Over 30 Steps</th></tr></thead><tbody>
+<tr><td><code>dapo/mean_reward</code> (shaped)</td><td><code>0.3719</code></td></tr>
+<tr><td><code>dapo/zero_var_frac</code></td><td><code>0.0167</code></td></tr>
+<tr><td><code>dapo/overlong_penalty_mean</code></td><td><code>-0.1288</code></td></tr>
+<tr><td><code>dapo/kept_groups</code></td><td><code>5.90</code> / <code>6</code></td></tr>
+<tr><td><code>dapo/skipped_step</code></td><td><code>0.0</code></td></tr>
+</tbody></table>
+<h2 id="interactive-tutorial-notebook">Interactive Tutorial Notebook</h2>
+<p>Run the full walkthrough step by step (including the plain-English RL primer, side-by-side GRPO vs DAPO comparison, live tiny-LM training loop, and animation generator):</p>
+<ul>
+<li><a href="../../notebooks/rl/dapo_tutorial.ipynb"><code>notebooks/rl/dapo_tutorial.ipynb</code></a></li>
+</ul>
+<h2 id="honest-limits-what-is-still-open">Honest Limits &amp; What Is Still Open</h2>
+<ul>
+<li><strong>No 7B GPU benchmark yet.</strong> The measured numbers above are from a CPU-only <code>19,980</code>-parameter toy arithmetic policy verifying algorithmic correctness and telemetry wiring.</li>
+<li><strong>On-policy <code>old_log_probs == log_probs</code> in the toy loop.</strong> Because the notebook performs one optimizer step per sampled batch, the probability ratio starts at <code>1.0</code> (<code>clip_high_frac = 0.0</code>); multi-epoch mini-batch PPO updates will exercise clipping actively.</li>
+<li><strong>Checkpoint requirement for 7B runs.</strong> <code>configs/training/rl/helion_7b_dapo.yaml</code> intentionally sets <code>init_from: null</code> so real RL runs fail loudly unless pointed at a pretrained/midtrained checkpoint.</li>
+<li><strong>DAPO uses <code>kl_coeff = 0.0</code> by default.</strong> Enabling a reference KL penalty requires passing <code>ref_log_probs</code> explicitly from a frozen reference model.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

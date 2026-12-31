@@ -3,6 +3,7 @@
 from helion.metrics.diagnostics.activation_stats import ActivationStats
 from helion.metrics.diagnostics.attention_logit_max import AttentionLogitMax
 from helion.metrics.diagnostics.clip_fraction import ClipFraction
+from helion.metrics.diagnostics.dapo_telemetry_metric import DapoTelemetryMetric
 from helion.metrics.diagnostics.domain_mix import DomainMix
 from helion.metrics.diagnostics.expected_loop_depth import ExpectedLoopDepth
 from helion.metrics.diagnostics.expert_load import ExpertLoad
@@ -20,6 +21,7 @@ __all__ = [
     "ActivationStats",
     "AttentionLogitMax",
     "ClipFraction",
+    "DapoTelemetryMetric",
     "DomainMix",
     "ExpectedLoopDepth",
     "ExpertLoad",
