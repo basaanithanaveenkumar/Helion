@@ -485,8 +485,9 @@ def test_7b_stage2_elr_looped_moe_training_yaml() -> None:
     assert cfg.schedule is not None
     assert cfg.schedule["warmup_steps"] == 800
     assert cfg.save_every_steps == 500
-    assert cfg.batch_size == 1
-    assert cfg.grad_accum_steps == 8
+    assert cfg.batch_size == 2
+    assert cfg.grad_accum_steps == 4
+    assert cfg.checkpoint_every_n_layers == 7
 
 
 def _tiny_attachable_trunk() -> GraphModule:

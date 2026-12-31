@@ -390,3 +390,152 @@ def test_elr_default_low_rank_256_and_7b_configs_and_route_replay_validation() -
     _, moe_spec, _ = SequentialModelExpander().expand(moe_7b)
     assert moe_spec["nodes"]["core"]["low_rank"] == 256
     assert moe_spec["nodes"]["core"]["route_replay"] is True
+
+
+def _make_nonzero_elr_runner(
+    *, model_dim: int = 16, d_cond: int = 8, entry_shift: bool = True,
+    truncated_bptt_steps: int | None = None, seed: int = 21,
+) -> ElrLoopRunner:
+    """Build an ElrLoopRunner with non-zero ELR wrapper weights so all grads are active."""
+    class _LinearBlock(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.proj = torch.nn.Linear(model_dim, model_dim)
+            self.use_gradient_checkpointing = False
+
+        def forward(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+            return {"tokens": torch.tanh(self.proj(tokens))}
+
+    torch.manual_seed(seed)
+    runner = ElrLoopRunner(
+        _LinearBlock(), model_dim=model_dim, num_loops=4, max_loops=4, d_cond=d_cond,
+        entry_shift=entry_shift, truncated_bptt_steps=truncated_bptt_steps,
+    )
+    with torch.no_grad():
+        for mod in (runner.entry_modulation, runner.adaptive_delta):
+            for p in mod.parameters():
+                p.normal_(mean=0.0, std=0.1)
+    return runner
+
+
+@pytest.mark.parametrize("num_loops", [1, 4])
+@pytest.mark.parametrize("tbptt", [None, 2])
+@pytest.mark.parametrize("use_bf16_autocast", [False, True])
+def test_elr_wrapper_checkpointing_matches_uncheckpointed_parity(
+    num_loops: int, tbptt: int | None, use_bf16_autocast: bool
+) -> None:
+    """Checkpointed entry_modulation + adaptive_delta match uncheckpointed outputs and grads."""
+    if num_loops == 1 and tbptt is not None:
+        return
+    runner = _make_nonzero_elr_runner(entry_shift=True, truncated_bptt_steps=tbptt)
+    torch.manual_seed(33)
+    x_base = torch.randn(2, 6, 16)
+    runner.train()
+
+    ctx = (
+        torch.autocast("cpu", dtype=torch.bfloat16)
+        if use_bf16_autocast
+        else torch.autocast("cpu", enabled=False)
+    )
+    runner.block.use_gradient_checkpointing = False  # type: ignore[assignment]
+    x_plain = x_base.clone().requires_grad_(True)
+    with ctx:
+        out_plain = runner(tokens=x_plain, num_loops=num_loops)["tokens"]
+        loss_plain = out_plain.float().pow(2).mean()
+    loss_plain.backward()
+    grads_plain = {
+        n: p.grad.detach().clone() for n, p in runner.named_parameters() if p.grad is not None
+    }
+    x_grad_plain = x_plain.grad.detach().clone() if x_plain.grad is not None else None
+
+    runner.zero_grad(set_to_none=True)
+    runner.block.use_gradient_checkpointing = True  # type: ignore[assignment]
+    x_ckpt = x_base.clone().requires_grad_(True)
+    with ctx:
+        out_ckpt = runner(tokens=x_ckpt, num_loops=num_loops)["tokens"]
+        loss_ckpt = out_ckpt.float().pow(2).mean()
+    loss_ckpt.backward()
+    grads_ckpt = {
+        n: p.grad.detach().clone() for n, p in runner.named_parameters() if p.grad is not None
+    }
+    x_grad_ckpt = x_ckpt.grad.detach().clone() if x_ckpt.grad is not None else None
+
+    tol = 1e-2 if use_bf16_autocast else 1e-5
+    torch.testing.assert_close(out_ckpt, out_plain, atol=tol, rtol=tol)
+    assert set(grads_ckpt.keys()) == set(grads_plain.keys())
+    if num_loops == 4:
+        for prefix in ("entry_modulation.", "adaptive_delta.", "loop_conditioner.", "block."):
+            matched = [n for n in grads_ckpt if n.startswith(prefix)]
+            assert matched, f"Missing grads for {prefix}"
+            assert any(grads_ckpt[n].abs().sum().item() > 0.0 for n in matched), prefix
+    for name in grads_plain:
+        torch.testing.assert_close(grads_ckpt[name], grads_plain[name], atol=tol, rtol=tol)
+    assert x_grad_plain is not None and x_grad_ckpt is not None
+    torch.testing.assert_close(x_grad_ckpt, x_grad_plain, atol=tol, rtol=tol)
+
+
+def test_elr_wrapper_checkpointing_reduces_saved_tensor_bytes() -> None:
+    """Checkpointing entry_modulation + adaptive_delta discards loop intermediates across k=4."""
+    class _IdentityBlock(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.use_gradient_checkpointing = False
+
+        def forward(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+            return {"tokens": tokens}
+
+    torch.manual_seed(41)
+    runner = ElrLoopRunner(
+        _IdentityBlock(), model_dim=32, num_loops=4, max_loops=4, d_cond=16, entry_shift=True
+    )
+    with torch.no_grad():
+        for mod in (runner.entry_modulation, runner.adaptive_delta):
+            for p in mod.parameters():
+                p.normal_(mean=0.0, std=0.1)
+    x = torch.randn(2, 16, 32, requires_grad=True)
+    runner.train()
+
+    def _measure_saved_bytes(use_ckpt: bool) -> int:
+        runner.zero_grad(set_to_none=True)
+        runner.block.use_gradient_checkpointing = use_ckpt  # type: ignore[assignment]
+        seen_ids: set[int] = set()
+        total_bytes = 0
+
+        def _pack(t: torch.Tensor) -> torch.Tensor:
+            nonlocal total_bytes
+            key = t.untyped_storage().data_ptr()
+            if key not in seen_ids:
+                seen_ids.add(key)
+                total_bytes += t.numel() * t.element_size()
+            return t
+
+        with torch.autograd.graph.saved_tensors_hooks(_pack, lambda t: t):
+            out = runner(tokens=x.detach().clone().requires_grad_(True), num_loops=4)["tokens"]
+        out.pow(2).mean().backward()
+        return total_bytes
+
+    plain_bytes = _measure_saved_bytes(False)
+    ckpt_bytes = _measure_saved_bytes(True)
+    # Identity block saves nothing itself, so all savings come strictly from discarding
+    # entry_modulation (s_tilde, fp32 RMS, normed) and adaptive_delta (beta_raw, beta, delta).
+    assert ckpt_bytes < plain_bytes
+
+
+def test_elr_wrapper_checkpointing_records_exact_loop_diagnostics() -> None:
+    """GraphDiagnostics.record_loop_state records k (not 2*k) entries across fwd+bwd."""
+    from helion.core.nodes.graph_diagnostics import GraphDiagnostics
+
+    runner = _make_nonzero_elr_runner(entry_shift=True)
+    diag = GraphDiagnostics(collect_diagnostics=True)
+    runner._diagnostics = diag
+    runner.block.use_gradient_checkpointing = True  # type: ignore[assignment]
+    runner.train()
+
+    x = torch.randn(2, 6, 16, requires_grad=True)
+    out = runner(tokens=x, num_loops=4)["tokens"]
+    assert len(diag.loop_act_rms) == 4
+    assert len(diag.loop_state_delta_norm) == 4
+
+    out.pow(2).mean().backward()
+    assert len(diag.loop_act_rms) == 4
+    assert len(diag.loop_state_delta_norm) == 4
