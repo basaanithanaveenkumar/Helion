@@ -587,7 +587,7 @@ def test_7b_fp8_non_looped_config_and_launch_scripts() -> None:
 
 
 def test_rolling_cache_wsd_pretrain_configs_have_explicit_warmup_steps() -> None:
-    """All 55 open-ended rolling-cache WSD pretrain configs set warmup_steps=2000."""
+    """All 56 open-ended rolling-cache WSD pretrain configs set warmup_steps=2000."""
     from helion.core.nodes.recipe_runner import RecipeRunner
 
     runner = RecipeRunner()
@@ -613,7 +613,30 @@ def test_rolling_cache_wsd_pretrain_configs_have_explicit_warmup_steps() -> None
             matched_paths.append(path)
             assert cfg.schedule.get("warmup_steps") == 2000, str(path)
 
-    assert len(matched_paths) == 55
+    assert len(matched_paths) == 56
+
+
+def test_7b_rtx6000_fp8_progressive_config() -> None:
+    """Validates 7B RTX6000 FP8 progressive pretrain config (10%+10%=20% atomic blocks)."""
+    from helion.core.nodes.recipe_runner import RecipeRunner
+
+    runner = RecipeRunner()
+    raw = runner.load_recipe(
+        "configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000_progressive.yaml"
+    )
+    runner.validate_recipe(raw)
+    cfg = TrainConfig(**raw["training"])
+    assert cfg.model_config_path == "configs/models/helion_7b/dense_looped_k1_8.yaml"
+    assert cfg.torch_titan_fp8.enabled is True
+    assert cfg.strict_grad_flow is False
+    prog = cfg.progressive_layer_training
+    assert prog.enabled is True
+    assert prog.granularity == "auto"
+    assert prog.steps_per_stage == 10000
+    assert prog.active_block_fraction == pytest.approx(0.10)
+    assert prog.upper_sample_fraction == pytest.approx(0.10)
+    assert prog.sample_interval_steps == 100
+    assert prog.min_upper_sampled == 1
 
 
 def test_pretrain_metrics_yaml_tier1_and_7b_rtx6000_best_metrics() -> None:

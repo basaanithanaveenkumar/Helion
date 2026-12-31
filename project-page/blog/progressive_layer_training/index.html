@@ -96,7 +96,7 @@
 <li><strong>Optimizer state memory:</strong> setting <code>requires_grad = False</code> removes gradient tensors (<code>p.grad = None</code>) and backward weight-gradient compute, saving <strong><code>-472.1 MB</code></strong> here, but does <strong>not</strong> evict <code>fp32</code> master weights or pre-existing optimizer state buffers.</li>
 <li><strong>Macro vs layer on looped models:</strong> <code>auto</code> chooses <code>macro</code> (<code>prelude</code>, <code>core</code>, <code>coda</code>) for looped models because <code>core</code> weights are shared across multiple recurrent passes. Switching to <code>layer</code> mode is supported and groups <code>ElrLoopRunner</code>&#x27;s conditioning parameters (<code>loop_conditioner</code>, <code>entry_modulation</code>, <code>adaptive_delta</code>) with the first <code>core.block.*</code> layer stage so no parameter is orphaned.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../permissive_data_licensing/">← Permissive Data Licensing, Offline Packing, and </a><a href="../pure_bf16_kahan_8bit/">Pure BF16 Low-Memory Training: Kahan Summation + →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../progressive_decoder_block_20pct_training/">← Atomic Decoder-Block Progressive Layer Training:</a><a href="../pure_bf16_kahan_8bit/">Pure BF16 Low-Memory Training: Kahan Summation + →</a></nav>
     </article>
   </main>
   <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
