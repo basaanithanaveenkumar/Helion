@@ -117,7 +117,7 @@ ds.on_checkpoint(step + 1)   # call ONLY after saving checkpoint</code></pre>
 <li><strong>Not yet wired into <code>Trainer</code>:</strong> <code>RollingTokenDataset</code> is unit-tested standalone (with background producer threads), not yet connected as the default loader inside <code>Trainer</code>.</li>
 <li><strong>When rolling pays off:</strong> With <code>329 GB</code> free locally, static caches up to <code>25B</code> tokens (<code>50 GB</code> in <code>uint16</code>) already fit without eviction. Rolling shines on <strong>100 GB Colab disks</strong> and <strong>&gt;25B-token runs</strong>.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../section9_muon_and_colab/">Section 9 Config-Driven Nodes, Muon Optimizer, G →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rpt_next_token_reasoning/">Reinforcement Pre-Training (RPT): Next-Token Rea →</a></nav>
     </article>
   </main>
   <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
