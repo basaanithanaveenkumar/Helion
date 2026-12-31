@@ -20,6 +20,7 @@ from helion.losses.composite.loop_depth_weighted_loss import LoopDepthWeightedLo
 from helion.losses.composite.mean_loss import MeanLoss
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
 from helion.losses.objectives.fused_linear_cross_entropy import FusedLinearCrossEntropy
+from helion.losses.objectives.fused_mtp_loss import FusedMtpLoss
 from helion.losses.objectives.mtp_loss import MtpLoss
 from helion.losses.regularizers.moe_balance_loss import MoeBalanceLoss
 from helion.losses.regularizers.ponder_loss import PonderLoss
@@ -58,6 +59,7 @@ class StepRunner:
         self.scaler = torch.amp.GradScaler("cuda", enabled=config.precision == "fp16" and device.type == "cuda")  # noqa: E501
         self.ce_loss, self.mtp_loss, self.mean_loss = CrossEntropyLoss(), MtpLoss(), MeanLoss()
         self.fused_ce = FusedLinearCrossEntropy()
+        self.fused_mtp_loss = FusedMtpLoss()
         ldw_cfg = config.loop_depth_loss_weight
         self.loop_depth_loss: LoopDepthWeightedLoss | None = (
             LoopDepthWeightedLoss(
@@ -327,6 +329,25 @@ class StepRunner:
             if out.get("mtp_logits") is not None:
                 mtp_res = self.mtp_loss(out["mtp_logits"], labels, loss_mask=mask)
                 mtp_offsets, total_loss = mtp_res["per_offset_loss"], total_loss + mtp_res["loss"]
+            elif out.get("mtp_hidden_states") is not None and hasattr(self.model, "lm_head"):
+                mtp_coeff = (
+                    self.config.mtp.loss_coeff
+                    if self.config.mtp is not None
+                    else self.config.mtp_loss_coeff
+                )
+                raw_lm_w = self.model.lm_head.weight
+                assert isinstance(raw_lm_w, Tensor)
+                mtp_res = self.fused_mtp_loss(
+                    out["mtp_hidden_states"],
+                    raw_lm_w,
+                    labels,
+                    loss_mask=mask,
+                    coeff=mtp_coeff,
+                    use_fused=use_fused,
+                )
+                mtp_offsets = {k: v.detach() for k, v in mtp_res["per_offset_loss"].items()}
+                if mtp_coeff > 0.0:
+                    total_loss = total_loss + mtp_res["loss"]
             aux_moe = out.get("aux_losses", {}).get("moe_balance")
             if aux_moe is None and "aux_loss" in out:
                 aux_moe = self.mean_loss(out["aux_loss"])["loss"]
@@ -378,9 +399,14 @@ class StepRunner:
         total_nll = sum(row[2] for row in rows)
         dom_list = [r["domain_id"] for r in records if r["domain_id"] is not None]
         mtp_acc: dict[int, list[float]] = {}
-        for r in records:
-            for k, v in (r["mtp"] or {}).items():
-                mtp_acc.setdefault(int(k), []).append(float(v.detach().item()))
+        mtp_pairs = [
+            (int(k), v.detach().float()) for r in records for k, v in (r["mtp"] or {}).items()
+        ]
+        if mtp_pairs:
+            # One stacked host sync for all MTP offset losses across the optimizer step.
+            mtp_vals = torch.stack([t for _, t in mtp_pairs]).cpu().tolist()
+            for (k, _), val in zip(mtp_pairs, mtp_vals, strict=True):
+                mtp_acc.setdefault(k, []).append(float(val))
         last_d = records[-1]["diag"]
         diag_due = self._is_diag_step(step)
         return {

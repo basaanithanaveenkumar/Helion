@@ -11,9 +11,11 @@ import torch.nn as nn
 from torch import Tensor
 
 from helion.losses.objectives.cross_entropy import CrossEntropyLoss
+from helion.losses.objectives.fused_mtp_loss import FusedMtpLoss
 from helion.metrics.quality.bits_per_byte import BitsPerByte
 from helion.metrics.quality.context_position_loss import ContextPositionLoss
 from helion.metrics.quality.domain_loss import DomainLoss
+from helion.metrics.quality.mtp_quality_metric import MtpQualityMetric
 from helion.metrics.quality.perplexity import Perplexity
 
 
@@ -36,6 +38,7 @@ class Validator:
         self.ignore_index = ignore_index
         self.max_batches = max_batches
         self._ce = CrossEntropyLoss(ignore_index=ignore_index)
+        self._fused_mtp = FusedMtpLoss(ignore_index=ignore_index)
 
     def _eval_batch(
         self,
@@ -58,11 +61,30 @@ class Validator:
             valid = valid * loss_mask.float()
         n_tok = float(valid.sum().item())
         nll = float(ce_out["per_token_loss"].sum().item())
+        main_loss_val = float(ce_out["loss"].item())
+        mtp_offsets: dict[int, Tensor] | None = None
+        if (
+            isinstance(out, dict)
+            and out.get("mtp_hidden_states") is not None
+            and hasattr(model, "lm_head")
+        ):
+            lm_head = model.lm_head
+            raw_w = getattr(lm_head, "weight", None)
+            assert isinstance(raw_w, Tensor)
+            mtp_res = self._fused_mtp(
+                out["mtp_hidden_states"],
+                raw_w,
+                labels,
+                loss_mask=loss_mask,
+                coeff=1.0,
+                use_fused=True,
+            )
+            mtp_offsets = mtp_res["per_offset_loss"]
         step_out: dict[str, Any] = {
-            "loss": float(ce_out["loss"].item()), "total_nll": nll, "num_tokens": n_tok,
-            "num_bytes": batch.get("num_bytes"), "logits": logits, "labels": labels,
-            "loss_mask": loss_mask, "per_token_loss": ce_out["per_token_loss"],
-            "domain_id": batch.get("domain_id"),
+            "loss": main_loss_val, "main_loss": main_loss_val, "total_nll": nll,
+            "num_tokens": n_tok, "num_bytes": batch.get("num_bytes"), "logits": logits,
+            "labels": labels, "loss_mask": loss_mask, "per_token_loss": ce_out["per_token_loss"],
+            "domain_id": batch.get("domain_id"), "mtp_per_offset_loss": mtp_offsets,
         }
         return nll, n_tok, step_out
 
@@ -73,6 +95,7 @@ class Validator:
             BitsPerByte(),
             DomainLoss(domain_names=domain_names),
             ContextPositionLoss(),
+            MtpQualityMetric(),
         )
 
     def evaluate(

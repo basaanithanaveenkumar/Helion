@@ -1,5 +1,6 @@
 """Strict Pydantic configuration for Helion pretraining runs."""
 
+import math
 from pathlib import Path
 from typing import Any, Literal
 
@@ -9,6 +10,7 @@ from pydantic import ConfigDict, Field, StrictInt, ValidationError, model_valida
 from helion.core.builder import _StrictSafeLoader
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.strict_model import StrictModel
+from helion.training.engine.deepseek_mtp_config import DeepSeekMtpConfig
 from helion.training.engine.hf_sync_config import HfSyncConfig
 from helion.training.engine.loop_depth_loss_weight_config import LoopDepthLossWeightConfig
 from helion.training.engine.progressive_layer_config import ProgressiveLayerConfig
@@ -104,6 +106,8 @@ class TrainConfig(StrictModel):
     loop_depth_loss_weight: LoopDepthLossWeightConfig = Field(
         default_factory=LoopDepthLossWeightConfig
     )
+    mtp: DeepSeekMtpConfig | None = None
+    mtp_loss_coeff: float = Field(default=0.3, ge=0.0)
     histogram_every_steps: int = Field(default=500, ge=0)
     hf_sync: HfSyncConfig = Field(default_factory=HfSyncConfig)
     torch_titan_fp8: TorchTitanFp8Config = Field(default_factory=TorchTitanFp8Config)
@@ -118,6 +122,8 @@ class TrainConfig(StrictModel):
     @model_validator(mode="after")
     def _require_stop_criterion(self) -> "TrainConfig":
         """Require a stop criterion and reject simultaneous ``init_from`` and ``resume_from``."""
+        if not math.isfinite(self.mtp_loss_coeff):
+            raise ValueError(f"mtp_loss_coeff must be finite, got {self.mtp_loss_coeff!r}.")
         if self.max_steps is None and self.num_epochs is None:
             raise ValueError("At least one of max_steps or num_epochs must be set.")
         if self.init_from is not None and self.resume_from is not None:
