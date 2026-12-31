@@ -1,0 +1,42 @@
+# Stage 3: Multi-Turn Agentic RL (Search-R1, arXiv:2503.09516)
+# Model base reference: configs/models/helion_7b/dense_looped_k1_8.yaml
+# Trains the policy to interleave reasoning, <tool_call> queries, and final <answer>
+# while masking retrieved <tool_response> observation tokens to loss_mask = 0.0.
+
+model_config: configs/models/helion_7b/dense_looped_k1_8.yaml
+stage: agentic_multiturn_rl
+
+agentic_rl:
+  group_size: 8
+  max_turns: 6
+  mask_observation_tokens: true
+  clip_eps_low: 0.2
+  clip_eps_high: 0.28
+  kl_coeff: 0.0
+  adv_eps: 1.0e-6
+  tool_call_start: "<tool_call>"
+  tool_call_end: "</tool_call>"
+  tool_response_start: "<tool_response>"
+  tool_response_end: "</tool_response>"
+  answer_start: "<answer>"
+  answer_end: "</answer>"
+  grad_clip_norm: 1.0
+  seed: 42
+
+metrics:
+  registered:
+    - agentic_telemetry
+  console_log:
+    - agentic/loss
+    - agentic/success_rate
+    - agentic/turns_mean
+    - agentic/obs_masked_frac
+    - agentic/tool_call_rate
+    - agentic/kl
+  tensorboard:
+    - agentic/loss
+    - agentic/success_rate
+    - agentic/turns_mean
+    - agentic/obs_masked_frac
+    - agentic/tool_call_rate
+    - agentic/kl
