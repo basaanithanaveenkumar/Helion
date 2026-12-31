@@ -164,10 +164,49 @@ class RollingTokenDataset:
         """Return True iff rolling shards have been indexed in ``cache_dir``."""
         return bool(self.manifest.load_entries())
 
-    def export_producer_state(self) -> dict[str, Any]:
+    def _snapshot_for_step(self, step: int) -> dict[str, Any] | None:
+        """Select the manifest ``interleave_state`` snapshot matching consumer ``step``."""
+        token_pos = max(0, int(step)) * self.batch_size * self.seq_len
+        with_state = [
+            entry
+            for entry in self.manifest.load_entries()
+            if isinstance(entry.get("interleave_state"), dict)
+        ]
+        if not with_state:
+            return None
+        chosen: dict[str, Any] | None = None
+        for entry in with_state:
+            if int(entry["first_token"]) <= token_pos < int(entry["last_token"]):
+                chosen = entry
+                break
+        if chosen is None and token_pos == 0:
+            chosen = with_state[0]
+        if chosen is None:
+            prior = [entry for entry in with_state if int(entry["last_token"]) <= token_pos]
+            if prior:
+                chosen = prior[-1]
+        if chosen is None:
+            return None
+        state_name = str(chosen.get("state_filename", "interleave_state.json"))
+        state: dict[str, Any] = {
+            state_name: dict(chosen["interleave_state"]),
+            "consumer_accurate": True,
+        }
+        if (
+            state_name == "interleave_state_cooldown.json"
+            and (self.cache_dir / "phase1.done").is_file()
+        ):
+            state["phase1_done"] = True
+        return state
+
+    def export_producer_state(self, step: int | None = None) -> dict[str, Any]:
         """Snapshot ``interleave_state*.json`` and ``phase1.done`` for portable checkpoints."""
         import json
 
+        if step is not None:
+            snap = self._snapshot_for_step(step)
+            if snap is not None:
+                return snap
         state: dict[str, Any] = {}
         for filename in ("interleave_state.json", "interleave_state_cooldown.json"):
             path = self.cache_dir / filename

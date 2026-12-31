@@ -1,6 +1,7 @@
 """Unit tests for StageInitLoader, TrainConfig HF-init validation, and cli/train priority."""
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -694,3 +695,182 @@ def test_partial_checkpoint_loader_uses_mmap_on_cpu(
     assert calls[0]["mmap"] is True
     assert report["matched"] == sorted(dst_model.state_dict().keys())
     assert torch.allclose(dst_model.weight, src_model.weight)
+
+
+def test_seed_rolling_cache_rebases_overbuffered_state_and_preserves_normal_or_legacy(
+    tmp_path: Path,
+) -> None:
+    """Spec 2.13: seed_rolling_cache scales >2x over-buffered state and keeps <=2x/None intact."""
+    seq_len, batch_size, loader_step = 8192, 2, 12_000
+    consumed_tokens = loader_step * batch_size * (seq_len + 1)
+    emitted_total = 37_708_000_000
+    orig_emitted = {"fineweb_edu": 20_000_000_000, "swallow_code_v2": 17_708_000_000}
+    orig_repeats = {"fineweb_edu": 2, "swallow_code_v2": 1}
+    orig_docs = {"fineweb_edu": 25_000_000, "swallow_code_v2": 15_000_000}
+    orig_raw_rows = {"fineweb_edu": 30_000_000, "swallow_code_v2": 18_000_000}
+
+    over_dir = tmp_path / "over_src"
+    over_dir.mkdir()
+    over_ckpt = over_dir / "latest.pt"
+    over_ckpt.write_bytes(b"ckpt")
+    (over_dir / "dataloader_state.json").write_text(
+        json.dumps(
+            {
+                "epoch": 0,
+                "step": loader_step,
+                "producer_state": {
+                    "interleave_state.json": {
+                        "emitted_total": emitted_total,
+                        "emitted_by_source": orig_emitted,
+                        "repeats_by_source": orig_repeats,
+                        "docs_consumed_by_source": orig_docs,
+                        "raw_rows_by_source": orig_raw_rows,
+                        "seed": 42,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Case 1: batch_size=2 scales over-buffered state down to ceil(consumed * 1.25).
+    cache_scaled = tmp_path / "cache_scaled"
+    assert (
+        StageInitLoader.seed_rolling_cache(
+            over_ckpt, cache_scaled, seq_len=seq_len, batch_size=batch_size
+        )
+        is True
+    )
+    expected_tokens = math.ceil(consumed_tokens * 1.25)
+    expected_scale = expected_tokens / float(emitted_total)
+    scaled_il = json.loads((cache_scaled / "interleave_state.json").read_text(encoding="utf-8"))
+    assert scaled_il["emitted_total"] == expected_tokens
+    assert scaled_il["emitted_by_source"] == {
+        k: int(round(v * expected_scale)) for k, v in orig_emitted.items()
+    }
+    assert scaled_il["repeats_by_source"] == {"fineweb_edu": 0, "swallow_code_v2": 0}
+    assert scaled_il["docs_consumed_by_source"] == {
+        k: math.ceil(v * expected_scale) for k, v in orig_docs.items()
+    }
+    assert scaled_il["raw_rows_by_source"] == {
+        k: math.ceil(v * expected_scale) for k, v in orig_raw_rows.items()
+    }
+
+    # Case 2: 3-arg legacy call (batch_size=None) leaves over-buffered state unchanged.
+    cache_legacy = tmp_path / "cache_legacy"
+    assert StageInitLoader.seed_rolling_cache(over_ckpt, cache_legacy, seq_len=seq_len) is True
+    legacy_il = json.loads((cache_legacy / "interleave_state.json").read_text(encoding="utf-8"))
+    assert legacy_il["emitted_total"] == emitted_total
+    assert legacy_il["repeats_by_source"] == orig_repeats
+    assert legacy_il["docs_consumed_by_source"] == orig_docs
+    assert legacy_il["raw_rows_by_source"] == orig_raw_rows
+
+    # Case 3: non-over-buffered state (<= 2x consumed) is left untouched.
+    ok_dir = tmp_path / "ok_src"
+    ok_dir.mkdir()
+    ok_ckpt = ok_dir / "latest.pt"
+    ok_ckpt.write_bytes(b"ckpt")
+    ok_total = consumed_tokens * 2
+    ok_docs = {"fineweb_edu": 50_000, "swallow_code_v2": 40_000}
+    (ok_dir / "dataloader_state.json").write_text(
+        json.dumps(
+            {
+                "epoch": 0,
+                "step": loader_step,
+                "producer_state": {
+                    "interleave_state.json": {
+                        "emitted_total": ok_total,
+                        "emitted_by_source": {
+                            "fineweb_edu": consumed_tokens,
+                            "swallow_code_v2": consumed_tokens,
+                        },
+                        "docs_consumed_by_source": ok_docs,
+                        "seed": 42,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cache_ok = tmp_path / "cache_ok"
+    assert (
+        StageInitLoader.seed_rolling_cache(
+            ok_ckpt, cache_ok, seq_len=seq_len, batch_size=batch_size
+        )
+        is True
+    )
+    ok_il = json.loads((cache_ok / "interleave_state.json").read_text(encoding="utf-8"))
+    assert ok_il["emitted_total"] == ok_total
+    assert ok_il["docs_consumed_by_source"] == ok_docs
+
+
+def test_seed_rolling_cache_preserves_consumer_accurate_and_phase1_done_across_pods(
+    tmp_path: Path,
+) -> None:
+    """Spec 2.13 (Blocker #1): consumer_accurate=True or phase1_done=True never rewinds."""
+    emitted_total = 257_800_000
+    orig_emitted = {"fineweb_edu": 140_000_000, "swallow_code_v2": 117_800_000}
+    orig_repeats = {"fineweb_edu": 1, "swallow_code_v2": 0}
+    orig_docs = {"fineweb_edu": 160_000, "swallow_code_v2": 95_000}
+    orig_raw_rows = {"fineweb_edu": 175_000, "swallow_code_v2": 110_000}
+    interleave_payload = {
+        "emitted_total": emitted_total,
+        "emitted_by_source": orig_emitted,
+        "repeats_by_source": orig_repeats,
+        "docs_consumed_by_source": orig_docs,
+        "raw_rows_by_source": orig_raw_rows,
+        "seed": 42,
+    }
+
+    # Case 1: Pod #1 checkpoint tagged consumer_accurate=True with small local step=500.
+    pod1_dir = tmp_path / "pod1_ckpt"
+    pod1_dir.mkdir()
+    pod1_ckpt = pod1_dir / "latest.pt"
+    pod1_ckpt.write_bytes(b"ckpt")
+    (pod1_dir / "dataloader_state.json").write_text(
+        json.dumps(
+            {
+                "epoch": 0,
+                "step": 500,
+                "producer_state": {
+                    "interleave_state.json": interleave_payload,
+                    "consumer_accurate": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    pod2_cache = tmp_path / "pod2_cache"
+    assert (
+        StageInitLoader.seed_rolling_cache(pod1_ckpt, pod2_cache, seq_len=8192, batch_size=2)
+        is True
+    )
+    seeded = json.loads((pod2_cache / "interleave_state.json").read_text(encoding="utf-8"))
+    assert seeded == interleave_payload
+
+    # Case 2: phase1_done=True skips scaling even without consumer_accurate tag.
+    p1_done_dir = tmp_path / "p1_done_ckpt"
+    p1_done_dir.mkdir()
+    p1_done_ckpt = p1_done_dir / "latest.pt"
+    p1_done_ckpt.write_bytes(b"ckpt")
+    (p1_done_dir / "dataloader_state.json").write_text(
+        json.dumps(
+            {
+                "epoch": 0,
+                "step": 500,
+                "producer_state": {
+                    "interleave_state.json": interleave_payload,
+                    "phase1_done": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    p2_cache = tmp_path / "p2_cache"
+    assert (
+        StageInitLoader.seed_rolling_cache(p1_done_ckpt, p2_cache, seq_len=8192, batch_size=2)
+        is True
+    )
+    seeded_p2 = json.loads((p2_cache / "interleave_state.json").read_text(encoding="utf-8"))
+    assert seeded_p2 == interleave_payload
+    assert (p2_cache / "phase1.done").is_file()

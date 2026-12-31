@@ -14,6 +14,7 @@ from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.errors.license_violation_error import LicenseViolationError
 from helion.core.registry import DATASETS
 from helion.data.datasets.dataset_spec import DatasetSpec
+from helion.data.datasets.parquet_shard_skipper import ParquetShardSkipper
 from helion.data.licensing.license_filter import LicenseFilter
 from helion.data.licensing.license_policy import LicensePolicy
 from helion.data.quality.english_filter import EnglishFilter
@@ -90,6 +91,7 @@ class HfTextDataset:
         path: str | Path,
         policy: LicensePolicy | None = None,
         max_bytes: int | None = None,
+        skip_rows: int = 0,
     ) -> "HfTextDataset":
         """Load a dataset config YAML and build a license-checked ``HfTextDataset``."""
         yaml_path = Path(path)
@@ -101,7 +103,12 @@ class HfTextDataset:
         spec = DatasetSpec(**raw)
         if not spec.hf_repo:
             raise ConfigSchemaError(f"Dataset YAML missing 'hf_repo': {yaml_path}")
-        return cls(**spec.model_dump(include=cls._SPEC_KEYS), policy=policy, max_bytes=max_bytes)
+        return cls(
+            **spec.model_dump(include=set(cls._SPEC_KEYS)),
+            policy=policy,
+            max_bytes=max_bytes,
+            skip_rows=skip_rows,
+        )
 
     def _passes_filters(self, record: dict[str, Any], text: str) -> bool:
         """Apply optional score, language, tier, min_chars, and per-record license filters."""
@@ -180,17 +187,27 @@ class HfTextDataset:
                     if not line.strip() or len(line) > _MAX_JSONL_LINE_BYTES:
                         skipped += 1 if len(line) > _MAX_JSONL_LINE_BYTES else 0
                         continue
+                    # Fast-skip already-consumed JSON object lines without full json.loads.
+                    if row_idx < skip_rows:
+                        if not line.lstrip().startswith(b"{"):
+                            try:
+                                if not isinstance(json.loads(line), dict):
+                                    continue
+                            except json.JSONDecodeError:
+                                skipped += 1
+                                continue
+                        row_idx += 1
+                        if row_idx % 50_000 == 0:
+                            logger.info(
+                                f"[{self.spec.name}] Skipping rows: {row_idx:,}/{skip_rows:,}..."
+                            )
+                        continue
                     try:
                         record = json.loads(line)
                     except json.JSONDecodeError:
                         skipped += 1
                         continue
                     if not isinstance(record, dict):
-                        continue
-                    # Skip dict records already yielded by `load_dataset` before the
-                    # fallback (or on resume) so documents are never replayed.
-                    if row_idx < skip_rows:
-                        row_idx += 1
                         continue
                     row_idx += 1
                     self.rows_consumed = row_idx
@@ -219,14 +236,43 @@ class HfTextDataset:
         source = self.spec.builder or self.spec.hf_repo
         if self.spec.data_files is not None:
             kwargs["data_files"] = self.spec.data_files
+        base_rows = 0
+        target_skip = self.skip_rows
+        if self.skip_rows > 0 and self.spec.hf_repo and self.spec.builder in (None, "parquet"):
+            resolved = ParquetShardSkipper.resolve(
+                self.spec.hf_repo,
+                self.skip_rows,
+                subset=self.spec.subset,
+                data_dir=self.spec.data_dir,
+                data_files=self.spec.data_files,
+                split=self.spec.split,
+            )
+            if resolved is not None:
+                rem_files, rem_skip, skipped_shards, skipped_rows = resolved
+                logger.info(
+                    f"[{self.spec.name}] Fast-skipped {skipped_shards} Parquet shard(s) "
+                    f"({skipped_rows:,} rows) via footer metadata; "
+                    f"{rem_skip:,} rows remaining in target shard."
+                )
+                base_rows = skipped_rows
+                target_skip = rem_skip
+                self.rows_consumed = skipped_rows
+                if not rem_files:
+                    return
+                source = "parquet"
+                kwargs = {"data_files": rem_files, "split": "train", "streaming": True}
         row_idx = 0
         try:
             for record in load_dataset(source, **kwargs):
-                if row_idx < self.skip_rows:
+                if row_idx < target_skip:
                     row_idx += 1
+                    if row_idx % 50_000 == 0:
+                        logger.info(
+                            f"[{self.spec.name}] Skipping rows: {row_idx:,}/{target_skip:,}..."
+                        )
                     continue
                 row_idx += 1
-                self.rows_consumed = row_idx
+                self.rows_consumed = base_rows + row_idx
                 if (item := self._format_record(record)) is None:
                     continue
                 if self.max_bytes is not None and bytes_yielded >= self.max_bytes:
@@ -238,8 +284,8 @@ class HfTextDataset:
                 raise
             logger.warning(
                 f"[{self.spec.name}] PyArrow JSON error hit ({type(exc).__name__}: {exc}); "
-                f"falling back to streaming Python json.loads at row_idx={row_idx}."
+                f"falling back to streaming Python json.loads at row_idx={base_rows + row_idx}."
             )
             yield from self._iter_jsonl_fallback(
-                bytes_yielded, skip_rows=max(self.skip_rows, row_idx)
+                bytes_yielded, skip_rows=max(self.skip_rows, base_rows + row_idx)
             )

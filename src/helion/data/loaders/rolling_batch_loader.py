@@ -57,7 +57,7 @@ class RollingBatchLoader:
     def state_dict(self) -> dict[str, Any]:
         """Return resumable cursor state plus embedded producer state when available."""
         state: dict[str, Any] = {"epoch": self._epoch, "step": self._step}
-        producer_state = self.dataset.export_producer_state()
+        producer_state = self.dataset.export_producer_state(step=self._step)
         if producer_state:
             state["producer_state"] = producer_state
         return state

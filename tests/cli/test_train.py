@@ -278,3 +278,14 @@ def test_run_rolling_producer_passes_eos_id_and_aligns_interleave_unit_tokens(
     assert produce_calls[1]["sources"] == ["phase2:cooldown"]
     assert all(call["eos_id"] == 50256 for call in produce_calls)
     assert (cache_dir / "phase1.done").is_file()
+
+
+def test_load_train_config_7b_mtp_elr_looped_moe_has_8gb_rolling_budget() -> None:
+    """Spec 2.13: Stage 2 7B elr_looped_moe recipe loads with rolling_budget_gb == 8.0."""
+    cfg_path = (
+        "configs/training/pretrain/helion_7b_mtp/"
+        "dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe.yaml"
+    )
+    cfg = train_cli._load_train_config(cfg_path)
+    assert cfg.use_rolling_cache is True
+    assert cfg.rolling_budget_gb == 8.0

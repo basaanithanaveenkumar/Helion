@@ -112,7 +112,7 @@ def _run_rolling_producer(
 ) -> None:
     """Entry point for the isolated OS process running ``RollingProducer``."""
     logger.remove()
-    logger.add(sys.stderr, level="WARNING")
+    logger.add(sys.stderr, level="INFO")
     tok = HelionTokenizer.load(tokenizer_path)
     mix_raw = yaml.load(Path(data_mix_config).read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
     mode = mix_raw.get("mode") if isinstance(mix_raw, dict) else None
@@ -163,7 +163,9 @@ def _seed_rolling_cache_from_checkpoint(cfg: TrainConfig) -> bool:
     """Restore embedded ``producer_state`` before spawning producer on an empty cache dir."""
     if not cfg.resume_from:
         return False
-    return StageInitLoader.seed_rolling_cache(cfg.resume_from, cfg.train_cache_dir, cfg.seq_len)
+    return StageInitLoader.seed_rolling_cache(
+        cfg.resume_from, cfg.train_cache_dir, cfg.seq_len, batch_size=cfg.batch_size
+    )
 
 
 def _build_rolling_train_loader(
@@ -173,7 +175,9 @@ def _build_rolling_train_loader(
     rebased_fresh = _seed_rolling_cache_from_checkpoint(cfg)
     if cfg.init_from and cfg.init_restore_loader:
         rebased_fresh = (
-            StageInitLoader.seed_rolling_cache(cfg.init_from, cfg.train_cache_dir, cfg.seq_len)
+            StageInitLoader.seed_rolling_cache(
+                cfg.init_from, cfg.train_cache_dir, cfg.seq_len, batch_size=cfg.batch_size
+            )
             or rebased_fresh
         )
     ctx = mp.get_context("spawn")

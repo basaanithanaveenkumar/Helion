@@ -83,6 +83,8 @@ class RollingProducer:
         tokens: list[int],
         first_token: int,
         stop_event: Event | None,
+        interleave_snapshot: dict[str, Any] | None = None,
+        state_filename: str | None = None,
     ) -> bool:
         """Atomically write one token shard and append its manifest entry."""
         try:
@@ -112,19 +114,34 @@ class RollingProducer:
             os.fsync(fh.fileno())
         os.replace(tmp_path, final_path)
         sha256 = hashlib.sha256(memoryview(arr).cast("B")).hexdigest()
-        self.manifest.append(
-            {
-                "shard_id": shard_id,
-                "file": filename,
-                "num_tokens": len(tokens),
-                "size_bytes": shard_bytes,
-                "sha256": sha256,
-                "first_token": first_token,
-                "last_token": first_token + len(tokens),
-                "seed": self.seed,
-                "status": "ready",
-            }
-        )
+        entry: dict[str, Any] = {
+            "shard_id": shard_id,
+            "file": filename,
+            "num_tokens": len(tokens),
+            "size_bytes": shard_bytes,
+            "sha256": sha256,
+            "first_token": first_token,
+            "last_token": first_token + len(tokens),
+            "seed": self.seed,
+            "status": "ready",
+        }
+        if interleave_snapshot is not None:
+            entry["interleave_state"] = interleave_snapshot
+            entry["state_filename"] = state_filename or "interleave_state.json"
+        self.manifest.append(entry)
+        if shard_id == 0:
+            logger.info(
+                "Flushed first rolling shard {} ({:,} tokens) — trainer unblocked.",
+                shard_id,
+                len(tokens),
+            )
+        elif shard_id % 25 == 0:
+            logger.info(
+                "Flushed rolling shard {} ({:,} tokens, cumulative={:,} tokens).",
+                shard_id,
+                len(tokens),
+                first_token + len(tokens),
+            )
         return True
 
     def _check_token(self, raw_tok: int, label: str = "Token") -> int:
@@ -220,17 +237,20 @@ class RollingProducer:
         repeats_by_source: dict[str, int],
         docs_consumed_by_source: dict[str, int],
         filename: str = "interleave_state.json",
+        raw_rows_by_source: dict[str, int] | None = None,
     ) -> None:
         """Atomically persist cumulative token counters and doc offsets for exact resume."""
         path = self.cache_dir / filename
         tmp = path.with_suffix(".json.tmp")
-        payload = {
+        payload: dict[str, Any] = {
             "emitted_total": emitted_total,
             "emitted_by_source": emitted_by_source,
             "repeats_by_source": repeats_by_source,
             "docs_consumed_by_source": docs_consumed_by_source,
             "seed": self.seed,
         }
+        if raw_rows_by_source is not None:
+            payload["raw_rows_by_source"] = raw_rows_by_source
         tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         os.replace(tmp, path)
 
@@ -287,22 +307,55 @@ class RollingProducer:
         prev_emitted = prev.get("emitted_by_source") or {}
         prev_repeats = prev.get("repeats_by_source") or {}
         prev_docs = prev.get("docs_consumed_by_source") or {}
+        prev_raw_rows = prev.get("raw_rows_by_source") or {}
         emitted_by_source: dict[str, int] = {n: int(prev_emitted.get(n, 0)) for n in names}
         repeats_by_source: dict[str, int] = {n: int(prev_repeats.get(n, 0)) for n in names}
         docs_consumed: dict[str, int] = {n: int(prev_docs.get(n, 0)) for n in names}
+        raw_rows_by_source: dict[str, int] = {n: int(prev_raw_rows.get(n, 0)) for n in names}
         emitted = int(prev.get("emitted_total", 0))
         # Snapshot last committed (flushed) counters so stopping mid-buffer never loses tokens/docs.
         saved_emitted = emitted
         saved_by_source = dict(emitted_by_source)
         saved_repeats = dict(repeats_by_source)
         saved_docs = dict(docs_consumed)
+        saved_raw_rows = dict(raw_rows_by_source)
         next_report = ((emitted // report_every) + 1) * report_every
 
-        def _make_queue(i: int, skip_docs: int) -> PrefetchDocQueue:
-            src_docs = itertools.islice(sources[i](temp_dir), skip_docs, None)
+        def _sync_raw_rows(i: int) -> None:
+            get_raw_rows = getattr(sources[i], "get_raw_rows", None)
+            if callable(get_raw_rows):
+                val = int(get_raw_rows())
+                if val > raw_rows_by_source[names[i]]:
+                    raw_rows_by_source[names[i]] = val
+
+        def _make_queue(i: int, skip_docs: int, raw_skip: int | None) -> PrefetchDocQueue:
+            src: Any = sources[i]
+            supports_fast = bool(getattr(src, "supports_fast_skip", False))
+            has_filters = bool(getattr(src, "has_filters", False))
+            if raw_skip is not None and raw_skip > 0 and supports_fast:
+                logger.info("Fast-skipping {:,} raw rows on source '{}'...", raw_skip, names[i])
+                src_docs: Iterable[str] = src(temp_dir, skip_docs=raw_skip)
+            elif skip_docs > 0 and supports_fast and not (has_filters and skip_docs <= 2_000):
+                logger.info(
+                    "Fast-skipping {:,} docs on source '{}' (legacy post-filter estimate)...",
+                    skip_docs,
+                    names[i],
+                )
+                src_docs = src(temp_dir, skip_docs=skip_docs)
+            else:
+                if skip_docs > 0:
+                    logger.info("Skipping {:,} docs on source '{}'...", skip_docs, names[i])
+                src_docs = itertools.islice(src(temp_dir), skip_docs, None)
             return PrefetchDocQueue(src_docs, stop_event=stop_event)
 
-        queues = [_make_queue(i, docs_consumed[names[i]]) for i in range(len(sources))]
+        queues = [
+            _make_queue(
+                i,
+                docs_consumed[names[i]],
+                raw_rows_by_source[names[i]] if names[i] in prev_raw_rows else None,
+            )
+            for i in range(len(sources))
+        ]
         pending: list[deque[list[int]]] = [deque() for _ in range(len(sources))]
         offsets: list[int] = [0 for _ in range(len(sources))]
         active = list(range(len(sources)))
@@ -327,16 +380,20 @@ class RollingProducer:
                             if on_exhaust == "repeat" and repeats_by_source[name] < max_repeats:
                                 repeats_by_source[name] += 1
                                 docs_consumed[name] = 0
+                                raw_rows_by_source[name] = 0
                                 logger.warning(
                                     "Source '{}' exhausted; starting repeat {}/{}.",
                                     name, repeats_by_source[name], max_repeats,
                                 )
                                 queues[idx].close()
-                                queues[idx] = _make_queue(idx, 0)
+                                queues[idx] = _make_queue(idx, 0, None)
                                 offsets[idx] = 0
                                 continue
                             if on_exhaust == "error" and (total_cap is None or emitted < total_cap):
-                                self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
+                                self._save_interleave_state(
+                                    emitted, emitted_by_source, repeats_by_source, docs_consumed,
+                                    state_file, raw_rows_by_source=dict(raw_rows_by_source),
+                                )
                                 raise RuntimeError(
                                     f"Source '{name}' exhausted at {emitted_by_source[name]} "
                                     f"tokens (total emitted={emitted}/{total_cap}); "
@@ -344,12 +401,14 @@ class RollingProducer:
                                 ) from None
                             active.remove(idx)
                             break
+                        _sync_raw_rows(idx)
                         pending[idx].extend(
                             self._encode_batch(raw_batch, encode_fn, encode_batch_fn, eos_id)
                         )
                     cur = pending[idx][0]
                     if offsets[idx] == 0:
                         docs_consumed[name] += 1
+                        _sync_raw_rows(idx)
                     take = min(
                         seq_budget - taken,
                         len(cur) - offsets[idx],
@@ -367,9 +426,27 @@ class RollingProducer:
                     while len(buffer) >= self.shard_tokens:
                         chunk = buffer[: self.shard_tokens]
                         del buffer[: self.shard_tokens]
-                        if not self._flush_shard(state[0], chunk, state[1], stop_event):
+                        snap = {
+                            "emitted_total": emitted,
+                            "emitted_by_source": dict(emitted_by_source),
+                            "repeats_by_source": dict(repeats_by_source),
+                            "docs_consumed_by_source": dict(docs_consumed),
+                            "raw_rows_by_source": dict(raw_rows_by_source),
+                            "seed": self.seed,
+                        }
+                        if not self._flush_shard(
+                            state[0],
+                            chunk,
+                            state[1],
+                            stop_event,
+                            interleave_snapshot=snap,
+                            state_filename=state_file,
+                        ):
                             # Roll back to last flushed shard state (never count unflushed chunk).
-                            self._save_interleave_state(saved_emitted, saved_by_source, saved_repeats, saved_docs, state_file)  # noqa: E501
+                            self._save_interleave_state(
+                                saved_emitted, saved_by_source, saved_repeats, saved_docs,
+                                state_file, raw_rows_by_source=saved_raw_rows,
+                            )
                             return False
                         state[0] += 1
                         state[1] += len(chunk)
@@ -378,7 +455,11 @@ class RollingProducer:
                         saved_by_source = dict(emitted_by_source)
                         saved_repeats = dict(repeats_by_source)
                         saved_docs = dict(docs_consumed)
-                        self._save_interleave_state(saved_emitted, saved_by_source, saved_repeats, saved_docs, state_file)  # noqa: E501
+                        saved_raw_rows = dict(raw_rows_by_source)
+                        self._save_interleave_state(
+                            saved_emitted, saved_by_source, saved_repeats, saved_docs,
+                            state_file, raw_rows_by_source=saved_raw_rows,
+                        )
                 if emitted >= next_report:
                     self._log_ratios(emitted, emitted_by_source)
                     next_report += report_every
@@ -389,9 +470,41 @@ class RollingProducer:
             for pq in queues:
                 pq.join(timeout=max(0.0, deadline - time.monotonic()))
         if stop_event is not None and stop_event.is_set():
-            self._save_interleave_state(saved_emitted, saved_by_source, saved_repeats, saved_docs, state_file)  # noqa: E501
+            self._save_interleave_state(
+                saved_emitted, saved_by_source, saved_repeats, saved_docs,
+                state_file, raw_rows_by_source=saved_raw_rows,
+            )
             return False
-        self._save_interleave_state(emitted, emitted_by_source, repeats_by_source, docs_consumed, state_file)  # noqa: E501
+        if buffer:
+            tail_snap = {
+                "emitted_total": emitted,
+                "emitted_by_source": dict(emitted_by_source),
+                "repeats_by_source": dict(repeats_by_source),
+                "docs_consumed_by_source": dict(docs_consumed),
+                "raw_rows_by_source": dict(raw_rows_by_source),
+                "seed": self.seed,
+            }
+            if not self._flush_shard(
+                state[0],
+                buffer,
+                state[1],
+                stop_event,
+                interleave_snapshot=tail_snap,
+                state_filename=state_file,
+            ):
+                self._save_interleave_state(
+                    saved_emitted, saved_by_source, saved_repeats, saved_docs,
+                    state_file, raw_rows_by_source=saved_raw_rows,
+                )
+                return False
+            state[0] += 1
+            state[1] += len(buffer)
+            state[2] += 1
+            buffer.clear()
+        self._save_interleave_state(
+            emitted, emitted_by_source, repeats_by_source, docs_consumed,
+            state_file, raw_rows_by_source=dict(raw_rows_by_source),
+        )
         self._log_ratios(emitted, emitted_by_source)
         return True
 
