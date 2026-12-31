@@ -1,0 +1,26 @@
+# GSPO (Group Sequence Policy Optimization) RLVR post-training config for Helion 7B MoE.
+# Reference: Zheng et al. (2025), arXiv:2507.18071.
+#
+# IMPORTANT: Requires a pretrained/SFT checkpoint passed via `init_from` at launch time
+# (for example, `outputs/runs/pretrain/helion_7b_moe_e17_looped_k1_8/ckpt_latest.pt`).
+# Never launch RL post-training from randomly initialized weights.
+
+model_config: configs/models/helion_7b/moe_e17_looped_k1_8.yaml
+init_from: null  # REQUIRED at runtime: path to pretrained or SFT checkpoint.
+
+rl:
+  algorithm: gspo
+  group_size: 8
+  clip_eps_low: 3.0e-4
+  clip_eps_high: 4.0e-4
+  kl_coeff: 0.0
+  adv_eps: 1.0e-6
+  variant: sequence  # "sequence" (Eq. 7) or "token_sg" (GSPO-token)
+  grad_clip_norm: 1.0
+  seed: 42
+
+metrics:
+  console:
+    - gspo_telemetry
+  tensorboard:
+    - gspo_telemetry

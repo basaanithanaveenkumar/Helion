@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Group Sequence Policy Optimization (GSPO) for Sparse MoE Post-Training · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rl_gspo_moe_post_training.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Group Sequence Policy Optimization (GSPO) for Sparse MoE Post-Training</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Group Sequence Policy Optimization (GSPO) for Sparse MoE Post-Training" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#intuition-from-scratch-and-a-tiny-worked-example">Intuition from Scratch (and a Tiny Worked Example)</a></li><li><a href="#helion-implementation">Helion Implementation</a></li><li><a href="#measured-cpu-results-tiny-sparse-moe-controlled-jitter">Measured CPU Results (Tiny Sparse MoE &amp; Controlled Jitter)</a></li><li><a href="#try-the-interactive-notebook">Try the Interactive Notebook</a></li><li><a href="#honest-limits-open-work">Honest Limits &amp; Open Work</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>When post-training a <strong>Mixture-of-Experts (MoE)</strong> Large Language Model (<strong>LLM</strong>) with <strong>Reinforcement Learning with Verifiable Rewards (RLVR)</strong>, a verifier scores each <strong>whole answer</strong> (sequence) with a single reward (for example, <code>1.0</code> for a correct math solution and <code>0.0</code> otherwise). Standard <strong>Group Relative Policy Optimization (GRPO)</strong> computes its importance-sampling ratio <strong>per token</strong> rather than per sequence. On sparse MoE models, tiny numerical differences between rollout inference and gradient training flip tokens from one active expert to another. Those flips create wild per-token ratio spikes (<code>0.34</code>, <code>1.85</code>, <code>2.10</code>) that inject high variance into updates and destabilize training.</p>
+<h2 id="what">What</h2>
+<p>We added <strong>Group Sequence Policy Optimization (GSPO)</strong> (Zheng et al., 2025, <code>arXiv:2507.18071</code>) to Helion&#x27;s <code>src/helion/rl/</code> package, registered its <code>gspo_telemetry</code> diagnostic metric, added a ready-to-launch config template for <code>helion_7b_moe_e17_looped_k1_8</code>, and published a beginner-friendly interactive notebook with a 4-expert top-2 sparse MoE CPU demo and Helion Solar animation.</p>
+<p>On a <strong>controlled cancelling-jitter benchmark</strong> (<code>G=8</code>, <code>T=16</code>), GSPO reduced importance-ratio standard deviation by <strong>7.5×</strong> (<code>0.2799 → 0.037475</code>). On a <strong>tiny 4-expert top-2 sparse MoE language model</strong> (<code>41,344</code> params, <code>36.0%</code> mean expert flip rate across <code>20</code> CPU optimization steps in <code>0.07s</code>), GSPO reduced mean importance-ratio standard deviation by <strong>2.94×</strong> (<code>0.0622 → 0.0211</code>).</p>
+<p><img src="../../assets/blog/rl_gspo_diagram.jpg" alt="Token-Level GRPO vs Sequence-Level GSPO Architecture Diagram" loading="lazy"></p>
+<p><em>Figure 1: Side-by-side comparison of token-level GRPO (high-variance spikes from sparse MoE expert flips inside a wide <code>[0.80, 1.20]</code> clip band) and sequence-level GSPO (length-normalized geometric mean ratio Eq. 7 inside a tight <code>[1 - 3e-4, 1 + 4e-4]</code> clip band).</em></p>
+<hr>
+<h2 id="intuition-from-scratch-and-a-tiny-worked-example">Intuition from Scratch (and a Tiny Worked Example)</h2>
+<p>In RLVR, we prompt the model and sample a group of <code>G</code> candidate answers (rollouts) from the old policy <code>pi_old</code>. After a verifier assigns a scalar reward <code>r_i</code> to each rollout <code>i</code>, we compute its <strong>group-relative advantage</strong>:</p>
+<pre><code>A_i = (r_i - mean(r)) / (std(r) + adv_eps)</code></pre>
+<p>Suppose a single 4-token answer has the following per-token log-probability changes (<code>log pi(t) - log pi_old(t)</code>) caused by sparse MoE routing jitter:</p>
+<table><thead><tr><th>Token</th><th><code>log(pi / pi_old)</code></th><th>Token ratio <code>exp(d)</code> (GRPO)</th></tr></thead><tbody>
+<tr><td><code>t1</code></td><td><code>+0.40</code></td><td><code>1.4918</code> (clipped!)</td></tr>
+<tr><td><code>t2</code></td><td><code>-0.40</code></td><td><code>0.6703</code> (clipped!)</td></tr>
+<tr><td><code>t3</code></td><td><code>+0.30</code></td><td><code>1.3499</code> (clipped!)</td></tr>
+<tr><td><code>t4</code></td><td><code>-0.299</code></td><td><code>0.7416</code> (clipped!)</td></tr>
+</tbody></table>
+<ul>
+<li><strong>GRPO</strong> clips all four tokens aggressively because individual expert flips moved each token far from <code>1.0</code>.</li>
+<li><strong>GSPO (Eq. 7)</strong> takes the <strong>mean of the log-ratios first</strong>, then exponentiates (a geometric mean):</li>
+</ul>
+<pre><code>log s_i = (+0.40 - 0.40 + 0.30 - 0.299) / 4 = +0.00025
+s_i     = exp(+0.00025)                     = 1.00025</code></pre>
+<p>Because upward and downward routing flips cancel across the sequence, <code>s_i</code> stays near <code>1.0</code> with much lower variance. That is why GSPO uses a <strong>much tighter clipping band</strong>: <code>[1 - 3e-4, 1 + 4e-4]</code> instead of GRPO&#x27;s <code>[0.80, 1.20]</code>.</p>
+<p><img src="../../assets/blog/rl_gspo_animation.gif" alt="Looping Animation of Token Ratios Collapsing into Sequence Ratio" loading="lazy"></p>
+<p><em>Figure 2: Looping Helion Solar animation showing 16 noisy per-token ratios from rollout 0 of <code>TinySparseMoELM</code> collapsing smoothly into the single geometric-mean GSPO sequence ratio <code>s_0 = 1.0032</code>.</em></p>
+<hr>
+<h2 id="helion-implementation">Helion Implementation</h2>
+<p>Helion adds four focused, single-class modules with mirrored unit tests:</p>
+<table><thead><tr><th>Component</th><th>Module</th><th>Responsibility</th></tr></thead><tbody>
+<tr><td><code>GspoConfig</code></td><td><code>src/helion/rl/config/gspo_config.py</code></td><td>Frozen <code>StrictModel</code> with bool-rejecting numeric validators and GSPO defaults (<code>clip_eps_low=3e-4</code>, <code>clip_eps_high=4e-4</code>, <code>variant=&quot;sequence&quot;</code>).</td></tr>
+<tr><td><code>GspoLoss</code></td><td><code>src/helion/rl/algorithms/gspo_loss.py</code></td><td>Eq. 7 length-normalized sequence ratio, <code>sequence</code> and <code>token_sg</code> clipped surrogates, detached advantages, and optional Schulman k3 <strong>Kullback–Leibler (KL)</strong> penalty.</td></tr>
+<tr><td><code>GspoStep</code></td><td><code>src/helion/rl/pipelines/gspo_step.py</code></td><td>Runs backward, gradient clipping, and optimizer step, returning <code>gspo_*</code> scalar telemetry.</td></tr>
+<tr><td><code>GspoTelemetryMetric</code></td><td><code>src/helion/metrics/diagnostics/gspo_telemetry_metric.py</code></td><td>Registered as <code>@METRICS.register(&quot;gspo_telemetry&quot;)</code>; returns <code>{}</code> when GSPO keys are absent.</td></tr>
+</tbody></table>
+<h3>Core Eq. 7 Ratio Calculation (<code>GspoLoss._compute_ratios</code>)</h3>
+<pre><code>        token_log_ratio = log_probs - old_log_probs  # (G, T)
+        clamped_tok = token_log_ratio.clamp(-_LOG_RATIO_CLAMP, _LOG_RATIO_CLAMP)  # (G, T)
+        token_ratio = torch.exp(clamped_tok)  # (G, T)
+        log_seq_ratio = (token_log_ratio * mask).sum(dim=-1) / safe_seq_lens  # (G,)
+        seq_ratio = torch.exp(log_seq_ratio.clamp(-_LOG_RATIO_CLAMP, _LOG_RATIO_CLAMP))  # (G,)</code></pre>
+<h3>Stop-Gradient Variant (<code>variant=&quot;token_sg&quot;</code>)</h3>
+<p>When per-token gradient weighting is desired without re-introducing token-level ratio variance, GSPO-token attaches the gradient strictly to <code>log_probs - log_probs.detach()</code>:</p>
+<pre><code>        sg_raw = log_probs - log_probs.detach()  # (G, T)
+        sg_delta = sg_raw.clamp(-_LOG_RATIO_CLAMP, _LOG_RATIO_CLAMP)  # (G, T)
+        tok_ratio = seq_ratio.detach().unsqueeze(-1) * torch.exp(sg_delta)  # (G, T)</code></pre>
+<p>Notice that on sequences of equal valid length, <code>token_sg</code> and <code>sequence</code> produce the exact same forward loss; on sequences of unequal valid length, <code>token_sg</code> weights each valid token equally while <code>sequence</code> weights each sequence equally.</p>
+<h3>7B MoE Config Template</h3>
+<p><code>configs/training/rl/helion_7b_gspo_moe.yaml</code> targets <code>configs/models/helion_7b/moe_e17_looped_k1_8.yaml</code> with <code>gspo_telemetry</code> enabled for both console and TensorBoard logging. It leaves <code>init_from: null</code> intentionally to document that RL post-training must start from a pretrained or <strong>Supervised Fine-Tuning (SFT)</strong> checkpoint — never random weights.</p>
+<hr>
+<h2 id="measured-cpu-results-tiny-sparse-moe-controlled-jitter">Measured CPU Results (Tiny Sparse MoE &amp; Controlled Jitter)</h2>
+<p>All numbers below come directly from executing the interactive notebook <a href="../../notebooks/rl/gspo_tutorial.ipynb"><code>notebooks/rl/gspo_tutorial.ipynb</code></a> on CPU:</p>
+<table><thead><tr><th>Experiment</th><th>Token Ratio Std (GRPO)</th><th>Seq Ratio Std (GSPO)</th><th>Std Reduction</th><th>Extra Metric</th></tr></thead><tbody>
+<tr><td>Controlled cancelling jitter (<code>G=8, T=16</code>)</td><td><code>0.2799</code></td><td><code>0.037475</code></td><td><strong>7.5×</strong></td><td>GRPO wide clip frac <code>[0.8, 1.2]</code>: <code>0.562</code> vs GSPO seq clip frac <code>[1-3e-4, 1+4e-4]</code>: <code>0.125</code></td></tr>
+<tr><td><code>TinySparseMoELM</code> (<code>41,344</code> params, 4E top-2, 20 steps, <code>0.07s</code>)</td><td><code>0.0622</code></td><td><code>0.0211</code></td><td><strong>2.94×</strong></td><td>Mean expert top-2 flip rate: <code>36.0%</code></td></tr>
+</tbody></table>
+<p><img src="../../assets/blog/rl_gspo_diagnostics.png" alt="Static Diagnostic Plot of GSPO vs GRPO Volatility on TinySparseMoELM" loading="lazy"></p>
+<p><em>Figure 3: Left — ratio standard deviation across 20 real CPU optimization steps of <code>TinySparseMoELM</code> with injected MoE routing jitter (<code>0.35</code>). Right — single rollout <code>0</code> comparing 16 noisy per-token ratios against the smooth GSPO sequence ratio <code>s_0 = 1.0032</code>.</em></p>
+<hr>
+<h2 id="try-the-interactive-notebook">Try the Interactive Notebook</h2>
+<p>Open <a href="../../notebooks/rl/gspo_tutorial.ipynb"><code>notebooks/rl/gspo_tutorial.ipynb</code></a> to step through the math, run the real Helion classes, train <code>TinySparseMoELM</code> in under a second on CPU, and regenerate the Helion Solar GIF animation and diagnostic plots.</p>
+<hr>
+<h2 id="honest-limits-open-work">Honest Limits &amp; Open Work</h2>
+<ul>
+<li><strong>No 7B GPU RLVR run yet:</strong> These measurements validate the algorithm and variance reduction on CPU synthetic/tiny-MoE benchmarks. Full <code>helion_7b_moe_e17_looped_k1_8</code> post-training requires a pretrained/SFT checkpoint (<code>init_from</code>), an online rollout engine, and a task verifier loop.</li>
+<li><strong>No dynamic routing replay comparison yet:</strong> <code>moe_e17_looped_k1_8.yaml</code> already supports <code>route_replay: true</code>; comparing GSPO alone vs GSPO + Routing Replay on real reasoning benchmarks remains future work.</li>
+<li><strong>Pre-existing unrelated <code>mypy</code> errors:</strong> <code>src/helion/nn/layers/looping/loop_conditioner.py</code> has 4 pre-existing <code>mypy</code> errors unrelated to GSPO; all 6 new/modified GSPO files pass <code>mypy</code> and <code>ruff</code> with zero errors.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
