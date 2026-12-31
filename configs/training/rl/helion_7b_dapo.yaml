@@ -1,0 +1,30 @@
+# DAPO (Decoupled Clip and Dynamic Sampling Policy Optimization) post-training config
+# Reference: Yu et al. (2025), arXiv:2503.14476
+#
+# Model: configs/models/helion_7b/dense_looped_k1_8.yaml
+# Checkpoint requirement: pass a pretrained/midtrained Helion 7B checkpoint via
+# `init_from: <path/to/checkpoint.pt>` before launching an online RL run.
+# No default checkpoint path is hardcoded here so runs fail loudly if unconfigured.
+
+model_config: configs/models/helion_7b/dense_looped_k1_8.yaml
+init_from: null
+
+dapo:
+  group_size: 8
+  clip_eps_low: 0.2
+  clip_eps_high: 0.28
+  kl_coeff: 0.0
+  adv_eps: 1.0e-6
+  dynamic_sampling: true
+  overlong_max_len: 4096
+  overlong_buffer_len: 512
+  overlong_penalty_factor: 1.0
+  token_level_loss: true
+  grad_clip_norm: 1.0
+  seed: 42
+
+metrics:
+  console:
+    - dapo_telemetry
+  tensorboard:
+    - dapo_telemetry
