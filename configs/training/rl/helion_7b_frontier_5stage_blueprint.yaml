@@ -1,0 +1,50 @@
+# Helion 7B — 5-Stage Convergent Frontier Post-Training Blueprint (ScaleRL)
+# Reference: ScaleRL (arXiv:2510.13786, Khatri et al., 2025)
+
+model_config: configs/models/helion_7b/dense_looped_k1_8.yaml
+
+scale_rl:
+  r0_min: 0.0
+  max_fit_steps: 500
+  fit_lr: 0.05
+  stages:
+    - cold_start_sft
+    - online_rlvr
+    - multiturn_agentic
+    - hybrid_alignment
+    - opd_consolidation
+  rlvr_max_kl_coeff: 0.01
+  alignment_kl_beta: 0.03
+  seed: 42
+
+stage_blueprint:
+  cold_start_sft:
+    goal: "Seed structured reasoning format (<think>...</think>) and instruction adherence."
+    kl_policy: "none"
+    checkpoint_out: "outputs/posttrain/helion_7b/01_cold_start_sft"
+  online_rlvr:
+    goal: "Verifiable reasoning RL (GRPO/RLVR) with tight KL ceiling to allow exploration."
+    kl_policy: "kl_coeff <= 0.01 (enforced by FrontierStageOrchestrator)"
+    checkpoint_in: "outputs/posttrain/helion_7b/01_cold_start_sft"
+    checkpoint_out: "outputs/posttrain/helion_7b/02_online_rlvr"
+  multiturn_agentic:
+    goal: "Multi-turn tool use, code execution, and environment feedback rollouts."
+    kl_policy: "optional"
+    checkpoint_in: "outputs/posttrain/helion_7b/02_online_rlvr"
+    checkpoint_out: "outputs/posttrain/helion_7b/03_multiturn_agentic"
+  hybrid_alignment:
+    goal: "General helpfulness, safety, and style alignment anchored near alignment_kl_beta."
+    kl_policy: "anchor target = 0.03"
+    checkpoint_in: "outputs/posttrain/helion_7b/03_multiturn_agentic"
+    checkpoint_out: "outputs/posttrain/helion_7b/04_hybrid_alignment"
+  opd_consolidation:
+    goal: "On-policy distillation consolidating specialist teachers back into one checkpoint."
+    kl_policy: "optional"
+    checkpoint_in: "outputs/posttrain/helion_7b/04_hybrid_alignment"
+    checkpoint_out: "outputs/posttrain/helion_7b/05_opd_consolidation"
+
+metrics:
+  console:
+    - scale_rl_telemetry
+  tensorboard:
+    - scale_rl_telemetry

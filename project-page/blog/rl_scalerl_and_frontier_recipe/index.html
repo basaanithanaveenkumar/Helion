@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ScaleRL &amp; the 5-Stage Convergent Frontier Post-Training Recipe · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rl_scalerl_and_frontier_recipe.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>ScaleRL &amp; the 5-Stage Convergent Frontier Post-Training Recipe</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="ScaleRL &amp; the 5-Stage Convergent Frontier Post-Training Recipe" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#acronyms-explained">Acronyms Explained</a></li><li><a href="#how-scalerl-works-with-a-worked-example">How ScaleRL Works (With a Worked Example)</a></li><li><a href="#the-5-stage-convergent-frontier-recipe">The 5-Stage Convergent Frontier Recipe</a></li><li><a href="#synthetic-cpu-results-looping-animation">Synthetic CPU Results &amp; Looping Animation</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
+      <blockquote><p><strong>Interactive Tutorial:</strong> Run the CPU notebook <a href="https://github.com/basaanithanaveenkumar/Helion/blob/feat/rl-scalerl-frontier-recipe/notebooks/rl/scalerl_frontier_recipe_tutorial.ipynb"><code>notebooks/rl/scalerl_frontier_recipe_tutorial.ipynb</code></a> to step through the 5-stage orchestrator, fit synthetic scaling curves, and regenerate the plots below.</p></blockquote>
+<p><img src="../../assets/blog/rl_scalerl_frontier_diagram.jpg" alt="ScaleRL &amp; 5-Stage Convergent Frontier Post-Training" loading="lazy"></p>
+<h2 id="why">Why</h2>
+<p>Training a base Large Language Model (<strong>LLM</strong>) only predicts the next token from web, code, and math text. Turning it into a reliable reasoning and tool-using assistant requires <strong>post-training</strong> — mostly Reinforcement Learning (<strong>RL</strong>). Two practical problems hurt teams running RL post-training today:</p>
+<ol>
+<li><strong>Blind compute budgets:</strong> small early RL runs can look flat or noisy, making it hard to tell whether an algorithm will plateau early or keep climbing with more compute.</li>
+<li><strong>Conflicting stage objectives:</strong> pushing math reasoning with a heavy Kullback–Leibler (<strong>KL</strong>) divergence penalty chokes exploration, while removing KL anchors during helpfulness alignment causes style drift and forgets earlier skills.</li>
+</ol>
+<h2 id="what">What</h2>
+<p>This post adds the <strong>ScaleRL</strong> sigmoidal scaling-law fitter (<code>arXiv:2510.13786</code>, Khatri et al., 2025) and a <strong>5-stage convergent frontier post-training orchestrator</strong> to Helion, with zero new dependencies (pure PyTorch and Pydantic):</p>
+<ul>
+<li><strong><code>ScaleRlConfig</code></strong>: validated configuration for fit hyperparameters, the 5 stage names, and per-stage KL bounds (<code>rlvr_max_kl_coeff = 0.01</code>, <code>alignment_kl_beta = 0.03</code>).</li>
+<li><strong><code>ScaleRlFitter</code></strong>: pure-PyTorch fitter for the S-shaped pass-rate law $R(C) = R_0 + \frac{A - R_0}{1 + (C_{\text{mid}} / C)^B}$ with multi-algorithm ranking.</li>
+<li><strong><code>FrontierStageOrchestrator</code></strong>: enforces exact stage ordering, checkpoint handoff manifests, and KL policy guards across all five stages.</li>
+<li><strong><code>ScaleRlTelemetryMetric</code></strong> (<code>@METRICS.register(&quot;scale_rl_telemetry&quot;)</code>): config-driven diagnostic metric emitting <code>scale_rl/*</code> averages (returning <code>{}</code> when absent).</li>
+<li><strong>7B Blueprint Config</strong>: <code>configs/training/rl/helion_7b_frontier_5stage_blueprint.yaml</code> referencing <code>configs/models/helion_7b/dense_looped_k1_8.yaml</code>.</li>
+</ul>
+<p>On our synthetic 3-algorithm CPU demo (<code>12</code> compute points per curve), <code>ScaleRlFitter</code> recovered each curve&#x27;s asymptotic ceiling $A$ and midpoint $C_{\text{mid}}$ cleanly with pure PyTorch optimization.</p>
+<h2 id="acronyms-explained">Acronyms Explained</h2>
+<ul>
+<li><strong>SFT</strong>: Supervised Fine-Tuning — teaches output formatting (such as <code>&lt;think&gt;...&lt;/think&gt;</code>) on curated examples.</li>
+<li><strong>RLVR</strong>: Reinforcement Learning with Verifiable Rewards — optimizes tasks like math and code checked by automated graders.</li>
+<li><strong>GRPO</strong>: Group Relative Policy Optimization — scores a group of rollouts per prompt relative to each other without a critic model.</li>
+<li><strong>KL</strong>: Kullback–Leibler divergence — measures how far the trained policy drifts from the reference checkpoint.</li>
+<li><strong>OPD</strong>: On-Policy Distillation — consolidates specialist teacher checkpoints back into a single deployable model.</li>
+</ul>
+<h2 id="how-scalerl-works-with-a-worked-example">How ScaleRL Works (With a Worked Example)</h2>
+<p>ScaleRL models benchmark pass rate $R(C)$ as a smooth S-curve against RL compute $C$:</p>
+<p>$$R(C) = R_0 + \frac{A - R_0}{1 + (C_{\text{mid}} / C)^B}$$</p>
+<p>Imagine a model starts after <strong>Cold-Start SFT</strong> at $R_0 = 0.18$ (<code>18%</code>), approaches a ceiling $A = 0.78$ (<code>78%</code>), reaches halfway at $C_{\text{mid}} = 36$ compute units, and has steepness $B = 1.0$:</p>
+<ul>
+<li>At $C = 36$: $(36 / 36)^1 = 1$, so $R(36) = 0.18 + \frac{0.60}{2} = 0.48$ (exact midpoint).</li>
+<li>At $C = 360$: $(36 / 360)^1 = 0.1$, so $R(360) = 0.18 + \frac{0.60}{1.1} \approx 0.725$ (<code>72.5%</code>).</li>
+<li>As $C \to \infty$: $(C_{\text{mid}} / C)^B \to 0$, so $R(C) \to A = 0.78$.</li>
+</ul>
+<p>Comparing two RL recipes by their fitted $A$ and $C_{\text{mid}}$ lets you spot an algorithm that starts slightly slower yet converges to a <strong>much higher ceiling</strong>.</p>
+<pre><code>from helion.evaluation.scale_rl_fitter import ScaleRlFitter
+from helion.rl.config.scale_rl_config import ScaleRlConfig
+
+config = ScaleRlConfig()
+fitter = ScaleRlFitter(config)
+fit = fitter.fit(compute_obs, pass_rates)
+# fit -&gt; {&quot;r0&quot;: ..., &quot;asymptote_a&quot;: ..., &quot;c_mid&quot;: ..., &quot;slope_b&quot;: ..., &quot;r_squared&quot;: ..., &quot;mse&quot;: ...}</code></pre>
+<h2 id="the-5-stage-convergent-frontier-recipe">The 5-Stage Convergent Frontier Recipe</h2>
+<pre><code>Stage 1            Stage 2             Stage 3               Stage 4              Stage 5
+cold_start_sft --&gt; online_rlvr ------&gt; multiturn_agentic --&gt; hybrid_alignment --&gt; opd_consolidation
+(format seeds)     (KL &lt;= 0.01)        (tool rollouts)       (KL anchor 0.03)     (single checkpoint)</code></pre>
+<p><code>FrontierStageOrchestrator</code> guards every transition so pipelines cannot skip stages, lose checkpoint lineage, or accidentally run reasoning RL with an excessive KL penalty:</p>
+<pre><code>from helion.rl.pipelines.frontier_stage_orchestrator import FrontierStageOrchestrator
+
+orch = FrontierStageOrchestrator(config)
+orch.begin_stage(&quot;cold_start_sft&quot;)
+sft_manifest = orch.complete_stage(&quot;cold_start_sft&quot;, &quot;outputs/posttrain/01_sft&quot;)
+
+# Fails with ValueError if kl_coeff &gt; config.rlvr_max_kl_coeff (0.01)
+orch.begin_stage(&quot;online_rlvr&quot;, input_manifest=sft_manifest, kl_coeff=0.005)</code></pre>
+<h2 id="synthetic-cpu-results-looping-animation">Synthetic CPU Results &amp; Looping Animation</h2>
+<p><img src="../../assets/blog/rl_scalerl_frontier_curves.png" alt="ScaleRL Sigmoidal Fits Across Three Synthetic RL Algorithms" loading="lazy"></p>
+<p><em>Notice how each algorithm flattens toward its own horizontal dotted asymptote $A$. A higher-ceiling recipe wins as compute grows even when early compute looks similar.</em></p>
+<p><img src="../../assets/blog/rl_scalerl_frontier_animation.gif" alt="ScaleRL Scaling Trajectory Animation" loading="lazy"></p>
+<p><em>Looping animation tracking the three fitted S-curves across log-scale RL compute and the five frontier post-training stages.</em></p>
+<table><thead><tr><th>Algorithm</th><th>$R_0$</th><th>Ceiling $A$</th><th>$C_{\text{mid}}$</th><th>Slope $B$</th><th>$R^2$</th><th>MSE</th></tr></thead><tbody>
+<tr><td><code>scalerl_recipe</code></td><td><code>0.183</code></td><td><code>0.782</code></td><td><code>36.2</code></td><td><code>1.073</code></td><td><code>0.9993</code></td><td><code>0.000035</code></td></tr>
+<tr><td><code>grpo_baseline</code></td><td><code>0.176</code></td><td><code>0.681</code></td><td><code>58.7</code></td><td><code>0.906</code></td><td><code>0.9978</code></td><td><code>0.000060</code></td></tr>
+<tr><td><code>tight_kl_rl</code></td><td><code>0.187</code></td><td><code>0.525</code></td><td><code>38.2</code></td><td><code>0.942</code></td><td><code>0.9993</code></td><td><code>0.000010</code></td></tr>
+</tbody></table>
+<p><em>Exact CPU fit outputs reproduced by executing <code>notebooks/rl/scalerl_frontier_recipe_tutorial.ipynb</code> (<code>1.280s</code> total on CPU).</em></p>
+<h2 id="honest-limits">Honest Limits</h2>
+<ul>
+<li>All scaling curves and stage checkpoints in this PR are <strong>synthetic CPU demonstrations</strong>, not measured 7B GPU post-training runs.</li>
+<li><code>ScaleRlFitter</code> uses pure PyTorch <code>Adam</code> in <code>float64</code> (no <code>scipy</code> dependency). On very flat or extremely noisy data with fewer than 6 points, parameter identifiability for $A$ and $C_{\text{mid}}$ degrades.</li>
+<li><code>FrontierStageOrchestrator</code> validates stage ordering, handoff manifests, and KL policy caps; distributed rollout workers and online preference trainers remain separate components.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
