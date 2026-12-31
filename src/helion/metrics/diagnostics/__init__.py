@@ -1,6 +1,7 @@
 """Diagnostic metrics for optimization, representation, MoE, and data health."""
 
 from helion.metrics.diagnostics.activation_stats import ActivationStats
+from helion.metrics.diagnostics.agentic_telemetry_metric import AgenticTelemetryMetric
 from helion.metrics.diagnostics.attention_logit_max import AttentionLogitMax
 from helion.metrics.diagnostics.clip_fraction import ClipFraction
 from helion.metrics.diagnostics.domain_mix import DomainMix
@@ -18,6 +19,7 @@ from helion.metrics.diagnostics.valid_token_fraction import ValidTokenFraction
 
 __all__ = [
     "ActivationStats",
+    "AgenticTelemetryMetric",
     "AttentionLogitMax",
     "ClipFraction",
     "DomainMix",

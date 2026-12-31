@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Multi-Turn Agentic RL (Search-R1) with Observation Loss Masking · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rl_agentic_multiturn_search_r1.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Multi-Turn Agentic RL (Search-R1) with Observation Loss Masking</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Multi-Turn Agentic RL (Search-R1) with Observation Loss Masking" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#worked-multi-turn-token-masking-example">Worked Multi-Turn Token-Masking Example</a></li><li><a href="#core-loss-implementation">Core Loss Implementation</a></li><li><a href="#cpu-learning-curve">CPU Learning Curve</a></li><li><a href="#honest-limits-open-work">Honest Limits &amp; Open Work</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Single-turn Reinforcement Learning from Verifiable Rewards (RLVR) teaches a Large Language Model (LLM) to reason and answer in one shot. Real assistants, however, often need to <strong>call a search tool</strong>, inspect what comes back, decide whether to search again, and only then produce a final answer.</p>
+<p>If you naively apply a policy-gradient loss across the entire multi-turn transcript, something breaks: the model gets pushed to increase or decrease the probability of <strong><code>&lt;tool_response&gt;</code> tokens written by the external search engine</strong>, not by the model itself. That wastes gradient signal and corrupts the policy.</p>
+<h2 id="what">What</h2>
+<p>This post adds Helion&#x27;s <strong>Search-R1</strong> (Jin et al., 2025, <code>arXiv:2503.09516</code>) multi-turn agentic Reinforcement Learning (RL) loop with <strong>exact observation loss masking</strong>, a <strong>deterministic local TF-IDF (Term Frequency–Inverse Document Frequency) corpus search environment</strong>, and a <strong>beginner-friendly interactive notebook</strong>:</p>
+<ul>
+<li><code>AgenticRlConfig</code> (<code>src/helion/rl/config/agentic_rl_config.py</code>): strict Pydantic config (<code>group_size=8</code>, <code>max_turns=6</code>, <code>mask_observation_tokens=True</code>, asymmetric clip bounds <code>clip_eps_low=0.2</code>, <code>clip_eps_high=0.28</code>, <code>kl_coeff=0.0</code>).</li>
+<li><code>AgentEnvironment</code> &amp; <code>SearchToolEnvironment</code> (<code>src/helion/rl/policies/</code>): abstract turn-based contract and offline deterministic TF-IDF corpus search tool (zero network).</li>
+<li><code>MultiturnRolloutCollector</code> (<code>src/helion/rl/policies/multiturn_rollout_collector.py</code>): collects <code>G</code> interleaved multi-turn episodes with explicit <code>loss_mask = 1.0</code> on assistant tokens and <code>0.0</code> on <code>&lt;tool_response&gt;</code> observations.</li>
+<li><code>AgenticLoss</code> (<code>src/helion/rl/algorithms/agentic_loss.py</code>): critic-free asymmetric clipped Group Relative Policy Optimization (GRPO) surrogate strictly masked by <code>loss_mask</code>.</li>
+<li><code>AgenticRlStep</code> (<code>src/helion/rl/pipelines/agentic_rl_step.py</code>): single-step orchestrator emitting <code>agentic_*</code> telemetry.</li>
+<li><code>AgenticTelemetryMetric</code> (<code>src/helion/metrics/diagnostics/agentic_telemetry_metric.py</code>): registered under <code>METRICS</code> as <code>&quot;agentic_telemetry&quot;</code>.</li>
+<li>Stage 3 config: <code>configs/training/rl/helion_7b_agentic_multiturn.yaml</code> (referencing <code>configs/models/helion_7b/dense_looped_k1_8.yaml</code>).</li>
+<li>Interactive tutorial: <code>notebooks/rl/agentic_multiturn_rl_tutorial.ipynb</code> (5 executed code cells, 0 errors).</li>
+</ul>
+<p><strong>Headline CPU measurements (reproduced in the tutorial notebook):</strong></p>
+<ul>
+<li><strong>Observation gradient leakage:</strong> <code>0.00000000e+00</code> exact zero max <code>|grad|</code> on <code>&lt;tool_response&gt;</code> tokens (<code>mask = 0.0</code>), vs <code>3.59051004e-02</code> mean <code>|grad|</code> on model-generated action tokens (<code>mask = 1.0</code>).</li>
+<li><strong>Tiny CPU policy (<code>19,075</code> params, 40 GRPO steps):</strong> success rate climbed from <strong><code>0.850</code></strong> (steps 1–5) to <strong><code>1.000</code></strong> (steps 36–40), with mean turns <code>1.9906</code>, tool-call rate <code>0.9906</code>, and observation-masked fraction <code>0.3715</code>.</li>
+<li><strong>Blind unit tests:</strong> <code>64 passed in 0.85s</code> across all 7 mirrored test modules.</li>
+</ul>
+<p><img src="../../assets/blog/rl_agentic_multiturn_diagram.jpg" alt="Search-R1 Multi-Turn Agentic RL Architecture" loading="lazy"></p>
+<p><em>Figure 1 — Notice the dashed amber Tool Environment box (<code>mask = 0</code>): retrieved <code>&lt;tool_response&gt;</code> text loops back as context for the next turn, while gradients during the masked GRPO update flow exclusively into teal <code>mask = 1</code> model tokens.</em></p>
+<h2 id="worked-multi-turn-token-masking-example">Worked Multi-Turn Token-Masking Example</h2>
+<p>Consider one 2-turn episode asking: <em>&quot;How many special tokens are reserved in Helion&#x27;s SuperBPE tokenizer?&quot;</em></p>
+<pre><code>[0] PROMPT      | mask=0.0 (GRAD=ZERO  ) | How many special tokens are reserved in Helion&#x27;s SuperBPE tokenizer?
+[1] ASSISTANT   | mask=1.0 (GRAD=ACTIVE) | &lt;think&gt;Let me search for Helion tokenizer special tokens.&lt;/think&gt; &lt;tool_call&gt;SuperBPE special tokens&lt;/tool_call&gt;
+[2] OBSERVATION | mask=0.0 (GRAD=ZERO  ) | &lt;tool_response&gt; [Helion Tokenizer] Helion uses a 64k SuperBPE byte-level tokenizer with 256 reserved special tokens. &lt;/tool_response&gt;
+[3] ASSISTANT   | mask=1.0 (GRAD=ACTIVE) | &lt;think&gt;The search result says 256 reserved special tokens.&lt;/think&gt; &lt;answer&gt;256&lt;/answer&gt;</code></pre>
+<p>The verifier awards <code>1.0</code> for matching <code>&quot;256&quot;</code>. In this episode, <code>obs_masked_frac = 0.444</code> (nearly half of all non-prompt tokens came from the tool response and are strictly masked out of the loss).</p>
+<p><img src="../../assets/blog/rl_agentic_multiturn_animation.gif" alt="Search-R1 Multi-Turn Token Stream Animation" loading="lazy"></p>
+<p><em>Figure 2 — Looping token-by-token view of a single Search-R1 episode. Teal solid tokens (<code>mask=1</code>) receive policy gradients; amber dashed <code>&lt;tool_response&gt;</code> tokens (<code>mask=0</code>) receive exact zero gradient.</em></p>
+<h2 id="core-loss-implementation">Core Loss Implementation</h2>
+<p><code>AgenticLoss.forward()</code> follows four numbered steps so any reader can verify observation masking at a glance:</p>
+<pre><code># Step 1: compute detached group-relative advantages.
+advantages = self.compute_advantages(rewards).unsqueeze(-1)  # (G, 1)
+# Step 2: compute asymmetric clipped policy ratio objective.
+log_ratio = log_probs - old_log_probs.detach()  # (G, T)
+ratio = torch.exp(log_ratio.clamp(-10.0, 10.0))  # (G, T)
+clipped = ratio.clamp(1.0 - self.clip_eps_low, 1.0 + self.clip_eps_high)  # (G, T)
+pg_loss = -torch.minimum(ratio * advantages, clipped * advantages)  # (G, T)
+# Step 3: add optional unbiased Schulman k3 KL penalty.
+kl = torch.zeros_like(pg_loss)  # (G, T)
+if ref_log_probs is not None and self.kl_coeff &gt; 0.0:
+    delta = (ref_log_probs.detach() - log_probs).clamp(-10.0, 10.0)  # (G, T)
+    kl = torch.exp(delta) - delta - 1.0  # (G, T)
+per_token = pg_loss + self.kl_coeff * kl  # (G, T)
+# Step 4: strictly mask by loss_mask so masked tokens receive exact zero gradient.
+mask = loss_mask.to(dtype=per_token.dtype, device=per_token.device)  # (G, T)
+denom = mask.sum().clamp_min(1.0)  # ()
+loss = (per_token * mask).sum() / denom  # ()
+mean_kl = (kl * mask).sum() / denom  # ()</code></pre>
+<p>Asymmetric clipping (<code>[1 - 0.2, 1 + 0.28]</code>) allows slightly larger upward probability moves on rare correct tool-calling trajectories while keeping downward updates bounded. Setting <code>kl_coeff = 0.0</code> by default matches Search-R1&#x27;s reference-free option; when enabled, the unbiased Schulman <code>k3</code> estimator (<code>exp(delta) - delta - 1</code>) is also masked by <code>loss_mask</code>.</p>
+<h2 id="cpu-learning-curve">CPU Learning Curve</h2>
+<p><img src="../../assets/blog/rl_agentic_multiturn_stats.png" alt="Tiny CPU Policy Multi-Turn Agentic RL Stats" loading="lazy"></p>
+<p><em>Figure 3 — Success rate, tool-call rate, and observation-masked fraction across 40 CPU GRPO steps with the 19,075-parameter tutorial policy.</em></p>
+<h2 id="honest-limits-open-work">Honest Limits &amp; Open Work</h2>
+<ul>
+<li><strong>Local corpus only:</strong> <code>SearchToolEnvironment</code> uses an in-memory deterministic TF-IDF index with zero network access. No live web search or Docker code-execution sandbox has been run yet.</li>
+<li><strong>CPU toy policy only:</strong> The notebook demonstrates mechanics with a <code>19,075</code>-parameter discrete macro-action policy on CPU. Full <code>helion_7b</code> multi-turn RL rollouts on GPU remain unrun.</li>
+<li><strong>Whitespace mask statistics:</strong> <code>MultiturnRolloutCollector.obs_masked_frac</code> uses lightweight whitespace word counts for model-agnostic telemetry; exact token-ID masking happens downstream on the <code>(G, T)</code> <code>loss_mask</code> tensor passed to <code>AgenticLoss</code>.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
