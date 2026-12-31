@@ -5,6 +5,7 @@ import torch.nn as nn
 from loguru import logger
 
 from helion.training.engine.compile_targets import CompileTargets
+from helion.training.engine.deepseek_mtp_attacher import DeepSeekMtpAttacher
 from helion.training.engine.train_config import TrainConfig
 
 
@@ -41,6 +42,8 @@ class ModelPreparer:
             if config.pure_bf16
             else model.to(device)
         )
+        if config.mtp is not None:
+            moved = DeepSeekMtpAttacher.attach(moved, config.mtp)
         if config.flash_attention is not None:
             for mod in moved.modules():
                 dispatch = getattr(mod, "fa_dispatch", None)

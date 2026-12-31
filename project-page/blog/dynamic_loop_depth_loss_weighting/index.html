@@ -118,7 +118,7 @@ class LoopDepthWeightedLoss(nn.Module):
 <li><strong>Relative gradient shift against <code>k = 1</code>:</strong> with <code>normalize_across_step: false</code>, raising <code>k = 8</code> to <code>1.8×</code> increases the overall gradient magnitude before clipping; with <code>normalize_across_step: true</code>, it preserves average scale by down-weighting <code>k = 1</code> (e.g., <code>0.74×</code>). Watch <code>perplexity/k1</code> whenever turning this on.</li>
 <li><strong>Fixed <code>nn/</code> and checkpoint compatibility:</strong> the loss operates entirely inside <code>StepRunner</code>, so checkpoints saved with <code>enabled: false</code> load strictly into <code>enabled: true</code> runs and vice versa.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_muon_8bit/">← BF16 + 8-bit Muon: Quantized Momentum + 8-bit Au</a><a href="../elr_mixed_depth_loop_schedule/">Alternating Mixed-Depth Looping (`k = 1..4`) and →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../deepseek_mtp_unrolled_chained_7b/">← Variant A: Unrolled Chained DeepSeek-V3 MTP on H</a><a href="../elr_mixed_depth_loop_schedule/">Alternating Mixed-Depth Looping (`k = 1..4`) and →</a></nav>
     </article>
   </main>
 </body>

@@ -84,6 +84,8 @@ training:
     custom_weights: null
     normalize_across_step: false
     scale_aux_losses: false
+  # Optional DeepSeek-V3 style MTP extension (null = disabled; set variant: chained or looped).
+  mtp: null
   use_compile: false  # Regional compile is handled by torch_titan_fp8 after FP8 conversion.
   strict_grad_flow: false
   eval_every_steps: 8000

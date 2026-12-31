@@ -139,6 +139,8 @@ class SequentialModelExpander:
             for k in ("stack", "loop", "loop_mode", "max_loops", "d_cond", "low_rank", "collect", "use_gradient_checkpointing", "entry_shift", "loop1_scale", "route_replay"):  # noqa: E501
                 if k in entry:
                     node[k] = entry[k]
+            if n_type == "deepseek_mtp_head":
+                node.update({k: entry[k] for k in ("share_weights", "d_cond", "low_rank", "entry_shift", "loop1_scale") if k in entry})  # noqa: E501
             if entry.get("loop_mode") == "elr" and "model_dim" in defs:
                 node["elr_model_dim"] = int(defs["model_dim"])
             nodes[n_name] = node

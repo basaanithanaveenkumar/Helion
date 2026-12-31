@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Variant C: ELR-Conditioned DeepSeek-V3 MTP on Helion 7B (`elr_looped` Default &amp; `elr_chained`) · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/deepseek_mtp_elr_conditioned_7b.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Variant C: ELR-Conditioned DeepSeek-V3 MTP on Helion 7B (`elr_looped` Default &amp; `elr_chained`)</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Variant C: ELR-Conditioned DeepSeek-V3 MTP on Helion 7B (`elr_looped` Default &amp; `elr_chained`)" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-step-0-stays-exact-from-scratch">How Step 0 Stays Exact (From Scratch)</a></li><li><a href="#real-code-highlights">Real Code Highlights</a></li><li><a href="#exact-measured-numbers-meta-7b-audit-all-4-variants">Exact Measured Numbers (Meta 7B Audit — All 4 Variants)</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p><a href="../deepseek_mtp_looped_shared_7b/">Variant B (Looped Shared-Block MTP — Multi-Token Prediction)</a> keeps parameter overhead tiny (<code>+220.3M</code>, <code>+3.25%</code>) by reusing a single 2-layer block across <code>k = 2, 3, 4, 5</code>, but its recurrence control is static: a hardcoded <code>0.5 * (state + base)</code> blend plus a simple additive <code>loop_embed</code> vector.</p>
+<p>Helion 7B&#x27;s own trunk already solves recurrent-depth conditioning using four battle-tested <strong>ELR</strong> (Enhanced Looped Reasoning) primitives:</p>
+<ol>
+<li><code>LoopConditioner</code> — sinusoidal <code>(i / k, k / K_max)</code> loop-step and loop-budget <strong>MLP</strong> (Multi-Layer Perceptron).</li>
+<li><code>EntryModulation</code> — conditioned <strong>RMS</strong> (Root Mean Square) scaling, input anchor re-injection, and optional shift <code>μ_e(c_i)</code>.</li>
+<li><code>LoopConditionedSublayer</code> — per-sublayer <strong>AdaLN</strong> (Adaptive Layer Normalization) scale/shift + gated low-rank adapter (<code>rank = 256</code>) + conditioned residual.</li>
+<li><code>AdaptiveDeltaUpdate</code> — learned state gate <code>β</code> and exact <code>π</code> exit factor <code>(π + exit_gate(c_i)) <em> β </em> (candidate - state)</code>.</li>
+</ol>
+<p>We asked: <strong>what happens when we bring those exact four ELR layers directly into DeepSeek-V3 MTP — both for looped shared-block MTP (<code>elr_looped</code>) and unrolled chained MTP (<code>elr_chained</code>) — without duplicating a single line of ELR math?</strong></p>
+<h2 id="what">What</h2>
+<p>This post introduces <strong>Variant C — ELR-Conditioned DeepSeek-V3 MTP</strong> in two config-selectable forms (while base <code>TrainConfig.mtp</code> remains <strong><code>null</code></strong> so untouched 7B runs stay bit-exact):</p>
+<ul>
+<li><strong><code>elr_looped</code> (Default <code>DeepSeekMtpConfig.variant</code> when MTP is enabled):</strong> 1 shared 2-layer <code>FFN = 8192</code> (<strong>FFN</strong> — Feed-Forward Network) stage looped <code>k = [2, 3, 4, 5]</code> across <code>t+2..t+5</code> with all four ELR modules (<code>LoopConditioner</code> + <code>EntryModulation</code> + <code>LoopConditionedSublayer</code> + <code>AdaptiveDeltaUpdate</code>).</li>
+<li>Measured 7B cost: <code>6,785,048,064</code> → <strong><code>7,033,994,752</code></strong> params (<strong><code>+248,946,688</code> / <code>+3.67%</code></strong> — only <strong><code>+28.7M</code></strong> over plain <code>looped</code>!), <strong><code>56</code></strong> new <code>state_dict</code> keys, <strong><code>9</code></strong> <strong>FP8</strong> (8-bit floating-point) linears + <strong><code>31</code></strong> <strong>BF16</strong> (16-bit Brain Floating Point) / <strong>FP32</strong> (32-bit Floating Point)-kept ELR linears, <strong><code>17</code></strong> <code>torch.compile</code> leaves.</li>
+<li><strong><code>elr_chained</code> (Optional unrolled ELR):</strong> 5 separate 1-layer <code>FFN = 8192</code> stages across <code>t+2..t+6</code> with <code>LoopConditioner</code> (encoding <code>stage / 5</code>), <code>LoopConditionedSublayer</code>, and <code>AdaptiveDeltaUpdate</code> (<code>π = 1.0</code>). Omits <code>EntryModulation</code> since each stage runs <code>k = 1</code> pass.</li>
+<li>Measured 7B cost: <code>6,785,048,064</code> → <strong><code>7,433,152,768</code></strong> params (<strong><code>+648,104,704</code> / <code>+9.55%</code></strong>), <strong><code>128</code></strong> new <code>state_dict</code> keys, <strong><code>25</code></strong> FP8 linears + <strong><code>64</code></strong> BF16/FP32-kept ELR linears, <strong><code>46</code></strong> <code>torch.compile</code> leaves.</li>
+<li><strong>100% old checkpoint compatibility:</strong> both forms match <strong><code>1,008 / 1,008</code></strong> base trunk keys with <code>0</code> mismatches and <code>0</code> unexpected keys.</li>
+<li><strong>Zero-change FP8, Muon8Bit &amp; compile routing:</strong> naming the wrappers <code>attn_cond</code>, <code>ffn_cond</code>, <code>loop_conditioner</code>, <code>entry_modulation</code>, and <code>adaptive_delta</code> automatically excludes them from FP8 quantization and Muon Newton-Schulz updates (keeping them in <strong>BF16</strong>/<strong>FP32</strong> with AdamW) and registers them in <code>CompileTargets</code>.</li>
+</ul>
+<p><img src="../../assets/blog/deepseek_mtp_elr_conditioned_diagram.jpg" alt="Variant C: ELR-Conditioned DeepSeek-V3 MTP" loading="lazy"></p>
+<p><em>Compare <code>elr_looped</code> (left, default MTP: all 4 ELR modules wrapped around one shared 2-layer <code>FFN = 8192</code> stage) with <code>elr_chained</code> (right: <code>LoopConditioner</code> + <code>LoopConditionedSublayer</code> + <code>AdaptiveDeltaUpdate</code> across 5 unrolled <code>1</code>-layer stages).</em></p>
+<h3>All 4 Variants Side by Side</h3>
+<p><img src="../../assets/blog/deepseek_mtp_7b_variants_diagram.jpg" alt="Helion 7B DeepSeek-Style MTP Extensions — All 4 Variants" loading="lazy"></p>
+<p><em>Overview comparing <code>chained</code>, <code>looped</code>, <code>elr_looped</code> (default MTP), and <code>elr_chained</code> on the untouched <code>6,785,048,064</code>-parameter Helion 7B trunk.</em></p>
+<h2 id="how-step-0-stays-exact-from-scratch">How Step 0 Stays Exact (From Scratch)</h2>
+<p>Think of each ELR conditioning layer as a dimmer knob wired to <strong>0</strong> at initialization:</p>
+<ul>
+<li><code>LoopConditionedSublayer</code> zero-initializes <code>scale</code>, <code>shift</code>, <code>out</code>, and <code>gate</code> so at step <code>0</code>, <code>tokens + (1 + 0) * op(norm(tokens))</code> behaves identically to a plain pre-norm Transformer layer (<code>DeepSeekMtpLayer</code>).</li>
+<li><code>EntryModulation</code> zero-initializes <code>scale</code>, <code>reinject</code>, and optional <code>shift</code>, starting as pure RMS-normalized <code>s_tilde = state + base</code> on loops <code>i &gt;= 2</code> (and <code>loop1_scale * s_tilde</code> on loop <code>1</code>).</li>
+<li><code>AdaptiveDeltaUpdate</code> zero-initializes <code>w_beta</code> and <code>exit_gate</code> (with <code>γ = 0</code>, <code>softplus(0) ≈ 0.693</code>), giving exact <code>π = 1.0</code> on loop <code>1</code> and <code>π = 0.0</code> on loops <code>i &gt;= 2</code>.</li>
+</ul>
+<p>During step <code>0</code>, gradients flow into <code>exit_gate</code> (and <code>scale</code>/<code>shift</code>/<code>out</code>/<code>gate</code> inside <code>elr_chained</code> / loop <code>1</code>). Once the very first optimizer step nudges <code>exit_gate</code> away from zero, gradients flow through <code>loop_conditioner</code> and <code>entry_modulation</code> automatically — verified by our blind unit tests (<code>tests/nn/blocks/heads/test_deepseek_mtp_stage.py</code> and <code>test_deepseek_mtp_head.py</code>).</p>
+<h2 id="real-code-highlights">Real Code Highlights</h2>
+<h3><code>DeepSeekMtpStage._run_elr_loops</code></h3>
+<pre><code>        if entry_modulation is None and num_loops == 1:
+            # Chained ELR: position-conditioned single block with pi=1 delta transition.
+            c_i = loop_conditioner(stage_index + 1, total_stages)  # (1, 1, C)
+            candidate = self.apply_block(base, cond=c_i)  # (B, T, D)
+            return adaptive_delta(base, candidate, base, c_i, loop_idx=1)  # (B, T, D)
+        if entry_modulation is None:
+            raise ValueError(&quot;entry_modulation is required when num_loops &gt; 1 in ELR mode.&quot;)
+        state = base  # (B, T, D)
+        for loop_idx in range(1, num_loops + 1):
+            c_i = loop_conditioner(loop_idx, num_loops)  # (1, 1, C)
+            s_tilde = state + base  # (B, T, D)
+            z_i = entry_modulation(s_tilde, base, c_i, loop_idx=loop_idx)  # (B, T, D)
+            candidate = self.apply_block(z_i, cond=c_i)  # (B, T, D)
+            state = adaptive_delta(state, candidate, s_tilde, c_i, loop_idx=loop_idx)  # (B, T, D)
+        return state  # (B, T, D)</code></pre>
+<h3>Opt-In YAML (<code>elr_looped</code>, Default When <code>mtp</code> Is Set)</h3>
+<pre><code>  mtp:
+    variant: elr_looped
+    num_offsets: 4
+    ffn_hidden_dim: 8192
+    num_layers_per_stage: 2
+    loop_counts: [2, 3, 4, 5]
+    loss_coeff: 0.3
+    use_qk_norm: true
+    norm_eps: 1.0e-06
+    dropout: 0.0
+    use_bias: false
+    use_fused_projections: true
+    d_cond: 256
+    low_rank: 256
+    entry_shift: true
+    loop1_scale: 1.0
+  new_param_warmup_steps: 1000</code></pre>
+<p>Standalone YAML pairs live at <code>configs/models/helion_7b_mtp/dense_looped_k1_8_mtp_elr_looped.yaml</code> and <code>dense_looped_k1_8_mtp_elr_chained.yaml</code> (plus matching training recipes under <code>configs/training/pretrain/helion_7b_mtp/</code>).</p>
+<h2 id="exact-measured-numbers-meta-7b-audit-all-4-variants">Exact Measured Numbers (Meta 7B Audit — All 4 Variants)</h2>
+<table><thead><tr><th>Metric</th><th>Base (<code>mtp: null</code>)</th><th>A: <code>chained</code></th><th>B: <code>looped</code></th><th><strong>C1: <code>elr_looped</code></strong> <em>(default)</em></th><th>C2: <code>elr_chained</code></th></tr></thead><tbody>
+<tr><td>Total params</td><td><code>6,785,048,064</code></td><td><code>7,382,814,464</code></td><td><code>7,005,298,688</code></td><td><strong><code>7,033,994,752</code></strong></td><td><code>7,433,152,768</code></td></tr>
+<tr><td>New MTP params</td><td><code>0</code></td><td><code>+597,766,400</code></td><td><code>+220,250,624</code></td><td><strong><code>+248,946,688</code></strong></td><td><code>+648,104,704</code></td></tr>
+<tr><td>Overhead vs 7B</td><td><code>0.00%</code></td><td><code>+8.81%</code></td><td><code>+3.25%</code></td><td><strong><code>+3.67%</code></strong></td><td><code>+9.55%</code></td></tr>
+<tr><td>Keys (<code>1,008</code> base + new)</td><td><code>1,008</code></td><td><code>1,068</code> (<code>+60</code>)</td><td><code>1,030</code> (<code>+22</code>)</td><td><strong><code>1,064</code> (<code>+56</code>)</strong></td><td><code>1,136</code> (<code>+128</code>)</td></tr>
+<tr><td>Stages × Layers/stage</td><td><code>0</code></td><td><code>5 × 1</code></td><td><code>1 × 2</code></td><td><strong><code>1 × 2</code></strong></td><td><code>5 × 1</code></td></tr>
+<tr><td>Layer passes (<code>k</code>)</td><td><code>0</code></td><td><code>5</code> (<code>[1,1,1,1,1]</code>)</td><td><code>28</code> (<code>[2,3,4,5]</code>)</td><td><strong><code>28</code> (<code>[2,3,4,5]</code>)</strong></td><td><code>5</code> (<code>[1,1,1,1,1]</code>)</td></tr>
+<tr><td>FP8 / BF16-kept linears</td><td><code>0 / 0</code></td><td><code>25 / 0</code></td><td><code>9 / 0</code></td><td><strong><code>9 / 31</code></strong></td><td><code>25 / 64</code></td></tr>
+<tr><td>Muon8Bit new params</td><td><code>0</code></td><td><code>597,688,320</code></td><td><code>220,200,960</code></td><td><strong><code>220,200,960</code></strong></td><td><code>597,688,320</code></td></tr>
+<tr><td>AdamW new params</td><td><code>0</code></td><td><code>78,080</code></td><td><code>49,664</code></td><td><strong><code>28,745,728</code></strong></td><td><code>50,416,384</code></td></tr>
+<tr><td><code>torch.compile</code> leaves</td><td><code>0</code></td><td><code>35</code></td><td><code>11</code></td><td><strong><code>17</code></strong></td><td><code>46</code></td></tr>
+</tbody></table>
+<h2 id="honest-limits">Honest Limits</h2>
+<ul>
+<li><strong>No 7B GPU training curve yet:</strong> this PR verifies architecture, routing, checkpoint parity (<code>1,008 / 1,008</code>), blind unit/integration tests, and gradient flow — real <strong>PPL</strong> (Perplexity), <strong>BPB</strong> (Bits-Per-Byte), <code>mtp/offset_loss/&lt;n&gt;</code>, and speculative-decoding acceptance gains require a GPU run on the RTX PRO 6000.</li>
+<li><strong>Step-0 zero-gradient note:</strong> because <code>LoopConditionedSublayer</code> and <code>AdaptiveDeltaUpdate</code> zero-initialize their gating heads for exact step-0 parity, <code>loop_conditioner</code> and <code>entry_modulation</code> see <code>0.0</code> gradients specifically on step <code>0</code> before the first update moves <code>exit_gate</code> off zero.</li>
+<li><strong>Extra AdamW state for ELR adapters:</strong> <code>elr_looped</code> adds <code>28.75M</code> AdamW-managed parameters (<code>~57.5 MB</code> in 8-bit AdamW) and <code>31</code> small BF16/FP32 linear ops on top of <code>looped</code>, which slightly increases per-step overhead relative to unconditioned <code>looped</code>.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_muon_8bit/">← BF16 + 8-bit Muon: Quantized Momentum + 8-bit Au</a><a href="../deepseek_mtp_looped_shared_7b/">Variant B: Looped Shared-Block DeepSeek-V3 MTP o →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

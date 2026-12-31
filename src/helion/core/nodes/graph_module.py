@@ -56,6 +56,8 @@ class GraphModule(nn.Module):
             hdim = int(kw["model_dim"]) // int(kw["num_heads"])
         elif type_name == "multi_head_latent_attention":
             hdim = int(kw["qk_rope_head_dim"])
+        elif type_name == "deepseek_mtp_head" and bool(kw.get("use_rope", True)):
+            hdim = int(kw["model_dim"]) // int(kw["num_heads"])
         else:
             return None
         key = (hdim, int(kw.get("max_seq_len", 2048)), float(kw.get("rope_base", 10000.0)))
@@ -96,9 +98,14 @@ class GraphModule(nn.Module):
                     kwargs.pop("logit_softcap", None)
                     if tie and hasattr(self, "embed"):
                         kwargs["tie_weight"] = self.embed.embedding.weight  # type: ignore[union-attr]
+                elif type_name == "deepseek_mtp_head":
+                    kwargs.update({k: cfg[k] for k in ("share_weights", "d_cond", "low_rank", "entry_shift", "loop1_scale") if k in cfg})  # noqa: E501
                 mod = reg.build({"type": type_name, **kwargs})
                 if (shared := self._shared_rope(type_name, kwargs)) is not None:
-                    mod.rope = shared
+                    if hasattr(mod, "set_rope"):
+                        mod.set_rope(shared)
+                    else:
+                        mod.rope = shared
                 in_p = tuple(getattr(mod, "input_ports", ()))
                 out_p = tuple(getattr(mod, "output_ports", ()))
                 self._maybe_attach_hooks(mod, in_p, out_p, child_path, attach_hooks)
@@ -143,6 +150,9 @@ class GraphModule(nn.Module):
                 stage.use_gradient_checkpointing = bool(enabled)
         else:
             self.use_gradient_checkpointing = bool(enabled)
+        for mod in self.modules():
+            if hasattr(mod, "set_mtp_gradient_checkpointing"):
+                mod.set_mtp_gradient_checkpointing(bool(enabled))  # type: ignore[operator]
 
     def detach_port_hooks(self) -> int:
         """Remove all attached PortValidator forward pre/post hooks across nested graphs."""

@@ -35,6 +35,7 @@ from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.logging_utils.exception_handler import ExceptionHandler
 from helion.logging_utils.metric_suite import MetricSuite
 from helion.training.checkpointing.hf_checkpoint_puller import HfCheckpointPuller
+from helion.training.engine.deepseek_mtp_attacher import DeepSeekMtpAttacher
 from helion.training.engine.train_config import TrainConfig
 from helion.training.engine.trainer import Trainer
 
@@ -230,6 +231,17 @@ def _build_rolling_train_loader(
     return loader, stop_event, proc
 
 
+def _should_resume_hf_checkpoint(ckpt_path: Path, model: torch.nn.Module) -> bool:
+    """Return True when ``ckpt_path`` already contains every key in ``model.state_dict()``."""
+    payload = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    if not isinstance(payload, dict):
+        return False
+    state_dict = payload.get("model", payload)
+    if not isinstance(state_dict, dict):
+        return False
+    return set(model.state_dict().keys()).issubset(state_dict.keys())
+
+
 def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     """Parse ``--config``, ``--resume``, ``--max-steps`` and execute ``Trainer.train()``."""
     args = _build_parser().parse_args(argv)
@@ -248,6 +260,12 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
         overrides["num_epochs"] = None
     if overrides:
         cfg = cfg.model_copy(update=overrides)
+    if not cfg.model_config_path:
+        raise ConfigSchemaError("TrainConfig must specify 'model_config'.")
+    model = _load_model_from_yaml(cfg.model_config_path)
+    assert isinstance(model, torch.nn.Module)
+    if cfg.mtp is not None:
+        model = DeepSeekMtpAttacher.attach(model, cfg.mtp)
     if (
         cfg.auto_resume_from_hf
         and cfg.resume_from is None
@@ -255,11 +273,9 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     ):
         pulled = HfCheckpointPuller(cfg.output_dir, cfg.hf_sync).pull_latest()
         if pulled is not None:
-            key = "init_from" if cfg.new_param_warmup_steps > 0 else "resume_from"
+            is_full = cfg.new_param_warmup_steps <= 0 or _should_resume_hf_checkpoint(pulled, model)
+            key = "resume_from" if is_full else "init_from"
             cfg = cfg.model_copy(update={key: str(pulled)})
-    if not cfg.model_config_path:
-        raise ConfigSchemaError("TrainConfig must specify 'model_config'.")
-    model = _load_model_from_yaml(cfg.model_config_path)
     stop_event: MpEvent | None = None
     producer_proc: BaseProcess | None = None
     if cfg.use_rolling_cache:
@@ -301,7 +317,7 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     suite = MetricSuite.from_yaml(metrics_path) if metrics_path.is_file() else None
     trainer = Trainer(
         config=cfg,
-        model=model,  # type: ignore[arg-type]
+        model=model,
         train_loader=train_loader,
         val_loader=val_loader,
         metric_suite=suite,
