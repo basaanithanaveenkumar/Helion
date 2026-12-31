@@ -1,0 +1,70 @@
+# Helion 7B — 2027 Staged RL-Pretraining & Looped-LM Blueprint (reference config).
+# Four composable stages built on helion_7b/dense_looped_k1_8:
+#   1. TPT offline thought augmentation (<think>...</think>)
+#   2. Closing the Loop (arXiv:2610.00673): scalar reinjection + exit KL + smoothed exit
+#   3. RL Excursions (arXiv:2606.04272): parallel same-snapshot RL + NTP gradient averaging
+#   4. LoopRPT (arXiv:2603.19714): latent Gaussian noise + EMA teacher + exit entropy bonus
+name: helion_7b_loop_rpt_blueprint
+base_model_config: configs/models/helion_7b/dense_looped_k1_8.yaml
+seed: 42
+output_root: outputs/runs/rlp/helion_7b_loop_rpt_blueprint
+
+stages:
+  stage_1_tpt:
+    enabled: true
+    description: "Offline Thinking Augmented Pre-training (<think>...</think>) data formatting."
+    processor:
+      type: tpt_thought_formatter
+      thought_start: "<think>"
+      thought_end: "</think>"
+      placement: append
+      augment_prob: 0.5
+      seed: 42
+
+  stage_2_closing_the_loop:
+    enabled: true
+    description: "Stabilized looping via scalar reinjection, exit-gate KL, and smoothed exit floor."
+    reinjection:
+      type: scalar_input_reinjection
+      init_weight: 0.5
+      learnable: true
+    exit_kl_loss:
+      type: exit_gate_kl_loss
+      beta: 0.15
+      prior_type: uniform
+      prior_p: 0.2
+    smoothed_exit_loss:
+      type: smoothed_exit_loss
+      epsilon: 0.05
+
+  stage_3_rl_excursions:
+    enabled: true
+    description: "Parallel same-snapshot RL + NTP gradient averaging with a single optimizer step."
+    excursion:
+      rl_weight: 0.5
+      ntp_weight: 0.5
+      normalize_weights: true
+      grad_clip_norm: 1.0
+      excursion_every_n_steps: 1
+
+  stage_4_loop_rpt:
+    enabled: true
+    description: "Latent Gaussian exploration with lazy EMA teacher and unbiased group advantages."
+    loop_rpt:
+      group_size: 8
+      num_loops: 4
+      noise_std: 0.05
+      ema_tau: 0.999
+      clip_eps_low: 0.2
+      clip_eps_high: 0.28
+      exit_entropy_coeff: 0.01
+      exit_kl_beta: 0.15
+      exit_smooth_eps: 0.05
+      grad_clip_norm: 1.0
+      seed: 42
+
+metrics:
+  console:
+    - loop_rpt_telemetry
+  tensorboard:
+    - loop_rpt_telemetry
