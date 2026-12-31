@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Launch Helion 7B Dense ELR Looped + Variant D (elr_looped_moe) FP8 Stage 2 continued
 # training on a single RTX PRO 6000 Blackwell (96 GB, SM120) GPU with automatic dependency
-# setup and Stage 1 HF seeding.
+# setup and full MTP HF auto-resume.
 # Set SKIP_DEPS=1 to skip uv sync and optional dependency checks.
 set -euo pipefail
 
@@ -97,9 +97,9 @@ print('Runtime OK:', torch.__version__, 'CUDA:', torch.version.cuda, 'torchao:',
 "
 
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
-log "Stage 1 HF seed (untouched): basaanithanaveenkumar/helion/helion_7b_dense_looped_k1_8_fp8_rtx6000"
+log "Full MTP HF checkpoint:      basaanithanaveenkumar/helion/helion_7b_dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe/latest.pt (auto-resume)"
 log "Stage 2 HF target folder:    basaanithanaveenkumar/helion/helion_7b_dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe"
-log "Warmup: 500-step frozen-trunk warmup for new MTP params, then full all-layer training from step 501+"
+log "Warmup: new_param_warmup_steps=0 (immediate full all-layer training across trunk + MTP)"
 log "Prediction: next-5-token (t+1 via lm_head + t+2..t+5 via elr_looped_moe, k=[2,3,4,5])"
 log "Loops: mixed [1] + [2,4,6,8] with dynamic-k CE weighting enabled"
 log "Launching Helion 7B Stage 2 FP8 training: ${CONFIG_PATH}"

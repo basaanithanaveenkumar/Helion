@@ -216,6 +216,23 @@ class Trainer:
                 self.train_loader, init_path, rebased_fresh_cache=rebased
             )
 
+    def _restore_new_param_warmup(self, ckpt: dict[str, Any]) -> None:
+        """Restore or override saved new-param warmup state based on current config."""
+        if "new_param_warmup" not in ckpt:
+            return
+        if self.config.new_param_warmup_steps > 0:
+            self.new_param_warmup = NewParamWarmupScheduler(self.model, [], 0)
+            self.new_param_warmup.load_state_dict(ckpt["new_param_warmup"])
+            self.new_param_warmup.warmup_steps = int(self.config.new_param_warmup_steps)
+            return
+        self.new_param_warmup = None
+        for param in self.model.parameters():
+            param.requires_grad = True
+        logger.info(
+            "Config new_param_warmup_steps=0 overrides saved warmup state; "
+            "training all model parameters immediately."
+        )
+
     def _restore(self, resume_path: str | Path) -> int:
         ckpt = self.ckpt_manager.load(resume_path, map_location="cpu")
         self.model.load_state_dict(ckpt["model"])
@@ -245,9 +262,7 @@ class Trainer:
                 )
         if self.progressive_scheduler is not None and "progressive_scheduler" in ckpt:
             self.progressive_scheduler.load_state_dict(ckpt["progressive_scheduler"])
-        if "new_param_warmup" in ckpt:
-            self.new_param_warmup = NewParamWarmupScheduler(self.model, [], 0)
-            self.new_param_warmup.load_state_dict(ckpt["new_param_warmup"])
+        self._restore_new_param_warmup(ckpt)
         RngState.restore(ckpt.get("rng"))
         self._checkpoint_load_summary = {
             "mode": "resume_from", "path": str(resume_path),

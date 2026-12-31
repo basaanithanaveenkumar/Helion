@@ -467,8 +467,10 @@ def test_7b_stage2_elr_looped_moe_training_yaml() -> None:
     assert cfg.mixed_depth_warmup_fraction == pytest.approx(0.0)
     assert cfg.loop_depth_loss_weight.enabled is True
     assert cfg.loop_depth_loss_weight.scale_mtp_loss is True
-    assert cfg.new_param_warmup_steps == 500
-    assert cfg.init_from_hf_path == "helion_7b_dense_looped_k1_8_fp8_rtx6000"
+    assert cfg.new_param_warmup_steps == 0
+    assert cfg.init_from_hf_path is None
+    assert cfg.auto_resume is True
+    assert cfg.auto_resume_from_hf is True
     assert cfg.init_restore_loader is True
     assert cfg.output_dir.endswith("helion_7b_dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe")
     assert cfg.mtp is not None
@@ -480,6 +482,9 @@ def test_7b_stage2_elr_looped_moe_training_yaml() -> None:
     assert cfg.mtp.offset_dim == 512
     assert cfg.mtp.loss_coeff == pytest.approx(0.5)
     assert cfg.mtp_loss_coeff == pytest.approx(0.5)
+    assert cfg.schedule is not None
+    assert cfg.schedule["warmup_steps"] == 800
+    assert cfg.save_every_steps == 500
 
 
 def _tiny_attachable_trunk() -> GraphModule:
@@ -948,3 +953,48 @@ def test_step_runner_mtp_coeff_zero_runs_fused_mtp_loss_under_no_grad(
 
     flags_nonzero, _ = _run_with_coeff(0.3)
     assert flags_nonzero == [True]
+
+
+def test_resume_with_zero_new_param_warmup_overrides_saved_freeze(tmp_path: Path) -> None:
+    """Resuming with new_param_warmup_steps=0 overrides saved freeze and updates all layers."""
+    torch.manual_seed(101)
+    base_model = _tiny_model(with_mtp=False)
+    base_ckpt = tmp_path / "base.pt"
+    torch.save(base_model.state_dict(), base_ckpt)
+    out_dir = tmp_path / "run"
+
+    # Step 1: train with active frozen-trunk warmup (500 steps) and save latest.pt.
+    warmup_cfg = TrainConfig(
+        precision="fp32", max_steps=1, batch_size=2, seq_len=8, lr=1e-2,
+        output_dir=str(out_dir), init_from=str(base_ckpt), new_param_warmup_steps=500,
+        save_every_steps=1, strict_grad_flow=False, hf_sync=HfSyncConfig(enabled=False),
+        mtp_loss_coeff=0.5,
+    )
+    model_step1 = _tiny_model(with_mtp=True)
+    Trainer(warmup_cfg, model_step1, _DummyLoader(), device="cpu").train()  # type: ignore[arg-type]
+
+    latest = out_dir / "latest.pt"
+    saved = torch.load(latest, map_location="cpu", weights_only=True)
+    assert saved["new_param_warmup"]["active"] is True
+    assert saved["new_param_warmup"]["warmup_steps"] == 500
+    trunk_key = "embed.embedding.embedding.weight"
+    trunk_after_step1 = saved["model"][trunk_key].clone()
+    mtp_key = next(k for k in saved["model"] if k.startswith("mtp."))
+    mtp_after_step1 = saved["model"][mtp_key].clone()
+    assert torch.equal(trunk_after_step1, base_model.state_dict()[trunk_key])
+
+    # Step 2: resume from latest.pt with new_param_warmup_steps=0 -> both trunk & MTP update.
+    resume_cfg = TrainConfig(
+        precision="fp32", max_steps=2, batch_size=2, seq_len=8, lr=1e-2,
+        output_dir=str(out_dir), resume_from=str(latest), new_param_warmup_steps=0,
+        save_every_steps=10, strict_grad_flow=False, hf_sync=HfSyncConfig(enabled=False),
+        mtp_loss_coeff=0.5,
+    )
+    model_step2 = _tiny_model(with_mtp=True)
+    resumed = Trainer(resume_cfg, model_step2, _DummyLoader(), device="cpu")  # type: ignore[arg-type]
+    summary = resumed.train()
+    assert len(summary["loss_history"]) == 1 and math.isfinite(summary["loss_history"][0])
+    assert resumed.new_param_warmup is None
+    assert all(p.requires_grad for p in model_step2.parameters())
+    assert not torch.equal(model_step2.state_dict()[trunk_key], trunk_after_step1)
+    assert not torch.equal(model_step2.state_dict()[mtp_key], mtp_after_step1)
