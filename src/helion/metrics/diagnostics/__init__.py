@@ -15,6 +15,7 @@ from helion.metrics.diagnostics.non_finite_count import NonFiniteCount
 from helion.metrics.diagnostics.quantization_health import QuantizationHealth
 from helion.metrics.diagnostics.update_to_weight_ratio import UpdateToWeightRatio
 from helion.metrics.diagnostics.valid_token_fraction import ValidTokenFraction
+from helion.metrics.diagnostics.verifier_telemetry_metric import VerifierTelemetryMetric
 
 __all__ = [
     "ActivationStats",
@@ -32,4 +33,5 @@ __all__ = [
     "QuantizationHealth",
     "UpdateToWeightRatio",
     "ValidTokenFraction",
+    "VerifierTelemetryMetric",
 ]

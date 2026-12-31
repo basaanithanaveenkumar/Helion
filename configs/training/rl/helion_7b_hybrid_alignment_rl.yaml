@@ -1,0 +1,36 @@
+# Stage 4 hybrid alignment RL config referencing Helion 7B dense looped k=1..8.
+stage: hybrid_alignment_rl
+model_config: configs/models/helion_7b/dense_looped_k1_8.yaml
+
+reward:
+  require_format: true
+  code_timeout_sec: 2.0
+  # Keep a KL anchor only on open-ended GenRM rubric domains; verifiable ORM uses KL=0.0.
+  open_ended_kl_beta: 0.03
+  strict_binary_verifiable: true
+  rubric_weights:
+    helpfulness: 0.4
+    safety: 0.4
+    clarity: 0.2
+
+domains:
+  verifiable:
+    - math
+    - code
+    - format
+  open_ended:
+    - chat
+    - creative
+    - safety
+
+metrics:
+  console:
+    - verifier_telemetry
+  tensorboard:
+    - verifier_telemetry
+
+grpo:
+  group_size: 8
+  clip_eps: 0.2
+  verifiable_kl_beta: 0.0
+  open_ended_kl_beta: 0.03
