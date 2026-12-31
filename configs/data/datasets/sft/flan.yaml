@@ -1,0 +1,20 @@
+# SFT Catalog #107 (instruct_chat, clean): Open-Orca/FLAN (cc-by-4.0).
+type: hf_text
+name: sft/flan
+hf_repo: Open-Orca/FLAN
+subset: null
+split: train
+text_field:
+- inputs
+- targets
+domain: english
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: instruct_chat
+has_thinking: false
+message_format: prompt_response
+filters: {}

@@ -1,0 +1,18 @@
+# SFT Catalog #38 (math, clean): openbmb/UltraData-Math (apache-2.0).
+type: hf_text
+name: sft/ultradata_math
+hf_repo: openbmb/UltraData-Math
+subset: UltraData-Math-L3
+split: train
+text_field: text
+domain: math
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: auto
+filters: {}

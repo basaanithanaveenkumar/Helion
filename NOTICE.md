@@ -13,3 +13,11 @@ registered in Helion (`ODC-By` and `CC-BY-4.0`).
 - **UltraData-Math (`openbmb/UltraData-Math`)** — Apache-2.0.
 - **NuminaMath-CoT (`AI-MO/NuminaMath-CoT`)** — Apache-2.0.
 - **OpenThoughts3-1.2M (`open-thoughts/OpenThoughts3-1.2M`)** — Apache-2.0.
+
+## Curated SFT & Mid-Training Annealing Catalog (`configs/data/datasets/sft/`)
+
+- **CC-BY-4.0 SFT Datasets** — Includes NVIDIA OpenMath/OpenCode/AceReason/Nemotron SFT/Safety/Multilingual/Science/Finance corpora, Alibaba Superior-Reasoning, Nebius SWE-rebench (row-filtered by `license_name`), PleIAs medical-synth, Reasoning Core procedural-pile, Open-Orca/FLAN, and Salesforce xLAM-function-calling-60k (gated). Attribution: respective dataset publishers and upstream permissive contributors.
+- **ODC-By 1.0 SFT Datasets** — Includes AllenAI Dolci-Instruct/Think SFT, Dolci-Think-SFT-Python, Dolci-Instruct-SFT-Tool-Use, BigCode self-oss-instruct-sc2-exec-filter-50k, and opt-in (`enabled: false`) Teacher-ToS datasets (`allenai/tulu-3-sft-personas-math`, `allenai/tulu-3-sft-personas-instruction-following`, `allenai/WildChat-1M`). Attribution: AllenAI, BigCode, and respective upstream contributors.
+- **OpenMDW-1.1 SFT Datasets** — `nvidia/Nemotron-SFT-Instruction-Following-Chat-v4`. Attribution: NVIDIA Corporation; distributed under OpenMDW-1.1.
+- **NVIDIA Open Model / Open Data SFT Datasets** — `nvidia/Nemotron-Cascade-2-SFT-Data` (`nvidia-open-model`) and `nvidia/Nemotron-Pretraining-SFT-v1` (`nvidia-open-data`). Attribution: NVIDIA Corporation; subject to NVIDIA Open Model / Open Data License terms.
+- **Mixed-Permissive Row-Filtered Datasets** — `bigcode/commitpackft` (`mixed-permissive`, strictly row-filtered via `license_field: license` against `configs/data/license_policy.yaml`). Attribution: BigCode / Software Heritage permissive-licensed repository authors.

@@ -1,0 +1,23 @@
+# SFT Catalog #130 (domain_safety_multilingual, filter_rows): llm-jp/llm-jp-4-thinking-sft-data (apache-2.0).
+type: hf_text
+name: sft/llm_jp_4_thinking_sft_data
+hf_repo: llm-jp/llm-jp-4-thinking-sft-data
+subset: null
+split: train
+text_field: messages
+domain: multilingual
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: filter_rows
+sft_category: domain_safety_multilingual
+has_thinking: true
+message_format: messages
+filters:
+  exclude_sources:
+  - non-commercial
+  - unknown
+  - gated
+  - cc-by-nc

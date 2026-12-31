@@ -17,10 +17,18 @@ allowed_licenses:
   - odc-by
   - cc-by-4.0
   - pddl
+  - openmdw-1.1
+  - nvidia-open-model
+  - nvidia-open-data
+  - mixed-permissive
 
 attribution_required:
   - odc-by
   - cc-by-4.0
+  - openmdw-1.1
+  - nvidia-open-model
+  - nvidia-open-data
+  - mixed-permissive
 
 aliases:
   cc0-1.0: cc0
@@ -37,6 +45,11 @@ aliases:
   cc-by-3.0: cc-by-4.0
   cc-by 4.0: cc-by-4.0
   pddl-1.0: pddl
+  openmdw 1.1: openmdw-1.1
+  nvidia open model: nvidia-open-model
+  nvidia open data: nvidia-open-data
+  nvidia-open-model-license: nvidia-open-model
+  mixed permissive: mixed-permissive
 
 denied_patterns:
   - nc

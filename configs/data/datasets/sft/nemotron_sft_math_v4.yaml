@@ -1,0 +1,23 @@
+# SFT Catalog #29 (math, filter_rows): nvidia/Nemotron-SFT-Math-v4 (cc-by-4.0).
+type: hf_text
+name: sft/nemotron_sft_math_v4
+hf_repo: nvidia/Nemotron-SFT-Math-v4
+subset: null
+split: train
+text_field: messages
+domain: math
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: filter_rows
+sft_category: math
+has_thinking: true
+message_format: messages
+filters:
+  exclude_sources:
+  - non-commercial
+  - unknown
+  - gated
+  - stackoverflow

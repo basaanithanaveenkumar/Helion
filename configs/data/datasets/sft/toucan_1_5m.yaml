@@ -1,0 +1,18 @@
+# SFT Catalog #72 (agentic_tool, clean): Agent-Ark/Toucan-1.5M (apache-2.0).
+type: hf_text
+name: sft/toucan_1_5m
+hf_repo: Agent-Ark/Toucan-1.5M
+subset: null
+split: train
+text_field: messages
+domain: agentic
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: agentic_tool
+has_thinking: true
+message_format: messages
+filters: {}

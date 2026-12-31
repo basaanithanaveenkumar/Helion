@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>130 Curated Commercial-Permissive SFT &amp; Mid-Training Annealing Datasets · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/sft_130_datasets_commercial_pipeline.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · DATA</p>
+    <h1>130 Curated Commercial-Permissive SFT &amp; Mid-Training Annealing Datasets</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_data_mix_5b_70b.jpg" alt="130 Curated Commercial-Permissive SFT &amp; Mid-Training Annealing Datasets" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-it-works">How It Works</a></li><li><a href="#compliance-tiers-excluded-traps">Compliance Tiers &amp; Excluded Traps</a></li><li><a href="#validated-mixes">Validated Mixes</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
+      <p><img src="../../assets/blog/sft_130_datasets_pipeline_diagram.jpg" alt="Helion 130-Dataset Commercial-Permissive SFT Pipeline" loading="lazy"></p>
+<h2 id="why">Why</h2>
+<p>After pretraining a base language model, Supervised Fine-Tuning (SFT) and mid-training annealing teach it to follow instructions, reason step-by-step, write and debug code, call tools, and answer safely across languages and domains. Public SFT datasets on Hugging Face often mix permissive repos with non-commercial (<code>CC-BY-NC</code>), share-alike (<code>CC-BY-SA</code>), copyleft (<code>GPL</code>), or restrictive teacher-model Terms of Service (ToS). Without explicit gating in code and config, it is easy to accidentally train on restricted rows or lose track of attributions.</p>
+<h2 id="what">What</h2>
+<p>We added <strong>130 curated SFT &amp; mid-training annealing dataset configs</strong> (125 main + 5 bonus <code>#126..#130</code>) under <code>configs/data/datasets/sft/</code>, wired them into Helion&#x27;s existing <code>LicensePolicy</code> + <code>DatasetSpec</code> + <code>HfTextDataset</code> + <code>WeightedDatasetStreamer</code> pipeline, and introduced <code>ChatMessageFormatter</code> (<code>@PROCESSORS.register(&quot;chat_message_formatter&quot;)</code>) to normalize <code>messages</code>, <code>conversations</code>, and prompt/response schemas into <code>&lt;|im_start|&gt;role\ncontent&lt;|im_end|&gt;</code> while preserving <code>&lt;think&gt;...&lt;/think&gt;</code> blocks.</p>
+<ul>
+<li><strong>By compliance tier:</strong> <code>100</code> <code>clean</code>, <code>18</code> <code>filter_rows</code>, <code>2</code> <code>gated</code> (<code>requires_hf_token: true</code>), and <code>10</code> <code>teacher_tos</code> (<code>enabled: false</code>, strictly opt-in).</li>
+<li><strong>By category:</strong> <code>24</code> <code>general_reasoning</code>, <code>19</code> <code>math</code>, <code>28</code> <code>code_swe</code>, <code>13</code> <code>agentic_tool</code>, <code>25</code> <code>instruct_chat</code>, and <code>21</code> <code>domain_safety_multilingual</code>.</li>
+<li><strong>Two validated mixes:</strong> <code>configs/data/mixes/sft_commercial_clean.yaml</code> (100% <code>clean</code> + <code>filter_rows</code>, zero <code>teacher_tos</code>, zero <code>gated</code>) and <code>configs/data/mixes/midtrain_annealing_sft.yaml</code> (75% pretrain/textbook annealing + 25% verified SFT/reasoning).</li>
+</ul>
+<h2 id="how-it-works">How It Works</h2>
+<ol>
+<li><strong>License Policy &amp; Notices (<code>configs/data/license_policy.yaml</code>, <code>NOTICE.md</code>)</strong></li>
+</ol>
+<p>Added <code>openmdw-1.1</code>, <code>nvidia-open-model</code>, <code>nvidia-open-data</code>, and <code>mixed-permissive</code> (with lowercase aliases) to both <code>allowed_licenses</code> and <code>attribution_required</code>. All <code>denied_patterns</code> (<code>nc</code>, <code>non-commercial</code>, <code>sa</code>, <code>share-alike</code>, <code>gpl</code>, <code>agpl</code>, <code>lgpl</code>, <code>gated</code>, <code>unknown</code>) remain strictly enforced.</p>
+<ol>
+<li><strong>Backward-Compatible Schema (<code>DatasetSpec</code>)</strong></li>
+</ol>
+<p>Extended <code>DatasetSpec</code> with <code>compliance_tier</code> (default <code>&quot;clean&quot;</code>), <code>sft_category</code> (default <code>None</code>), <code>has_thinking</code> (default <code>False</code>), and <code>message_format</code> (default <code>&quot;text&quot;</code>). All existing pretraining YAML files continue to work unchanged.</p>
+<ol>
+<li><strong>Chat Normalization (<code>ChatMessageFormatter</code>)</strong></li>
+</ol>
+<p>Registered under <code>@PROCESSORS.register(&quot;chat_message_formatter&quot;)</code>. It maps ShareGPT aliases (<code>human</code> → <code>user</code>, <code>gpt</code> → <code>assistant</code>), formats OpenAI <code>messages</code>, ShareGPT <code>conversations</code>, and prompt/response fields into <code>&lt;|im_start|&gt;role\ncontent&lt;|im_end|&gt;</code>, and wraps <code>reasoning_content</code>/<code>thinking</code> fields in <code>&lt;think&gt;...&lt;/think&gt;</code> without double-wrapping existing tags.</p>
+<ol>
+<li><strong>Runtime Gating (<code>HfTextDataset</code>)</strong></li>
+</ol>
+<ul>
+<li>Rejects <code>license: mixed-permissive</code> without a <code>license_field</code> (<code>ConfigSchemaError</code>).</li>
+<li>Passes <code>token=True</code> to <code>load_dataset</code> and <code>HfFileSystem</code> when <code>requires_hf_token: true</code>.</li>
+<li>Applies <code>allowed_sources</code> and <code>exclude_sources</code> filters alongside per-record license filtering.</li>
+<li>Leaves <code>message_format: text</code> behavior 100% unchanged for existing pretraining datasets.</li>
+</ul>
+<h2 id="compliance-tiers-excluded-traps">Compliance Tiers &amp; Excluded Traps</h2>
+<table><thead><tr><th>Compliance Tier</th><th>Count</th><th><code>enabled</code> Default</th><th>Rule</th></tr></thead><tbody>
+<tr><td><code>clean</code></td><td>100</td><td><code>true</code></td><td>Permissive commercial license at repo level</td></tr>
+<tr><td><code>filter_rows</code></td><td>18</td><td><code>true</code></td><td>Must define <code>license_field</code> or source/license filter lists</td></tr>
+<tr><td><code>gated</code></td><td>2</td><td><code>true</code></td><td>Sets <code>requires_hf_token: true</code> (<code>token=True</code> at load time)</td></tr>
+<tr><td><code>teacher_tos</code></td><td>10</td><td><code>false</code></td><td>Opt-in only; raises <code>LicenseViolationError</code> if instantiated</td></tr>
+</tbody></table>
+<p>Eight restricted repos are <strong>never registered</strong> anywhere under <code>configs/data/datasets/sft/</code>: <code>MegaScience/MegaScience</code>, <code>KodCode/KodCode-V1*</code>, <code>TIGER-Lab/WebInstructFull</code>, <code>a-m-team/AM-DeepSeek-Distilled-40M</code>, <code>davincimath/davinci-math</code>, <code>HuggingFaceH4/no_robots</code>, <code>databricks/databricks-dolly-15k</code>, and <code>teknium/OpenHermes-2.5</code>.</p>
+<h2 id="validated-mixes">Validated Mixes</h2>
+<ul>
+<li><code>configs/data/mixes/sft_commercial_clean.yaml</code>: 25 datasets across all 6 categories (<code>0.22</code> reasoning, <code>0.18</code> math, <code>0.22</code> code/SWE, <code>0.12</code> agentic/tool, <code>0.16</code> instruct/chat, <code>0.10</code> domain/safety/multilingual). Weights sum to <code>1.0</code>.</li>
+<li><code>configs/data/mixes/midtrain_annealing_sft.yaml</code>: <code>75%</code> pretrain/textbook annealing (<code>finepdfs_edu</code>, <code>finemath_4plus</code>, <code>nemotron_mind</code>, <code>stack_edu</code>, <code>finephrase</code>) + <code>25%</code> verified commercial-clean SFT/reasoning. Weights sum to <code>1.0</code>.</li>
+</ul>
+<h2 id="honest-limits">Honest Limits</h2>
+<ul>
+<li>Full live Hugging Face streaming of all 130 repos is not run in unit tests; schema, license policy, formatting, filtering, and mix validation are verified offline.</li>
+<li><code>filter_rows</code> datasets that use <code>exclude_sources</code> rely on each upstream dataset&#x27;s <code>source</code> column matching the configured blocklist; operators should verify upstream column schemas before launching a multi-billion-token SFT run.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../section9_muon_and_colab/">← Section 9 Config-Driven Nodes, Muon Optimizer, G</a><a href="../stratified_wsd_data_mixing/">Stratified WSD Data Mixing in Helion: Pure Seque →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

@@ -1,0 +1,18 @@
+# SFT Catalog #17 (general_reasoning, clean): nvidia/Nemotron-Research-GooseReason-0.7M (cc-by-4.0).
+type: hf_text
+name: sft/nemotron_research_goosereason_0_7m
+hf_repo: nvidia/Nemotron-Research-GooseReason-0.7M
+subset: null
+split: train
+text_field: messages
+domain: reasoning
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: general_reasoning
+has_thinking: true
+message_format: messages
+filters: {}

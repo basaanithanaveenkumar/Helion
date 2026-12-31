@@ -1,0 +1,18 @@
+# SFT Catalog #39 (math, clean): AmanPriyanshu/reasoning-sft-stem-reasoning-complex-FineProofs-126K (apache-2.0).
+type: hf_text
+name: sft/reasoning_sft_stem_reasoning_complex_fineproofs_126k
+hf_repo: AmanPriyanshu/reasoning-sft-stem-reasoning-complex-FineProofs-126K
+subset: null
+split: train
+text_field: messages
+domain: math
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: messages
+filters: {}

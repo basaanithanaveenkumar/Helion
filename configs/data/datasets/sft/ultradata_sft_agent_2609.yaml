@@ -1,0 +1,23 @@
+# SFT Catalog #75 (agentic_tool, filter_rows): openbmb/UltraData-SFT-Agent-2609 (apache-2.0).
+type: hf_text
+name: sft/ultradata_sft_agent_2609
+hf_repo: openbmb/UltraData-SFT-Agent-2609
+subset: null
+split: train
+text_field: messages
+domain: agentic
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: filter_rows
+sft_category: agentic_tool
+has_thinking: true
+message_format: messages
+filters:
+  exclude_sources:
+  - non-commercial
+  - unknown
+  - gated
+  - cc-by-nc

@@ -1,0 +1,18 @@
+# SFT Catalog #84 (agentic_tool, clean): rewoo/planner_instruction_tuning_2k (mit).
+type: hf_text
+name: sft/planner_instruction_tuning_2k
+hf_repo: rewoo/planner_instruction_tuning_2k
+subset: null
+split: train
+text_field: text
+domain: agentic
+license: mit
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: agentic_tool
+has_thinking: true
+message_format: auto
+filters: {}

@@ -1,0 +1,19 @@
+# SFT Catalog #104 (instruct_chat, teacher_tos): allenai/WildChat-1M (odc-by).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_text
+name: sft/wildchat_1m
+hf_repo: allenai/WildChat-1M
+subset: null
+split: train
+text_field: conversation
+domain: english
+license: odc-by
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: instruct_chat
+has_thinking: false
+message_format: conversations
+filters: {}

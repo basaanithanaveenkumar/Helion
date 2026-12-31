@@ -1,0 +1,18 @@
+# SFT Catalog #13 (general_reasoning, clean): nvidia/AceReason-1.1-SFT (cc-by-4.0).
+type: hf_text
+name: sft/acereason_1_1_sft
+hf_repo: nvidia/AceReason-1.1-SFT
+subset: null
+split: train
+text_field: messages
+domain: reasoning
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: general_reasoning
+has_thinking: true
+message_format: messages
+filters: {}

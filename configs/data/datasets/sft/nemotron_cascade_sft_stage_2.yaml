@@ -1,0 +1,18 @@
+# SFT Catalog #16 (general_reasoning, clean): nvidia/Nemotron-Cascade-SFT-Stage-2 (cc-by-4.0).
+type: hf_text
+name: sft/nemotron_cascade_sft_stage_2
+hf_repo: nvidia/Nemotron-Cascade-SFT-Stage-2
+subset: null
+split: train
+text_field: messages
+domain: reasoning
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: general_reasoning
+has_thinking: true
+message_format: messages
+filters: {}

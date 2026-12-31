@@ -1,0 +1,18 @@
+# SFT Catalog #89 (instruct_chat, clean): HuggingFaceTB/smoltalk2_everyday_convs_think (apache-2.0).
+type: hf_text
+name: sft/smoltalk2_everyday_convs_think
+hf_repo: HuggingFaceTB/smoltalk2_everyday_convs_think
+subset: null
+split: train
+text_field: messages
+domain: english
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: instruct_chat
+has_thinking: true
+message_format: messages
+filters: {}

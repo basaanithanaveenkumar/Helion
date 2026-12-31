@@ -1,0 +1,18 @@
+# SFT Catalog #128 (domain_safety_multilingual, clean): nvidia/Nemotron-SFT-Multilingual-v1 (cc-by-4.0).
+type: hf_text
+name: sft/nemotron_sft_multilingual_v1
+hf_repo: nvidia/Nemotron-SFT-Multilingual-v1
+subset: null
+split: train
+text_field: messages
+domain: multilingual
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: domain_safety_multilingual
+has_thinking: true
+message_format: messages
+filters: {}

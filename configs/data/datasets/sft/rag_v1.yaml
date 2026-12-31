@@ -1,0 +1,18 @@
+# SFT Catalog #120 (domain_safety_multilingual, clean): glaiveai/RAG-v1 (apache-2.0).
+type: hf_text
+name: sft/rag_v1
+hf_repo: glaiveai/RAG-v1
+subset: null
+split: train
+text_field: text
+domain: rag
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: domain_safety_multilingual
+has_thinking: false
+message_format: auto
+filters: {}

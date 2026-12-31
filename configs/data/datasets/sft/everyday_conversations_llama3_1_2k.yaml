@@ -1,0 +1,19 @@
+# SFT Catalog #88 (instruct_chat, teacher_tos): HuggingFaceTB/everyday-conversations-llama3.1-2k (apache-2.0).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_text
+name: sft/everyday_conversations_llama3_1_2k
+hf_repo: HuggingFaceTB/everyday-conversations-llama3.1-2k
+subset: null
+split: train
+text_field: messages
+domain: english
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: instruct_chat
+has_thinking: false
+message_format: messages
+filters: {}

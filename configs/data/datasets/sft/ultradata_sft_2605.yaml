@@ -1,0 +1,18 @@
+# SFT Catalog #98 (instruct_chat, gated): openbmb/UltraData-SFT-2605 (apache-2.0).
+type: hf_text
+name: sft/ultradata_sft_2605
+hf_repo: openbmb/UltraData-SFT-2605
+subset: null
+split: train
+text_field: messages
+domain: english
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: true
+enabled: true
+compliance_tier: gated
+sft_category: instruct_chat
+has_thinking: true
+message_format: messages
+filters: {}

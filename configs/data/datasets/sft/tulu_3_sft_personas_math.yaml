@@ -1,0 +1,19 @@
+# SFT Catalog #41 (math, teacher_tos): allenai/tulu-3-sft-personas-math (odc-by).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_text
+name: sft/tulu_3_sft_personas_math
+hf_repo: allenai/tulu-3-sft-personas-math
+subset: null
+split: train
+text_field: messages
+domain: math
+license: odc-by
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: math
+has_thinking: false
+message_format: messages
+filters: {}

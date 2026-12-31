@@ -1,0 +1,23 @@
+# SFT Catalog #103 (instruct_chat, filter_rows): allenai/Dolci-Think-SFT-7B (odc-by).
+type: hf_text
+name: sft/dolci_think_sft_7b
+hf_repo: allenai/Dolci-Think-SFT-7B
+subset: null
+split: train
+text_field: messages
+domain: english
+license: odc-by
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: filter_rows
+sft_category: instruct_chat
+has_thinking: true
+message_format: messages
+filters:
+  exclude_sources:
+  - non-commercial
+  - unknown
+  - gated
+  - cc-by-nc

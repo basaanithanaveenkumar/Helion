@@ -1,0 +1,18 @@
+# SFT Catalog #81 (agentic_tool, clean): AmanPriyanshu/tool-reasoning-sft-RESEARCH-grill-lab-browsecomp-plus-runs-data-cleaned-rectified (mit).
+type: hf_text
+name: sft/tool_reasoning_sft_research_grill_lab_browsecomp_plus_runs_data_cleaned_rectified
+hf_repo: AmanPriyanshu/tool-reasoning-sft-RESEARCH-grill-lab-browsecomp-plus-runs-data-cleaned-rectified
+subset: null
+split: train
+text_field: messages
+domain: agentic
+license: mit
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: agentic_tool
+has_thinking: true
+message_format: messages
+filters: {}

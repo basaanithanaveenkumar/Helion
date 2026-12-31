@@ -1,0 +1,18 @@
+# SFT Catalog #30 (math, clean): nvidia/Nemotron-PrismMath (cc-by-4.0).
+type: hf_text
+name: sft/nemotron_prismmath
+hf_repo: nvidia/Nemotron-PrismMath
+subset: null
+split: train
+text_field: messages
+domain: math
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: messages
+filters: {}

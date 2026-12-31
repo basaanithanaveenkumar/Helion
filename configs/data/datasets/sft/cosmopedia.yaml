@@ -1,0 +1,18 @@
+# SFT Catalog #90 (instruct_chat, clean): HuggingFaceTB/cosmopedia (apache-2.0).
+type: hf_text
+name: sft/cosmopedia
+hf_repo: HuggingFaceTB/cosmopedia
+subset: null
+split: train
+text_field: text
+domain: english
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: instruct_chat
+has_thinking: false
+message_format: auto
+filters: {}

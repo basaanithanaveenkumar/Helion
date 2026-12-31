@@ -1,0 +1,18 @@
+# SFT Catalog #66 (code_swe, clean): TIGER-Lab/AceCode-V2-122K (apache-2.0).
+type: hf_text
+name: sft/acecode_v2_122k
+hf_repo: TIGER-Lab/AceCode-V2-122K
+subset: null
+split: train
+text_field: text
+domain: code
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: code_swe
+has_thinking: false
+message_format: auto
+filters: {}
