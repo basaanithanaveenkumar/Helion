@@ -539,3 +539,106 @@ def test_elr_wrapper_checkpointing_records_exact_loop_diagnostics() -> None:
     out.pow(2).mean().backward()
     assert len(diag.loop_act_rms) == 4
     assert len(diag.loop_state_delta_norm) == 4
+
+
+def test_end_to_end_elr_looped_mtp_moe_preserves_bf16_residual_under_autocast() -> None:
+    """Full ELR looped + elr_looped_moe MTP keeps all residual/MTP boundaries bf16 in autocast."""
+    torch.manual_seed(55)
+    raw = _tiny_elr_yaml()
+    seq = raw["models"]["tiny_elr"]["sequence"]  # type: ignore[index]
+    seq[2].update({"entry_shift": True, "use_gradient_checkpointing": True})
+    seq.insert(
+        5,
+        {
+            "name": "deepseek_mtp",
+            "type": "deepseek_mtp_head",
+            "num_heads": 2,
+            "num_kv_heads": 2,
+            "ffn_hidden_dim": 32,
+            "num_offsets": 2,
+            "num_layers_per_stage": 2,
+            "share_weights": True,
+            "use_elr": True,
+            "d_cond": 8,
+            "low_rank": 4,
+            "entry_shift": True,
+            "loop_counts": [2, 3],
+            "offset_dim": 8,
+            "offset_emb_dim": 8,
+            "use_moe": True,
+            "num_routed_experts": 4,
+            "num_shared_experts": 1,
+            "top_k": 2,
+            "expert_hidden_dim": 16,
+            "use_qk_norm": True,
+            "use_rope": True,
+            "max_seq_len": 16,
+            "flash_attention": "off",
+            "use_fused_projections": True,
+            "inputs": {"hidden_states": "final_norm.tokens", "token_embeddings": "embed.tokens"},
+        },
+    )
+    raw["models"]["tiny_elr"]["outputs"]["mtp_hidden_states"] = {  # type: ignore[index]
+        "from": "deepseek_mtp.mtp_hidden_states",
+        "shape": ["B", "T", "D"],
+        "dtype": "floating",
+    }
+    _, spec, blocks = SequentialModelExpander().expand(raw)
+    model = GraphModule(spec, level="model", block_defs=blocks)
+    model.set_gradient_checkpointing(True, every_n_layers=1)
+    with torch.no_grad():
+        for mod in (
+            model.core.entry_modulation,
+            model.core.adaptive_delta,
+            model.deepseek_mtp.entry_modulation,
+            model.deepseek_mtp.adaptive_delta,
+        ):
+            for p in mod.parameters():
+                p.normal_(mean=0.0, std=0.1)
+    assert all(p.dtype == torch.float32 for p in model.parameters())
+
+    seen_dtypes: dict[str, torch.dtype] = {}
+
+    def _record_hook(name: str):  # type: ignore[no-untyped-def]
+        def _hook(_mod: object, _inp: object, out: object) -> None:
+            item = out[0] if isinstance(out, tuple) else out
+            t = item["tokens"] if isinstance(item, dict) and "tokens" in item else item
+            if isinstance(t, torch.Tensor):
+                seen_dtypes[name] = t.dtype
+
+        return _hook
+
+    handles = [
+        getattr(model, stage_name).register_forward_hook(_record_hook(stage_name))
+        for stage_name in ("embed", "prelude", "core", "coda", "final_norm")
+    ]
+    model.train()
+    tokens = torch.randint(0, 32, (2, 8), dtype=torch.int64)
+    try:
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            res = model(token_ids=tokens, num_loops=4, return_hidden=True)
+            mtp_hidden = res["mtp_hidden_states"]
+            aux = model.deepseek_mtp.last_aux_loss
+            loss = (
+                res["hidden_states"].float().pow(2).mean()
+                + sum(h.float().pow(2).mean() for h in mtp_hidden.values())
+                + (aux.float() if aux is not None else 0.0)
+            )
+    finally:
+        for h in handles:
+            h.remove()
+
+    for stage_name in ("embed", "prelude", "core", "coda", "final_norm"):
+        assert seen_dtypes[stage_name] == torch.bfloat16, (stage_name, seen_dtypes)
+    assert res["hidden_states"].dtype == torch.bfloat16
+    assert sorted(mtp_hidden.keys()) == [2, 3]
+    for off, h_mtp in mtp_hidden.items():
+        assert h_mtp.dtype == torch.bfloat16, (off, h_mtp.dtype)
+
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads
+    assert all(g.dtype == torch.float32 and torch.isfinite(g).all() for g in grads)
+    assert model.embed.embedding.weight.grad is not None
+    assert model.core.adaptive_delta.gamma.grad is not None
+    assert model.deepseek_mtp.adaptive_delta.gamma.grad is not None
