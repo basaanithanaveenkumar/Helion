@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
@@ -9,6 +10,7 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 import torch
+from loguru import logger
 from torch import Tensor
 
 from helion.core.registry import LOADERS
@@ -25,52 +27,78 @@ class RollingBatchLoader:
     total_wait_seconds: float
 
     def __init__(
-        self,
-        dataset: RollingTokenDataset,
-        prefetch_batches: int = 8,
-        pin_memory: bool = False,
-        token_byte_lengths: Sequence[int] | Tensor | None = None,
+        self, dataset: RollingTokenDataset, prefetch_batches: int = 8,
+        pin_memory: bool = False, token_byte_lengths: Sequence[int] | Tensor | None = None,
     ) -> None:
         """Bind a ``RollingTokenDataset`` configured with ``seq_len = target_seq_len + 1``."""
         if dataset.seq_len < 2:
-            raise ValueError(
-                f"RollingTokenDataset seq_len must be >= 2 for shifted targets, "
-                f"got {dataset.seq_len}."
-            )
+            raise ValueError(f"RollingTokenDataset seq_len must be >= 2, got {dataset.seq_len}.")
         if prefetch_batches < 0:
             raise ValueError(f"prefetch_batches must be >= 0, got {prefetch_batches}.")
         self.dataset = dataset
-        self.prefetch_batches = int(prefetch_batches)
-        self.pin_memory = bool(pin_memory)
+        self.prefetch_batches, self.pin_memory = int(prefetch_batches), bool(pin_memory)
         self._byte_lut: Tensor | None = (
             torch.as_tensor(token_byte_lengths, dtype=torch.long).detach().cpu()
-            if token_byte_lengths is not None
-            else None
+            if token_byte_lengths is not None else None
         )
-        self._epoch = 0
-        self._step = 0
-        self.last_wait_seconds = 0.0
-        self.total_wait_seconds = 0.0
+        self._epoch, self._step = 0, 0
+        self.last_wait_seconds, self.total_wait_seconds = 0.0, 0.0
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
     def state_dict(self) -> dict[str, Any]:
         """Return resumable cursor state plus embedded producer state when available."""
-        state: dict[str, Any] = {"epoch": self._epoch, "step": self._step}
-        producer_state = self.dataset.export_producer_state(step=self._step)
-        if producer_state:
+        tokens_per_step = self.dataset.batch_size * self.dataset.seq_len
+        state: dict[str, Any] = {
+            "epoch": self._epoch, "step": self._step,
+            "batch_size": self.dataset.batch_size, "token_cursor": self._step * tokens_per_step,
+        }
+        if (producer_state := self.dataset.export_producer_state(step=self._step)):
             state["producer_state"] = producer_state
         return state
+
+    def _resolve_resumed_step(self, state: dict[str, Any]) -> int:
+        """Map saved cursor into current ``batch_size`` steps, avoiding evicted shards."""
+        raw_step = int(state["step"])
+        tokens_per_step = self.dataset.batch_size * self.dataset.seq_len
+        saved_cursor, saved_bs = state.get("token_cursor"), state.get("batch_size")
+        token_cursor = (
+            0 if raw_step <= 0
+            else int(saved_cursor) if saved_cursor is not None
+            else raw_step * int(saved_bs) * self.dataset.seq_len if saved_bs is not None
+            else raw_step * tokens_per_step
+        )
+        step = token_cursor // tokens_per_step
+        if step != raw_step:
+            logger.info(
+                "Rescaled rolling loader step {} -> {} for batch_size={} (token_cursor={}).",
+                raw_step, step, self.dataset.batch_size, token_cursor,
+            )
+        if not self.dataset.has_manifest():
+            return step
+        start_token = step * tokens_per_step
+        entries = self.dataset.manifest.load_entries()
+        evicted = any(
+            e.get("status") == "evicted" and int(e["first_token"]) <= start_token < int(e["last_token"])  # noqa: E501
+            for e in entries
+        )
+        if evicted and (ready := [e for e in entries if e.get("status") == "ready"]):
+            new_step = math.ceil(int(ready[0]["first_token"]) / tokens_per_step)
+            logger.warning(
+                "Resumed token position {} fell in evicted shard; advancing step {} -> {}.",
+                start_token, step, new_step,
+            )
+            return new_step
+        return step
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         """Restore cursor state, rebasing local step to 0 if resuming into a wiped cache."""
         self._epoch = int(state["epoch"])
-        producer_state = state.get("producer_state")
-        if not self.dataset.has_manifest() and isinstance(producer_state, dict):
-            self.dataset.restore_producer_state(producer_state)
+        if not self.dataset.has_manifest() and isinstance((ps := state.get("producer_state")), dict):  # noqa: E501
+            self.dataset.restore_producer_state(ps)
             self._step = 0
             return
-        self._step = int(state["step"])
+        self._step = self._resolve_resumed_step(state)
 
     def set_epoch(self, epoch: int) -> None:
         """Update epoch index (rolling streams are single-pass, so step stays intact)."""
@@ -85,9 +113,8 @@ class RollingBatchLoader:
     def close(self) -> None:
         """Signal the background prefetch thread (if active) to stop and join it."""
         self._stop_event.set()
-        thread = self._thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=2.0)
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
         self._thread = None
 
     def _prepare_batch(self, tokens: Tensor) -> dict[str, Tensor]:
@@ -138,8 +165,7 @@ class RollingBatchLoader:
                 except EOFError:
                     self._put_item(out_q, _EOF)
                     return
-                batch = self._prepare_batch(tokens)
-                if not self._put_item(out_q, batch):
+                if not self._put_item(out_q, self._prepare_batch(tokens)):
                     return
                 next_step += 1
         except BaseException as exc:  # pragma: no cover - propagated to consumer
@@ -153,13 +179,9 @@ class RollingBatchLoader:
         self.close()
         self._stop_event = threading.Event()
         out_q: queue.Queue[Any] = queue.Queue(maxsize=self.prefetch_batches)
-        thread = threading.Thread(
-            target=self._prefetch_loop,
-            args=(self._step, out_q),
-            daemon=True,
-        )
-        self._thread = thread
-        thread.start()
+        t_args = (self._step, out_q)
+        self._thread = threading.Thread(target=self._prefetch_loop, args=t_args, daemon=True)
+        self._thread.start()
         try:
             while True:
                 t0 = time.perf_counter()

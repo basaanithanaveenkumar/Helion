@@ -9,6 +9,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import yaml
 from loguru import logger
 from torch import Tensor
 
@@ -233,6 +234,31 @@ class Trainer:
             "training all model parameters immediately."
         )
 
+    @staticmethod
+    def _infer_saved_batch_size(resume_path: str | Path) -> int | None:
+        """Infer saved ``batch_size`` from sibling ``resolved_config.yaml`` or ``full_config.yaml``."""  # noqa: E501
+        ckpt_dir = Path(resume_path).parent
+        candidates = (
+            (ckpt_dir / "resolved_config.yaml", False),
+            (ckpt_dir / "full_config.yaml", True),
+        )
+        for cfg_path, nested in candidates:
+            if not cfg_path.is_file():
+                continue
+            try:
+                raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, yaml.YAMLError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            section = raw.get("training") if nested else raw
+            if not isinstance(section, dict):
+                continue
+            bs = section.get("batch_size")
+            if isinstance(bs, int) and not isinstance(bs, bool) and bs >= 1:
+                return int(bs)
+        return None
+
     def _restore(self, resume_path: str | Path) -> int:
         ckpt = self.ckpt_manager.load(resume_path, map_location="cpu")
         self.model.load_state_dict(ckpt["model"])
@@ -248,11 +274,13 @@ class Trainer:
             else (dict(ckpt["loader"]) if "loader" in ckpt else None)
         )
         if loader_state is not None:
-            if getattr(self.train_loader, "_helion_rebased_fresh_cache", False):
+            rebased = bool(getattr(self.train_loader, "_helion_rebased_fresh_cache", False))
+            if rebased:
                 loader_state["step"] = 0
-                logger.info(
-                    "Rebased resumed loader cursor to step=0 for freshly seeded rolling cache."
-                )
+                logger.info("Rebased resumed loader cursor to step=0 for freshly seeded rolling cache.")  # noqa: E501
+            elif "batch_size" not in loader_state and "token_cursor" not in loader_state:
+                if (saved_bs := self._infer_saved_batch_size(resume_path)) is not None:
+                    loader_state["batch_size"] = saved_bs
             self.train_loader.load_state_dict(loader_state)
             if use_sidecar and sidecar is not None:
                 step_val = loader_state.get("step", sidecar.get("loader_step", 0))

@@ -485,6 +485,8 @@ def test_7b_stage2_elr_looped_moe_training_yaml() -> None:
     assert cfg.schedule is not None
     assert cfg.schedule["warmup_steps"] == 800
     assert cfg.save_every_steps == 500
+    assert cfg.batch_size == 1
+    assert cfg.grad_accum_steps == 8
 
 
 def _tiny_attachable_trunk() -> GraphModule:
@@ -998,3 +1000,28 @@ def test_resume_with_zero_new_param_warmup_overrides_saved_freeze(tmp_path: Path
     assert all(p.requires_grad for p in model_step2.parameters())
     assert not torch.equal(model_step2.state_dict()[trunk_key], trunk_after_step1)
     assert not torch.equal(model_step2.state_dict()[mtp_key], mtp_after_step1)
+
+
+def test_trainer_infer_saved_batch_size_reads_resolved_and_full_config(tmp_path: Path) -> None:
+    """Trainer._infer_saved_batch_size reads resolved_config.yaml, falls back to full_config."""
+    ckpt = tmp_path / "latest.pt"
+    assert Trainer._infer_saved_batch_size(ckpt) is None
+
+    # Falls back to full_config.yaml (training.batch_size) when resolved_config.yaml is absent.
+    full_cfg = tmp_path / "full_config.yaml"
+    full_cfg.write_text("training:\n  batch_size: 4\n", encoding="utf-8")
+    assert Trainer._infer_saved_batch_size(ckpt) == 4
+
+    # Prefers resolved_config.yaml (top-level batch_size) over full_config.yaml.
+    resolved_cfg = tmp_path / "resolved_config.yaml"
+    resolved_cfg.write_text("batch_size: 2\n", encoding="utf-8")
+    assert Trainer._infer_saved_batch_size(ckpt) == 2
+
+    # Invalid / non-positive / boolean / corrupt entries fall back or return None.
+    resolved_cfg.write_text("batch_size: true\n", encoding="utf-8")
+    assert Trainer._infer_saved_batch_size(ckpt) == 4
+    full_cfg.write_text("training:\n  batch_size: 0\n", encoding="utf-8")
+    assert Trainer._infer_saved_batch_size(ckpt) is None
+    resolved_cfg.write_text(":::bad_yaml:::[", encoding="utf-8")
+    full_cfg.unlink()
+    assert Trainer._infer_saved_batch_size(ckpt) is None
