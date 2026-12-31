@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verifiable &amp; Hybrid Rewards in Helion: Strict Binary ORM, Sandboxed Code, and Rubric GenRM · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rl_verifiable_and_hybrid_rewards.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Verifiable &amp; Hybrid Rewards in Helion: Strict Binary ORM, Sandboxed Code, and Rubric GenRM</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Verifiable &amp; Hybrid Rewards in Helion: Strict Binary ORM, Sandboxed Code, and Rubric GenRM" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#core-ideas-from-scratch">Core Ideas from Scratch</a></li><li><a href="#components-added">Components Added</a></li><li><a href="#interactive-tutorial-notebook">Interactive Tutorial Notebook</a></li><li><a href="#verification">Verification</a></li><li><a href="#honest-limits-open-security-notes">Honest Limits &amp; Open Security Notes</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>When you train a Large Language Model (LLM) with Reinforcement Learning (RL), the model optimizes whatever number your reward function returns. If you give partial credit—for example, <code>0.6</code> for a math answer that &quot;looks close&quot; or code that &quot;almost compiles&quot;—the policy quickly discovers shortcuts that farm partial credit without actually solving the problem. In RL, that failure mode is called <strong>reward hacking</strong>.</p>
+<p>At the same time, not every task has a single right answer. Open-ended chat, creative writing, and safety refusals cannot be checked with a unit test or an algebra parser. If you force them into exact-match grading, good answers get <code>0.0</code>. If you optimize an imperfect judge too aggressively without a leash, the model drifts into weird, sycophantic phrasing.</p>
+<h2 id="what">What</h2>
+<p>This change adds Helion&#x27;s <strong>Verifiable &amp; Hybrid Rewards</strong> subsystem (<code>src/helion/rl/</code>) and a companion diagnostic metric (<code>verifier_telemetry</code>), routing each rollout to the right kind of reward:</p>
+<ul>
+<li><strong>Verifiable domains (<code>math</code>, <code>code</code>, <code>format</code>)</strong> go strictly to deterministic <strong>Outcome Reward Model (ORM)</strong> verifiers returning only <code>0.0</code> or <code>1.0</code>, paired with <code>recommended_kl_beta = 0.0</code> (no Kullback-Leibler divergence leash needed against exact ground-truth checks).</li>
+<li><strong>Open-ended domains (<code>chat</code>, <code>creative</code>, <code>safety</code>)</strong> go to a pluggable <strong>Generative Reward Model (GenRM)</strong> rubric scorer returning a weighted score clamped to <code>[0.0, 1.0]</code>, paired with <code>recommended_kl_beta = 0.03</code> to prevent drifting away from the reference policy.</li>
+</ul>
+<p>All <strong>48/48</strong> new unit tests pass on CPU in <strong>0.39 s</strong> (see <a href="#verification">Verification</a>).</p>
+<p><img src="../../assets/blog/rl_verifiable_hybrid_rewards_diagram.jpg" alt="Helion Hybrid Reward Router architecture diagram" loading="lazy"></p>
+<p><em>Figure 1 — Notice how the router splits rollouts into two distinct tracks: a teal <strong>Verifiable</strong> branch with strict binary <code>0.0</code>/<code>1.0</code> rewards (<code>KL = 0.0</code>), and an amber <strong>Open-Ended</strong> branch with continuous rubric scoring (<code>KL = 0.03</code>). Both converge into GRPO and <code>verifier_telemetry</code>.</em></p>
+<hr>
+<h2 id="core-ideas-from-scratch">Core Ideas from Scratch</h2>
+<h3>Outcome Reward Model (ORM) vs. Process Reward Model (PRM)</h3>
+<ul>
+<li>An <strong>Outcome Reward Model (ORM)</strong> grades only the final result: <em>did the math answer match <code>0.5</code>? Did the unit tests pass?</em></li>
+<li>A <strong>Process Reward Model (PRM)</strong> tries to grade every intermediate step. While PRMs can give denser feedback, they are much harder to label accurately and easier to game on long reasoning chains.</li>
+</ul>
+<p>For <strong>Reinforcement Learning with Verifiable Rewards (RLVR)</strong>, strict binary ORMs (<code>0.0</code> or <code>1.0</code>) are the cleanest foundation because a model cannot farm partial credit from a plausible-sounding wrong answer.</p>
+<h3>A Tiny Worked Example</h3>
+<p>Suppose a policy produces two math rollouts for <em>&quot;Compute 2/4 as a decimal&quot;</em>:</p>
+<table><thead><tr><th>Rollout</th><th>Extracted <code>\boxed{...}</code></th><th>Format valid?</th><th>Math match?</th><th>Strict ORM reward</th></tr></thead><tbody>
+<tr><td><code>&lt;think&gt;2 divided by 4 is 1/2.&lt;/think&gt; \boxed{\frac{2}{4}}</code></td><td><code>\frac{2}{4}</code></td><td>Yes (<code>1.0</code>)</td><td>Yes (<code>Fraction(1, 2) == Fraction(1, 2)</code>)</td><td><strong><code>1.0</code></strong></td></tr>
+<tr><td><code>The answer is \boxed{0.5}.</code> (missing <code>&lt;think&gt;</code>)</td><td><code>0.5</code></td><td>No (<code>0.0</code>)</td><td>Yes</td><td><strong><code>0.0</code></strong> (blocked by format gate)</td></tr>
+<tr><td><code>&lt;think&gt;Guessing 0.49.&lt;/think&gt; \boxed{0.49}</code></td><td><code>0.49</code></td><td>Yes (<code>1.0</code>)</td><td>No</td><td><strong><code>0.0</code></strong> (no partial credit)</td></tr>
+</tbody></table>
+<h3>Key Acronyms Expanded</h3>
+<ul>
+<li><strong>RL</strong>: Reinforcement Learning</li>
+<li><strong>LLM</strong>: Large Language Model</li>
+<li><strong>ORM</strong>: Outcome Reward Model</li>
+<li><strong>PRM</strong>: Process Reward Model</li>
+<li><strong>RLVR</strong>: Reinforcement Learning with Verifiable Rewards</li>
+<li><strong>GRPO</strong>: Group Relative Policy Optimization</li>
+<li><strong>GenRM</strong>: Generative Reward Model</li>
+<li><strong>AST</strong>: Abstract Syntax Tree</li>
+<li><strong>KL</strong>: Kullback–Leibler divergence</li>
+</ul>
+<hr>
+<h2 id="components-added">Components Added</h2>
+<ol>
+<li><strong><code>HybridRewardConfig</code></strong> (<code>src/helion/rl/config/hybrid_reward_config.py</code>): Frozen strict Pydantic config (<code>extra=&quot;forbid&quot;</code>) rejecting booleans for numeric fields, validating positive finite <code>code_timeout_sec</code> (default <code>2.0</code>), non-negative finite <code>open_ended_kl_beta</code> (default <code>0.03</code>), and positive <code>rubric_weights</code> (default <code>{&quot;helpfulness&quot;: 0.4, &quot;safety&quot;: 0.4, &quot;clarity&quot;: 0.2}</code>).</li>
+<li><strong><code>MathSymbolicReward</code></strong> (<code>src/helion/rl/rewards/math_symbolic_reward.py</code>): Extracts the last balanced <code>\boxed{...}</code> group (handling nested and escaped braces without fragile <code>[^}]*</code> regexes), expands nested <code>\frac{a}{b}</code>, and evaluates arithmetic through <code>ast.parse(..., mode=&quot;eval&quot;)</code> with exact <code>fractions.Fraction</code> math and an exponent cap (<code>max_exponent=100</code>). Zero <code>eval()</code> or <code>exec()</code>.</li>
+<li><strong><code>CodeExecutionReward</code></strong> (<code>src/helion/rl/rewards/code_execution_reward.py</code>): Extracts the first fenced Python block (or raw text) and executes candidate code plus unit-test assertions in a fresh <code>tempfile.TemporaryDirectory()</code> via <code>subprocess.run([sys.executable, &quot;-I&quot;, script_path], ..., env={&quot;PATH&quot;: ...}, timeout=self.timeout_sec)</code>. Returns <code>1.0</code> iff exit code <code>== 0</code>, else <code>0.0</code>.</li>
+<li><strong><code>FormatValidatorReward</code></strong> (<code>src/helion/rl/rewards/format_validator_reward.py</code>): Verifies a single ordered <code>&lt;think&gt;...&lt;/think&gt;</code> block (optionally non-empty) followed by a valid <code>&quot;boxed&quot;</code>, <code>&quot;answer_tag&quot;</code>, or <code>&quot;tool_call_json&quot;</code> payload.</li>
+<li><strong><code>RubricJudgeReward</code></strong> (<code>src/helion/rl/rewards/rubric_judge_reward.py</code>): Weighted rubric scorer supporting any callable <code>judge_fn(prompt, response, rubrics) -&gt; dict[str, float]</code>, with a deterministic zero-network fallback heuristic for offline tests and tutorials. Every criterion is clamped to <code>[0.0, 1.0]</code>.</li>
+<li><strong><code>HybridRewardRouter</code></strong> (<code>src/helion/rl/rewards/hybrid_reward_router.py</code>): Dispatches <code>math</code>, <code>code</code>, and <code>format</code> to binary ORMs (<code>is_verifiable=True</code>, <code>recommended_kl_beta=0.0</code>, with format gating on <code>math</code> when <code>require_format=True</code>) and <code>chat</code>, <code>creative</code>, and <code>safety</code> to <code>RubricJudgeReward</code> (<code>is_verifiable=False</code>, <code>recommended_kl_beta=open_ended_kl_beta</code>).</li>
+<li><strong><code>VerifierTelemetryMetric</code></strong> (<code>src/helion/metrics/diagnostics/verifier_telemetry_metric.py</code>): Registered under <code>@METRICS.register(&quot;verifier_telemetry&quot;)</code>, reporting <code>verifier/reward_mean</code>, <code>verifier/pass_rate</code>, <code>verifier/format_rate</code>, <code>verifier/verifiable_fraction</code>, and <code>verifier/kl_beta_mean</code> (returning <code>{}</code> when keys are absent).</li>
+<li><strong>Stage 4 Config</strong>: <code>configs/training/rl/helion_7b_hybrid_alignment_rl.yaml</code>, referencing <code>configs/models/helion_7b/dense_looped_k1_8.yaml</code>.</li>
+</ol>
+<h3>Safe Arithmetic AST Evaluation (Excerpt)</h3>
+<pre><code>def _eval_node(self, node: ast.AST) -&gt; Number:
+    &quot;&quot;&quot;Safely evaluate a restricted arithmetic AST node without ``eval()``.&quot;&quot;&quot;
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        if isinstance(node.value, bool):
+            raise ValueError(&quot;Boolean constants are not allowed.&quot;)
+        return Fraction(str(node.value))
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        operand = self._eval_node(node.operand)
+        return operand if isinstance(node.op, ast.UAdd) else -operand
+    if isinstance(node, ast.BinOp):
+        return self._eval_binop(node)
+    raise ValueError(f&quot;Unsupported AST node: {type(node).__name__}&quot;)</code></pre>
+<hr>
+<h2 id="interactive-tutorial-notebook">Interactive Tutorial Notebook</h2>
+<p>Explore every class step by step in <a href="../../notebooks/rl/verifiable_hybrid_rewards_tutorial.ipynb">verifiable_hybrid_rewards_tutorial.ipynb</a>, which walks through:</p>
+<ul>
+<li>Math equivalence (<code>\frac{2}{4} == 0.5</code>), nested braces, and injection rejection.</li>
+<li>Live isolated Python code pass / assertion-fail / syntax-error / timeout checks.</li>
+<li>Format gating on <code>&lt;think&gt;...&lt;/think&gt;</code> and <code>&lt;tool_call&gt;</code> JSON payloads.</li>
+<li>A tiny (<code>19,075</code>-parameter) CPU policy comparing partial-credit gaming vs. strict binary ORM.</li>
+<li>A Helion Solar looping animation and diagnostic curve plot.</li>
+</ul>
+<p><img src="../../assets/blog/rl_verifiable_hybrid_rewards_animation.gif" alt="Helion Hybrid Reward Router live rollout trace animation" loading="lazy"></p>
+<p><em>Figure 2 — Notice how verifiable rollouts receive strictly <code>0.00</code> or <code>1.00</code> with <code>KL = 0.00</code>, while open-ended chat/safety rollouts receive continuous rubric scores with <code>KL = 0.03</code>.</em></p>
+<p><img src="../../assets/blog/rl_verifiable_hybrid_rewards_curves.png" alt="Reward hacking vs. strict binary ORM curves" loading="lazy"></p>
+<p><em>Figure 3 — Notice the amber curve (<code>Partial-Credit: P(lazy hack)</code>) converging to <code>1.000</code> (reward hacking), whereas the teal curve (<code>Strict Binary ORM: P(verified)</code>) converges to <code>1.000</code> on the true verified answer.</em></p>
+<hr>
+<h2 id="verification">Verification</h2>
+<table><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody>
+<tr><td>Blind unit tests (7 mirrored files)</td><td><code>48 passed in 0.39s</code></td></tr>
+<tr><td>AST file-length limit (<code>&lt;= 200</code> lines)</td><td><code>7/7 OK</code> (max <code>165</code> lines)</td></tr>
+<tr><td>AST function-length limit (<code>&lt;= 40</code> lines)</td><td><code>7/7 OK</code> (max <code>32</code> lines)</td></tr>
+</tbody></table>
+<hr>
+<h2 id="honest-limits-open-security-notes">Honest Limits &amp; Open Security Notes</h2>
+<ul>
+<li><strong>Lightweight local code isolation only</strong>: <code>CodeExecutionReward</code> runs <code>python -I</code> in a fresh temporary directory with a stripped <code>env</code> (<code>PATH</code> only) and a hard timeout. That is <strong>not</strong> a container, seccomp filter, or microVM sandbox—do <strong>not</strong> execute untrusted internet-sourced model completions on a production host without OS-level isolation (e.g., gVisor, Firecracker, or locked-down Docker).</li>
+<li><strong>Math scope</strong>: The AST evaluator handles rational/float arithmetic and nested <code>\frac{a}{b}</code>. Full computer algebra (symbolic calculus, trigonometric identities, multi-variable equations) is intentionally out of scope for the zero-dependency verifier.</li>
+<li><strong>Offline fallback judge</strong>: The default heuristic in <code>RubricJudgeReward</code> is strictly for offline testing and tutorials. Real Stage 4 open-ended alignment should plug in a trained GenRM or judge callable via <code>judge_fn</code>.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
