@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reinforcement Learning for Pretraining (RLP): Information-Gain Rewards, Forked KV Caches, and a Lagged EMA No-Think Teacher · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rlp_reinforcement_pretraining.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Reinforcement Learning for Pretraining (RLP): Information-Gain Rewards, Forked KV Caches, and a Lagged EMA No-Think Teacher</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Reinforcement Learning for Pretraining (RLP): Information-Gain Rewards, Forked KV Caches, and a Lagged EMA No-Think Teacher" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#acronym-glossary">Acronym Glossary</a></li><li><a href="#a-tiny-worked-example-g-4-rollouts">A Tiny Worked Example (G = 4 Rollouts)</a></li><li><a href="#key-implementation-snippets-verbatim-from-this-branch">Key Implementation Snippets (Verbatim from This Branch)</a></li><li><a href="#configuration-for-continual-mid-training">Configuration for Continual / Mid-Training</a></li><li><a href="#honest-verification-open-limits">Honest Verification &amp; Open Limits</a></li></ol></nav>
+      <p><img src="../../assets/blog/rlp_reinforcement_pretraining_diagram.jpg" alt="RLP information-gain reinforcement pretraining architecture diagram" loading="lazy"></p>
+<p><em>Notice the two parallel branches splitting from <code>Position Sampler</code>: the amber online policy branch forks the Key-Value (KV) cache across <code>G</code> independent thought rollouts (<code>S_pred</code>), while the teal lagged Exponential Moving Average (EMA) teacher scores the same target tokens without thinking (<code>S_ema</code>). Their difference <code>r = S_pred − S_ema</code> forms a dense information-gain reward that trains the policy with an unbiased group advantage and an optional Next-Token Prediction (NTP) anchor.</em></p>
+<h2 id="why">Why</h2>
+<p>Standard Large Language Model (LLM) pretraining uses Next-Token Prediction (NTP): the model reads a prefix of text and is penalized via Negative Log-Likelihood (NLL) whenever it fails to assign high probability to the exact next token. That works well for learning facts and grammar, but it never teaches the model to <em>think before predicting</em>—and it spends equal gradient signal on easy tokens (<code>&quot;the&quot;</code>, <code>&quot;.&quot;</code>) and genuinely hard reasoning jumps.</p>
+<p>Reinforcement Learning for Pretraining (RLP) turns raw pretraining text into a self-supervised thinking game. At hard, high-entropy positions in a sequence, the model generates several short internal <code>&lt;think&gt;...&lt;/think&gt;</code> reasoning traces and gets rewarded whenever its thought <em>increases</em> the log-probability of the real next token(s) compared to a baseline model that did not get to think.</p>
+<h2 id="what">What</h2>
+<p>This branch adds a complete, modular, CPU-verified RLP continual/mid-training subsystem to Helion under <code>src/helion/rl/</code>, <code>src/helion/inference/</code>, <code>src/helion/evaluation/</code>, and <code>src/helion/metrics/diagnostics/</code>:</p>
+<ul>
+<li><strong>Independent KV-cache branching (<code>ElrKvCache.fork</code>)</strong> expands a prefilled prefix <code>B -&gt; B * G</code> using <code>repeat_interleave(...).contiguous()</code> so parallel thought rollouts never mutate the parent cache or each other.</li>
+<li><strong>Lagged Exponential Moving Average (EMA) no-think teacher (<code>EmaTeacher</code>)</strong> lazily deep-copies the student in evaluation/no-gradient mode (<code>tau = 0.999</code>, plus <code>frozen</code> and <code>live</code> modes) and scores target log-evidence <code>S_ema</code> in 32-bit floating point (<code>FP32</code>).</li>
+<li><strong>Entropy-targeted position sampling (<code>PositionSampler</code>)</strong> picks <code>M</code> high-entropy candidate positions per sequence (<code>entropy_top_k</code> or <code>uniform</code>) with NaN-safe <code>FP32</code> entropy (<code>torch.where</code> guard).</li>
+<li><strong>Prefix-shared thought rollouts (<code>ThoughtRolloutEngine</code>)</strong> samples <code>G</code> parallel <code>&lt;think&gt;...&lt;/think&gt;</code> trajectories with optional dynamic token budgets, <code>min_thought_tokens</code> masking of <code>&lt;/think&gt;</code>, and automatic fallback when a model does not use <code>ElrKvCache</code>.</li>
+<li><strong>Dense information-gain reward (<code>InfoGainReward</code>)</strong> supports both single-token (<code>lookahead_k = 1</code>) and multi-token (<code>lookahead_k &gt;= 1</code>) targets with an optional truncation penalty.</li>
+<li><strong>Unbiased group-relative loss (<code>RlpLoss</code>)</strong> defaults to <code>A^(i) = G / (G - 1) * (r^(i) - mean(r))</code> (no divide-by-zero blowup on constant rewards), optional Group Relative Policy Optimization (GRPO) z-score normalization, asymmetric Proximal Policy Optimization (PPO) clipping <code>[1 - 0.20, 1 + 0.28]</code>, and optional Schulman <code>k3</code> Kullback-Leibler (KL) penalty.</li>
+<li><strong>Hybrid NTP anchor (<code>RlpStep</code>)</strong> optionally mixes in a Recurrent Memory / continual-pretraining style (<code>RMT</code>-style) cross-entropy anchor <code>lambda_ntp * L_ntp</code> to stabilize language modeling while thoughts evolve.</li>
+<li><strong>Mechanistic validation &amp; telemetry (<code>RlpThoughtSwapProbe</code> and <code>rlp_telemetry</code>)</strong> check counterfactual thought-swap NLL gains and EMA vs. student Perplexity (PPL) ratio, while logging <code>rlp/*</code> diagnostics when active.</li>
+</ul>
+<p><strong>Headline status:</strong> All unit and end-to-end integration tests target tiny CPU models only. A full 7B mid-training run has <strong>not</strong> been executed yet.</p>
+<h2 id="acronym-glossary">Acronym Glossary</h2>
+<table><thead><tr><th>Acronym</th><th>Full Term</th><th>Role in RLP</th></tr></thead><tbody>
+<tr><td><strong>RLP</strong></td><td>Reinforcement Learning for Pretraining</td><td>Self-supervised thinking objective on raw text</td></tr>
+<tr><td><strong>EMA</strong></td><td>Exponential Moving Average</td><td>Lagged teacher weights <code>φ ← τφ + (1 - τ)θ</code></td></tr>
+<tr><td><strong>KV</strong></td><td>Key-Value (cache)</td><td>Reuses prefix attention states across <code>G</code> rollouts</td></tr>
+<tr><td><strong>NTP</strong></td><td>Next-Token Prediction</td><td>Standard cross-entropy pretraining anchor</td></tr>
+<tr><td><strong>RMT</strong></td><td>Recurrent Memory Transformer</td><td>Inspiration for mixing an NTP anchor during continual training</td></tr>
+<tr><td><strong>GRPO</strong></td><td>Group Relative Policy Optimization</td><td>Group-normalized policy gradient family</td></tr>
+<tr><td><strong>PPO</strong></td><td>Proximal Policy Optimization</td><td>Clipped probability-ratio surrogate loss</td></tr>
+<tr><td><strong>KL</strong></td><td>Kullback-Leibler (divergence)</td><td>Optional penalty keeping the policy near a reference</td></tr>
+<tr><td><strong>NLL</strong></td><td>Negative Log-Likelihood</td><td><code>-log p(target)</code>, lower is better</td></tr>
+<tr><td><strong>PPL</strong></td><td>Perplexity</td><td><code>exp(NLL)</code>, used to monitor EMA teacher health</td></tr>
+<tr><td><strong>FP32</strong></td><td>32-bit Floating Point</td><td>Precision used for entropies, log-probabilities, and rewards</td></tr>
+</tbody></table>
+<h2 id="a-tiny-worked-example-g-4-rollouts">A Tiny Worked Example (<code>G = 4</code> Rollouts)</h2>
+<p>Suppose the lagged EMA no-think teacher assigns target log-probability <code>S_ema = -3.0</code> to the next token after a hard prefix. We sample <code>G = 4</code> parallel thoughts with no truncation penalty (<code>truncation_penalty = 0.0</code>):</p>
+<table><thead><tr><th>Rollout <code>i</code></th><th>Reasoned <code>S_pred^(i)</code></th><th>Reward <code>r^(i) = S_pred^(i) - S_ema</code></th><th>Unbiased Advantage <code>A^(i) = (4/3)(r^(i) - r̄)</code></th></tr></thead><tbody>
+<tr><td>1</td><td><code>-1.8</code></td><td><code>+1.2</code></td><td><code>+1.20</code></td></tr>
+<tr><td>2</td><td><code>-2.7</code></td><td><code>+0.3</code></td><td><code>0.00</code></td></tr>
+<tr><td>3</td><td><code>-3.0</code></td><td><code>0.0</code></td><td><code>-0.40</code></td></tr>
+<tr><td>4</td><td><code>-3.3</code></td><td><code>-0.3</code></td><td><code>-0.80</code></td></tr>
+</tbody></table>
+<p>Here the group mean reward is <code>r̄ = (1.2 + 0.3 + 0.0 - 0.3) / 4 = +0.3</code>. Notice that:</p>
+<ul>
+<li>The unbiased advantages sum to exactly zero (<code>+1.20 + 0.00 - 0.40 - 0.80 = 0</code>).</li>
+<li>If all four rollouts earn the exact same reward (e.g., <code>r = [0.5, 0.5, 0.5, 0.5]</code>), every unbiased advantage is exactly <code>0.0</code> with <strong>no</strong> division by zero and no <code>NaN</code>.</li>
+<li>Rollout 1 is strongly reinforced (<code>+1.20</code>), while Rollout 4 (whose thought hurt prediction) is pushed down (<code>-0.80</code>).</li>
+</ul>
+<h2 id="key-implementation-snippets-verbatim-from-this-branch">Key Implementation Snippets (Verbatim from This Branch)</h2>
+<h3>1. Independent KV-Cache Branching (<code>ElrKvCache.fork</code>)</h3>
+<pre><code>    def fork(self, group_size: int) -&gt; ElrKvCache:
+        &quot;&quot;&quot;Clone cache expanded along batch dim ``B -&gt; B * group_size`` with independent storage.
+
+        Preserves ``mode``, ``_seq_len``, ``_active_loop_idx``, ``_committed_len``, and
+        ``_slot_window``. Mutating the returned fork never mutates this parent cache.
+        &quot;&quot;&quot;
+        if isinstance(group_size, bool) or not isinstance(group_size, int):
+            raise TypeError(f&quot;group_size must be an int (not bool), got {type(group_size).__name__}.&quot;)
+        if group_size &lt; 1:
+            raise ValueError(f&quot;group_size must be &gt;= 1, got {group_size}.&quot;)
+        forked = ElrKvCache(mode=self.mode)
+        forked._seq_len = self._seq_len
+        forked._active_loop_idx = self._active_loop_idx
+        forked._committed_len = dict(self._committed_len)
+        forked._slot_window = dict(self._slot_window)
+        for key, (k_t, v_t) in self._store.items():
+            # repeat_interleave + contiguous allocates fresh independent storage.
+            fk = k_t.repeat_interleave(group_size, dim=0).contiguous()  # (B*G, H, T, d)
+            fv = v_t.repeat_interleave(group_size, dim=0).contiguous()  # (B*G, H, T, d)
+            forked._store[key] = (fk, fv)
+        return forked</code></pre>
+<h3>2. NaN-Safe FP32 Entropy (<code>PositionSampler</code>)</h3>
+<pre><code>def _safe_entropy(logits: Tensor) -&gt; Tensor:
+    &quot;&quot;&quot;Compute FP32 Shannon entropy avoiding ``0 * -inf = NaN`` in forward and backward.&quot;&quot;&quot;
+    log_probs = F.log_softmax(logits.float(), dim=-1)  # (..., V)
+    probs = torch.exp(log_probs)  # (..., V)
+    safe_lp = torch.where(probs &gt; 0, log_probs, log_probs.new_zeros(()))  # (..., V)
+    return -(probs * safe_lp).sum(dim=-1)  # (...)</code></pre>
+<h3>3. Unbiased Advantage &amp; Asymmetric Clipping (<code>RlpLoss</code>)</h3>
+<pre><code>        # Step 1: compute detached group-relative advantages.
+        advantages = self.compute_advantages(rewards)  # (G,)
+        adv_col = advantages.unsqueeze(-1).to(log_probs.dtype)  # (G, 1)
+        # Step 2: compute asymmetric PPO/DAPO clipped surrogate per thought token.
+        log_ratio = log_probs - old_log_probs.detach()  # (G, L)
+        ratio = torch.exp(log_ratio.clamp(-10.0, 10.0))  # (G, L)
+        clipped = ratio.clamp(1.0 - self.clip_eps_low, 1.0 + self.clip_eps_high)  # (G, L)
+        pg_loss = -torch.minimum(ratio * adv_col, clipped * adv_col)  # (G, L)</code></pre>
+<h2 id="configuration-for-continual-mid-training">Configuration for Continual / Mid-Training</h2>
+<p><code>configs/training/rlp/helion_7b_rlp_midtrain.yaml</code> references <code>configs/models/helion_7b/dense_looped_k1_8.yaml</code> and is designed strictly for <strong>continual/mid-training from a trained base checkpoint</strong> (<code>stages.rlp_midtrain.init_from</code>) rather than step-0 random initialization. It enables <code>rlp_telemetry</code> in console and TensorBoard logging, defaults to <code>teacher_mode: ema</code> (<code>ema_tau: 0.999</code>), <code>advantage_mode: unbiased</code>, <code>clip_eps_low: 0.2</code>, <code>clip_eps_high: 0.28</code>, and sets <code>lambda_ntp: 0.1</code> for the hybrid NTP anchor.</p>
+<h2 id="honest-verification-open-limits">Honest Verification &amp; Open Limits</h2>
+<ul>
+<li><strong>First targeted test pass:</strong> <code>88 passed, 3 failed</code> on the blind test suite (two test-contract mismatches: <code>RlpStep.run_step</code> expects a <code>Tensor</code> rather than a dict, and <code>RlpTelemetryMetric.compute()</code> emits <code>rlp/*</code> keys matching <code>MiLeLossMetric</code>). Both test expectations were updated to match the documented public signatures.</li>
+<li><strong>CPU-only scope:</strong> All verification in this branch runs on tiny synthetic CPU models with short contexts (<code>seq_len &lt;= 16</code>).</li>
+<li><strong>7B mid-training not yet run:</strong> Throughput, GPU memory overhead of the forked <code>ElrKvCache</code> and lagged <code>EmaTeacher</code>, and downstream benchmark gains on <code>helion_7b/dense_looped_k1_8</code> remain open until a dedicated GPU run is scheduled.</li>
+<li><strong>Batched variable-length padding:</strong> When <code>G &gt; 1</code> rollouts close at different lengths, shorter trajectories are padded with repeated <code>&lt;/think&gt;</code> tokens up to <code>L</code>. <code>RlpLoss</code> masks those tokens out of the policy gradient, while <code>y_logits</code> attends over the padded prefix in the single batched rescore pass (a known simplicity-vs-padding trade-off).</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

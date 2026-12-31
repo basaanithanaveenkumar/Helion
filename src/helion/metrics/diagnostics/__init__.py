@@ -13,6 +13,7 @@ from helion.metrics.diagnostics.loss_spike import LossSpike
 from helion.metrics.diagnostics.mile_loss_metric import MiLeLossMetric
 from helion.metrics.diagnostics.non_finite_count import NonFiniteCount
 from helion.metrics.diagnostics.quantization_health import QuantizationHealth
+from helion.metrics.diagnostics.rlp_telemetry_metric import RlpTelemetryMetric
 from helion.metrics.diagnostics.update_to_weight_ratio import UpdateToWeightRatio
 from helion.metrics.diagnostics.valid_token_fraction import ValidTokenFraction
 
@@ -30,6 +31,7 @@ __all__ = [
     "MiLeLossMetric",
     "NonFiniteCount",
     "QuantizationHealth",
+    "RlpTelemetryMetric",
     "UpdateToWeightRatio",
     "ValidTokenFraction",
 ]

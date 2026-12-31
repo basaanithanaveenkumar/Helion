@@ -121,6 +121,30 @@ class ElrKvCache:
             for k_t, v_t in self._store.values()
         )
 
+    def fork(self, group_size: int) -> ElrKvCache:
+        """Clone cache expanded along batch dim ``B -> B * group_size`` with independent storage.
+
+        Preserves ``mode``, ``_seq_len``, ``_active_loop_idx``, ``_committed_len``, and
+        ``_slot_window``. Mutating the returned fork never mutates this parent cache.
+        """
+        if isinstance(group_size, bool) or not isinstance(group_size, int):
+            raise TypeError(
+                f"group_size must be an int (not bool), got {type(group_size).__name__}."
+            )
+        if group_size < 1:
+            raise ValueError(f"group_size must be >= 1, got {group_size}.")
+        forked = ElrKvCache(mode=self.mode)
+        forked._seq_len = self._seq_len
+        forked._active_loop_idx = self._active_loop_idx
+        forked._committed_len = dict(self._committed_len)
+        forked._slot_window = dict(self._slot_window)
+        for key, (k_t, v_t) in self._store.items():
+            # repeat_interleave + contiguous allocates fresh independent storage.
+            fk = k_t.repeat_interleave(group_size, dim=0).contiguous()  # (B*G, H, T, d)
+            fv = v_t.repeat_interleave(group_size, dim=0).contiguous()  # (B*G, H, T, d)
+            forked._store[key] = (fk, fv)
+        return forked
+
     def reset(self) -> None:
         """Drop all cached K/V tensors and reset sequence position to 0."""
         self._seq_len = 0

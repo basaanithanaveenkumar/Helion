@@ -142,9 +142,9 @@ def _decode_autoregressive(
         chunks.append(prefill_logits)
         for pos in range(prefill_len, token_ids.shape[1]):
             with cache.step(1):
-                step_logits = model(
-                    token_ids=token_ids[:, pos : pos + 1], num_loops=num_loops
-                )["logits"]
+                step_logits = model(token_ids=token_ids[:, pos : pos + 1], num_loops=num_loops)[
+                    "logits"
+                ]
             chunks.append(step_logits)
     return torch.cat(chunks, dim=1)
 
@@ -177,15 +177,11 @@ def test_last_loop_cache_matches_k1_and_uses_exact_1x_memory_at_k4() -> None:
         expected_k1 = model(token_ids=token_ids, num_loops=1)["logits"]
 
     cache_k1 = ElrKvCache(mode="last_loop")
-    actual_k1 = _decode_autoregressive(
-        model, token_ids, prefill_len=3, num_loops=1, cache=cache_k1
-    )
+    actual_k1 = _decode_autoregressive(model, token_ids, prefill_len=3, num_loops=1, cache=cache_k1)
     torch.testing.assert_close(actual_k1, expected_k1, atol=1e-5, rtol=1e-5)
 
     cache_k4 = ElrKvCache(mode="last_loop")
-    actual_k4 = _decode_autoregressive(
-        model, token_ids, prefill_len=3, num_loops=4, cache=cache_k4
-    )
+    actual_k4 = _decode_autoregressive(model, token_ids, prefill_len=3, num_loops=4, cache=cache_k4)
     assert actual_k4.shape == expected_k1.shape
     assert torch.isfinite(actual_k4).all()
     assert cache_k4.memory_bytes() == cache_k1.memory_bytes()
@@ -284,3 +280,99 @@ def test_step_resets_context_var_on_exception() -> None:
 
     assert get_active_kv_cache() is None
     assert cache.seq_len == 0
+
+
+def test_fork_expands_batch_dim_and_preserves_metadata() -> None:
+    """fork(group_size) expands batch dim B -> B * group_size with independent storage."""
+    cache = ElrKvCache(mode="last_loop")
+    k0 = torch.arange(2 * 2 * 3 * 4, dtype=torch.float32).reshape(2, 2, 3, 4)
+    v0 = k0 + 100.0
+    with cache.step(3):
+        cache.set_loop_idx(2)
+        cache.update(5, k0, v0, window_size=4)
+
+    forked = cache.fork(group_size=3)
+
+    assert forked is not cache
+    assert forked.mode == cache.mode
+    assert forked._seq_len == cache._seq_len == 3
+    assert forked._active_loop_idx == cache._active_loop_idx
+    assert forked._committed_len == cache._committed_len
+    assert forked._slot_window == cache._slot_window
+    assert forked._slot_window is not cache._slot_window
+
+    parent_k, parent_v = cache._store[(5, 0)]
+    fork_k, fork_v = forked._store[(5, 0)]
+    assert fork_k.shape == (6, 2, 3, 4)
+    assert fork_v.shape == (6, 2, 3, 4)
+    assert fork_k.is_contiguous()
+    assert fork_v.is_contiguous()
+    torch.testing.assert_close(fork_k, parent_k.repeat_interleave(3, dim=0))
+    torch.testing.assert_close(fork_v, parent_v.repeat_interleave(3, dim=0))
+
+
+def test_fork_mutations_are_isolated_from_parent() -> None:
+    """Mutating the fork via update/advance/set_loop_idx/reset never mutates the parent."""
+    parent = ElrKvCache(mode="per_loop")
+    k_init = torch.ones((1, 2, 2, 4))
+    v_init = torch.full((1, 2, 2, 4), 2.0)
+    with parent.step(2):
+        parent.set_loop_idx(1)
+        parent.update(3, k_init, v_init)
+
+    forked = parent.fork(group_size=2)
+    parent_k_before = parent._store[(3, 1)][0].clone()
+    parent_v_before = parent._store[(3, 1)][1].clone()
+
+    # Mutate fork: update, advance, set_loop_idx.
+    with forked.step(1):
+        forked.set_loop_idx(1)
+        forked.update(3, torch.full((2, 2, 1, 4), 9.0), torch.full((2, 2, 1, 4), 19.0))
+    forked.set_loop_idx(4)
+
+    assert parent.seq_len == 2
+    assert parent._active_loop_idx == 1
+    assert parent._store[(3, 1)][0].shape == (1, 2, 2, 4)
+    torch.testing.assert_close(parent._store[(3, 1)][0], parent_k_before)
+    torch.testing.assert_close(parent._store[(3, 1)][1], parent_v_before)
+
+    # Resetting fork leaves parent intact.
+    forked.reset()
+    assert forked.seq_len == 0
+    assert parent.seq_len == 2
+    torch.testing.assert_close(parent._store[(3, 1)][0], parent_k_before)
+
+    # Mutating parent after a fresh fork leaves the fresh fork intact.
+    forked2 = parent.fork(group_size=1)
+    forked2_k_before = forked2._store[(3, 1)][0].clone()
+    with parent.step(1):
+        parent.set_loop_idx(1)
+        parent.update(3, torch.full((1, 2, 1, 4), 7.0), torch.full((1, 2, 1, 4), 17.0))
+    assert forked2.seq_len == 2
+    torch.testing.assert_close(forked2._store[(3, 1)][0], forked2_k_before)
+
+
+def test_fork_group_size_one_is_independent_deep_copy() -> None:
+    """fork(group_size=1) returns an independent deep copy with identical tensor values."""
+    parent = ElrKvCache(mode="per_loop")
+    k0 = torch.randn((2, 2, 3, 4))
+    v0 = torch.randn((2, 2, 3, 4))
+    with parent.step(3):
+        parent.update(1, k0, v0)
+
+    copy_cache = parent.fork(group_size=1)
+    copy_k, copy_v = copy_cache._store[(1, 0)]
+    parent_k, parent_v = parent._store[(1, 0)]
+    assert copy_k.shape == parent_k.shape
+    torch.testing.assert_close(copy_k, parent_k)
+    torch.testing.assert_close(copy_v, parent_v)
+    assert copy_k.data_ptr() != parent_k.data_ptr()
+    assert copy_v.data_ptr() != parent_v.data_ptr()
+
+
+@pytest.mark.parametrize("bad_group_size", [0, -2, True, False, 2.0, "2"])
+def test_fork_rejects_invalid_group_size(bad_group_size: object) -> None:
+    """fork() rejects non-positive, bool, float, and string group_size values."""
+    cache = ElrKvCache()
+    with pytest.raises((ValueError, TypeError)):
+        cache.fork(bad_group_size)  # type: ignore[arg-type]
