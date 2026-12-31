@@ -301,3 +301,81 @@ def test_set_rope_and_forward_validation_errors() -> None:
         head(torch.randn(6, 32), torch.randn(6, 32))
     with pytest.raises(ValueError):
         head(torch.randn(2, 6, 32), torch.randn(2, 5, 32))
+
+
+def test_elr_looped_moe_head_offset_conditioner_checkpointing_and_aux_grads() -> None:
+    """Spec 2.4: share_weights+offset_dim>0 uses OffsetConditioner; MoE+ckpt keeps aux/out grads."""
+    from helion.nn.layers.looping.offset_conditioner import OffsetConditioner
+
+    torch.manual_seed(53)
+    head = DeepSeekMtpHead(
+        model_dim=32,
+        num_heads=4,
+        num_kv_heads=2,
+        ffn_hidden_dim=64,
+        num_offsets=3,
+        num_layers_per_stage=2,
+        share_weights=True,
+        loop_counts=[2, 3, 4],
+        max_seq_len=64,
+        flash_attention="off",
+        use_gradient_checkpointing=True,
+        use_elr=True,
+        d_cond=16,
+        low_rank=8,
+        offset_dim=16,
+        offset_emb_dim=16,
+        use_moe=True,
+        num_routed_experts=4,
+        num_shared_experts=1,
+        top_k=2,
+        expert_hidden_dim=16,
+    )
+    assert isinstance(head.offset_embed, OffsetConditioner)
+
+    hidden = torch.randn(2, 8, 32, requires_grad=True)
+    embeds = torch.randn(2, 8, 32, requires_grad=True)
+    out = head(hidden, embeds)
+    assert isinstance(out, dict)
+    assert sorted(out.keys()) == [2, 3, 4]
+    assert head.last_aux_loss is not None
+    assert head.last_aux_loss.ndim == 0
+    assert head.last_aux_loss.requires_grad
+    assert len(head.last_expert_loads) == 2
+    for load in head.last_expert_loads:
+        assert load.shape == (4,)
+
+    loss = sum(v.sum() for v in out.values()) + head.last_aux_loss
+    loss.backward()
+    assert hidden.grad is not None and hidden.grad.abs().sum().item() > 0.0
+    assert embeds.grad is not None and embeds.grad.abs().sum().item() > 0.0
+    assert any(
+        p.grad is not None and p.grad.abs().sum().item() > 0.0
+        for p in head.offset_embed.net.parameters()
+    )
+    assert head.adaptive_delta is not None
+    assert head.adaptive_delta.exit_gate.weight.grad is not None
+    assert head.adaptive_delta.exit_gate.weight.grad.abs().sum().item() > 0.0
+
+    # After 1 optimizer step moves ELR gates off zero, cond_proj and loop_conditioner get grads.
+    opt = torch.optim.SGD(head.parameters(), lr=0.1)
+    opt.step()
+    opt.zero_grad()
+    out1 = head(hidden.detach(), embeds.detach())
+    assert head.last_aux_loss is not None
+    (sum(v.sum() for v in out1.values()) + head.last_aux_loss).backward()
+    assert head.offset_embed.cond_proj.weight.grad is not None
+    assert head.offset_embed.cond_proj.weight.grad.abs().sum().item() > 0.0
+    assert head.loop_conditioner is not None
+    assert any(
+        p.grad is not None and p.grad.abs().sum().item() > 0.0
+        for p in head.loop_conditioner.parameters()
+    )
+
+
+def test_offset_dim_zero_keeps_legacy_nn_embedding() -> None:
+    """Spec 2.4: offset_dim=0 with share_weights=True preserves legacy nn.Embedding."""
+    head = _make_head(share_weights=True, use_elr=True, num_offsets=3, loop_counts=[2, 3, 4])
+    assert isinstance(head.offset_embed, torch.nn.Embedding)
+    assert head.last_aux_loss is None
+    assert head.last_expert_loads == []

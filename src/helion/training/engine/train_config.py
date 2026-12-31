@@ -53,9 +53,7 @@ class TrainConfig(StrictModel):
     eval_every_steps: int = Field(default=10000, ge=1)
     save_every_steps: int = Field(default=500, ge=1)
     save_only_best: bool = False
-    best_metrics: dict[str, Literal["min", "max"]] = Field(
-        default_factory=_default_best_metrics
-    )
+    best_metrics: dict[str, Literal["min", "max"]] = Field(default_factory=_default_best_metrics)
     seed: int = 42
     output_dir: str = "outputs/runs/pretrain"
     timestamp_output_dir: bool = False
@@ -79,9 +77,7 @@ class TrainConfig(StrictModel):
     checkpoint_every_n_layers: int = Field(default=1, ge=1)
     use_mixed_depth_loops: bool = False  # Enable ELR mixed-depth pretraining schedule.
     fixed_num_loops: int | None = Field(default=None, ge=1)  # Pin exact k on every step.
-    mixed_depth_mode: Literal[
-        "warmup_then_sample", "alternating", "uniform", "phase_marker"
-    ] = "uniform"
+    mixed_depth_mode: Literal["warmup_then_sample", "alternating", "uniform", "phase_marker"] = "uniform"  # noqa: E501
     mixed_depth_warmup_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
     mixed_depth_warmup_steps: int | None = Field(default=None, ge=0)
     mixed_depth_stage_steps: int = Field(default=0, ge=0)
@@ -101,12 +97,8 @@ class TrainConfig(StrictModel):
     truncated_bptt_steps: StrictInt | None = Field(default=None, ge=1)
     # Optional runtime override for ElrLoopRunner cross-loop MoE route replay (None = model YAML).
     route_replay: bool | None = None
-    progressive_layer_training: ProgressiveLayerConfig = Field(
-        default_factory=ProgressiveLayerConfig
-    )
-    loop_depth_loss_weight: LoopDepthLossWeightConfig = Field(
-        default_factory=LoopDepthLossWeightConfig
-    )
+    progressive_layer_training: ProgressiveLayerConfig = Field(default_factory=ProgressiveLayerConfig)  # noqa: E501
+    loop_depth_loss_weight: LoopDepthLossWeightConfig = Field(default_factory=LoopDepthLossWeightConfig)  # noqa: E501
     mile_loss: MiLeLossConfig = Field(default_factory=MiLeLossConfig)
     mtp: DeepSeekMtpConfig | None = None
     mtp_loss_coeff: float = Field(default=0.3, ge=0.0)
@@ -115,6 +107,8 @@ class TrainConfig(StrictModel):
     torch_titan_fp8: TorchTitanFp8Config = Field(default_factory=TorchTitanFp8Config)
     strict_grad_flow: bool = True
     init_from: str | None = None
+    init_from_hf_path: str | None = None
+    init_restore_loader: bool = False
     new_param_warmup_steps: int = Field(default=0, ge=0)
     auto_resume: bool = False
     auto_resume_from_hf: bool = False
@@ -123,55 +117,41 @@ class TrainConfig(StrictModel):
 
     @model_validator(mode="after")
     def _require_stop_criterion(self) -> "TrainConfig":
-        """Require a stop criterion and reject simultaneous ``init_from`` and ``resume_from``."""
+        """Require a stop criterion and validate resume/init/loop-choice invariants."""
         if not math.isfinite(self.mtp_loss_coeff):
             raise ValueError(f"mtp_loss_coeff must be finite, got {self.mtp_loss_coeff!r}.")
         if self.max_steps is None and self.num_epochs is None:
             raise ValueError("At least one of max_steps or num_epochs must be set.")
         if self.init_from is not None and self.resume_from is not None:
             raise ValueError("init_from and resume_from are mutually exclusive; set only one.")
-        if self.mixed_depth_loop_choices is not None:
-            if not self.mixed_depth_loop_choices:
-                raise ValueError("mixed_depth_loop_choices must not be empty when set.")
-            if any(c < 1 for c in self.mixed_depth_loop_choices):
+        if self.init_from_hf_path is not None and self.resume_from is not None:
+            raise ValueError(
+                "init_from_hf_path and resume_from are mutually exclusive; set only one."
+            )
+        if self.hf_sync.enabled and self.init_from_hf_path is not None:
+            resolved_push = self.hf_sync.path_in_repo or Path(self.output_dir).name
+            if self.init_from_hf_path.strip("/") == resolved_push.strip("/"):
                 raise ValueError(
-                    f"mixed_depth_loop_choices must contain integers >= 1, "
-                    f"got {self.mixed_depth_loop_choices}."
+                    f"init_from_hf_path='{self.init_from_hf_path}' must not match HF push "
+                    f"target '{resolved_push}' (would overwrite Stage 1 checkpoint)."
                 )
-            if len(set(self.mixed_depth_loop_choices)) != len(self.mixed_depth_loop_choices):
-                raise ValueError(
-                    f"mixed_depth_loop_choices must not contain duplicates, "
-                    f"got {self.mixed_depth_loop_choices}."
-                )
-        if self.ensure_these_k_everystep is not None:
-            if not self.ensure_these_k_everystep:
-                raise ValueError("ensure_these_k_everystep must not be empty when set.")
-            if any(c < 1 for c in self.ensure_these_k_everystep):
-                raise ValueError(
-                    f"ensure_these_k_everystep must contain integers >= 1, "
-                    f"got {self.ensure_these_k_everystep}."
-                )
-            if len(set(self.ensure_these_k_everystep)) != len(self.ensure_these_k_everystep):
-                raise ValueError(
-                    f"ensure_these_k_everystep must not contain duplicates, "
-                    f"got {self.ensure_these_k_everystep}."
-                )
-            if self.fixed_num_loops is not None:
-                raise ValueError(
-                    "ensure_these_k_everystep cannot be combined with fixed_num_loops."
-                )
+        for name, vals in (
+            ("mixed_depth_loop_choices", self.mixed_depth_loop_choices),
+            ("ensure_these_k_everystep", self.ensure_these_k_everystep),
+        ):
+            if vals is not None:
+                if not vals or any(c < 1 for c in vals) or len(set(vals)) != len(vals):
+                    raise ValueError(f"{name} must contain unique ints >= 1, got {vals}.")
+        if self.ensure_these_k_everystep is not None and self.fixed_num_loops is not None:
+            raise ValueError("ensure_these_k_everystep cannot be combined with fixed_num_loops.")
         is_pure_k1 = (
             self.mixed_depth_mode == "warmup_then_sample"
             and self.mixed_depth_warmup_fraction >= 1.0
         )
         if (
-            self.use_mixed_depth_loops
-            and self.fixed_num_loops is None
-            and not is_pure_k1
-            and self.grad_accum_steps <= 1
-            and self.mixed_depth_k1_override_fraction < 1.0
-            and self.mixed_depth_loop_choices is not None
-            and 1 not in self.mixed_depth_loop_choices
+            self.use_mixed_depth_loops and self.fixed_num_loops is None and not is_pure_k1
+            and self.grad_accum_steps <= 1 and self.mixed_depth_k1_override_fraction < 1.0
+            and self.mixed_depth_loop_choices is not None and 1 not in self.mixed_depth_loop_choices
         ):
             raise ValueError(
                 f"grad_accum_steps={self.grad_accum_steps} with "

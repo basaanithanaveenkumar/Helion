@@ -58,6 +58,13 @@ def _build_mtp_head(model: GraphModule, mtp_cfg: DeepSeekMtpConfig) -> DeepSeekM
             use_elr=mtp_cfg.uses_elr(), d_cond=mtp_cfg.d_cond,
             low_rank=mtp_cfg.low_rank, entry_shift=mtp_cfg.entry_shift,
             loop1_scale=mtp_cfg.loop1_scale,
+            offset_dim=mtp_cfg.resolved_offset_dim(),
+            offset_emb_dim=mtp_cfg.offset_emb_dim,
+            use_moe=mtp_cfg.uses_moe(),
+            num_routed_experts=mtp_cfg.resolved_num_routed_experts(),
+            num_shared_experts=mtp_cfg.resolved_num_shared_experts(),
+            top_k=mtp_cfg.resolved_top_k(),
+            expert_hidden_dim=mtp_cfg.resolved_expert_hidden_dim(),
         )
     if dev.type != "meta":
         head = head.to(device=dev, dtype=dtype)

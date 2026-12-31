@@ -428,6 +428,9 @@ class StepRunner:
                 aux_moe = self.mean_loss(out["aux_loss"])["loss"]
             if aux_moe is not None and "core_aux_loss" in out:
                 aux_moe = aux_moe + self.mean_loss(out["core_aux_loss"])["loss"]
+            if out.get("mtp_aux_loss") is not None:
+                mtp_aux = out["mtp_aux_loss"]
+                aux_moe = mtp_aux if aux_moe is None else aux_moe + mtp_aux
             if aux_moe is not None and self.config.moe_aux_coeff > 0.0:
                 total_loss = total_loss + self.moe_loss(aux_moe)["loss"]
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:

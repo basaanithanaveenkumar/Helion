@@ -1,10 +1,27 @@
 """Logs YAML-formatted training hyperparameters and a formatted module parameter table."""
 
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 import torch.nn as nn
 import yaml
 from loguru import logger
 
 from helion.training.engine.train_config import TrainConfig
+
+
+def _group_by_prefix(keys: Sequence[str]) -> dict[str, int]:
+    """Count state-dict keys grouped by top-level module prefix."""
+    return dict(sorted(Counter(k.split(".", 1)[0] for k in keys).items()))
+
+
+def _format_key_sample(keys: Sequence[str], limit: int = 20) -> str:
+    """Format up to ``limit`` sample keys with a ``... (+N more)`` suffix if truncated."""
+    shown = list(keys[:limit])
+    extra = len(keys) - len(shown)
+    sample = ", ".join(shown)
+    return f"{sample}, ... (+{extra} more)" if extra > 0 else sample
 
 
 class ModelSummaryLogger:
@@ -69,3 +86,48 @@ class ModelSummaryLogger:
         hp_yaml = yaml.safe_dump(config.model_dump(by_alias=True), sort_keys=False).rstrip()
         logger.info(f"Training hyperparameters (YAML):\n{hp_yaml}")
         logger.info(f"\n{cls.format_table(model)}")
+
+    @classmethod
+    def log_checkpoint_match(cls, summary: Mapping[str, Any]) -> None:
+        """Log matched/missing/mismatched/unexpected checkpoint keys after startup summary."""
+        mode = str(summary.get("mode", "checkpoint"))
+        path = str(summary.get("path", ""))
+        matched = list(summary.get("matched", ()))
+        missing = list(summary.get("missing", ()))
+        shape_mismatch = list(summary.get("shape_mismatch", ()))
+        unexpected = list(summary.get("unexpected", ()))
+        total_ckpt = len(matched) + len(shape_mismatch) + len(unexpected)
+        total_model = len(matched) + len(missing) + len(shape_mismatch)
+        if not unexpected and not shape_mismatch:
+            logger.info(
+                f"Checkpoint weight check ({mode} from '{path}'): ALL "
+                f"{len(matched)}/{total_ckpt} checkpoint weights matched into model "
+                f"({len(matched)}/{total_model} model keys loaded; "
+                f"{len(missing)} new/missing, 0 shape_mismatch, 0 unexpected)."
+            )
+        else:
+            logger.warning(
+                f"Checkpoint weight check ({mode} from '{path}'): "
+                f"UNMATCHED CHECKPOINT WEIGHTS DETECTED! "
+                f"matched={len(matched)}/{total_ckpt} checkpoint keys, "
+                f"shape_mismatch={len(shape_mismatch)}, unexpected={len(unexpected)}, "
+                f"missing_model_keys={len(missing)}."
+            )
+            if unexpected:
+                logger.warning(
+                    f"Checkpoint unexpected keys ({len(unexpected)}): "
+                    f"by_module={_group_by_prefix(unexpected)} | "
+                    f"keys=[{_format_key_sample(unexpected)}]"
+                )
+            if shape_mismatch:
+                logger.warning(
+                    f"Checkpoint shape_mismatch keys ({len(shape_mismatch)}): "
+                    f"by_module={_group_by_prefix(shape_mismatch)} | "
+                    f"keys=[{_format_key_sample(shape_mismatch)}]"
+                )
+        if missing:
+            logger.warning(
+                f"Checkpoint missing model keys ({len(missing)} initialized fresh): "
+                f"by_module={_group_by_prefix(missing)} | "
+                f"keys=[{_format_key_sample(missing)}]"
+            )

@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Variant D: ELR-Conditioned Looped MoE DeepSeek-V3 MTP (`elr_looped_moe`, Preset A) · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/deepseek_mtp_elr_looped_moe_7b.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Variant D: ELR-Conditioned Looped MoE DeepSeek-V3 MTP (`elr_looped_moe`, Preset A)</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Variant D: ELR-Conditioned Looped MoE DeepSeek-V3 MTP (`elr_looped_moe`, Preset A)" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#a-tiny-worked-example-t-2-vs-t-5">A Tiny Worked Example (t+2 vs t+5)</a></li><li><a href="#step-by-step-pseudocode">Step-by-Step Pseudocode</a></li><li><a href="#does-the-offset-embedding-really-matter-add-vs-concat-elr-moe-conditioning">Does the Offset Embedding Really Matter? (Add vs. Concat + ELR/MoE Conditioning)</a></li><li><a href="#exact-meta-device-analytical-audit-preset-a-vs-existing-7b-variants">Exact Meta-Device Analytical Audit (Preset A vs Existing 7B Variants)</a></li><li><a href="#planned-stage-2-configuration-snippet">Planned Stage 2 Configuration Snippet</a></li><li><a href="#stage-2-launch-script-fresh-pod-continuation">Stage 2 Launch Script &amp; Fresh-Pod Continuation</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
+      <blockquote><p>[!NOTE]</p></blockquote>
+<blockquote><p><strong>Implementation verified on CPU &amp; meta-device 7B audit.</strong> Variant D (<code>elr_looped_moe</code>, Preset A), fresh-pod Stage 1 → Stage 2 continuation (<code>StageInitLoader</code>), post-summary checkpoint weight-match logging (<code>ModelSummaryLogger.log_checkpoint_match</code>), 7B YAML configs, and <code>scripts/fp8_7B_looped_mtp_elr_moe_continue.sh</code> are implemented and verified with unit, integration, and held-out tests (<code>ruff</code> clean, <code>1,560 passed, 17 deselected</code> visible CPU suite with <code>CUDA_VISIBLE_DEVICES=&quot;&quot;</code>, <code>5/5</code> checkpoint-match logging tests, and <code>4/4</code> held-out tests including exact Section 8 parity). Live RTX PRO 6000 GPU training curves remain open.</p></blockquote>
+<h2 id="why">Why</h2>
+<p><a href="../deepseek_mtp_elr_conditioned_7b/">Variant C1 (<code>elr_looped</code>, default MTP)</a> keeps parameter overhead small (<code>+248.9M</code>, <code>+3.67%</code>), but its shared 2-layer block uses a <strong>dense <code>8192</code>-wide SwiGLU FFN</strong> (Feed-Forward Network) executed <strong><code>28</code> times</strong> per microbatch (<code>2</code> layers × <code>[2, 3, 4, 5]</code> loops across <code>t+2..t+5</code>). On a single <strong>96 GB RTX PRO 6000 Blackwell</strong> running mixed-depth trunk loops (<code>k = [1, 2, 4, 6, 8]</code>), those <code>28</code> dense <code>8192</code> passes add substantial compute (<strong>FLOPs</strong> — Floating-Point Operations).</p>
+<p>At the same time, reusing one shared stage for four different prediction horizons (<code>t+2</code>, <code>t+3</code>, <code>t+4</code>, <code>t+5</code>) asks a single set of weights to solve both short-range syntax prediction and longer-range planning. A plain additive <code>offset_embed[n]</code> bias after <code>2D → D</code> fusion does not tell the <strong>ELR</strong> (Enhanced Looped Reasoning) conditioner or an expert router <em>which</em> future offset it is currently refining.</p>
+<h2 id="what">What</h2>
+<p><strong>Variant D (<code>elr_looped_moe</code>, Preset A)</strong> combines two upgrades inside Helion&#x27;s opt-in <strong>MTP</strong> (Multi-Token Prediction) head while leaving the <code>6,785,048,064</code>-parameter 7B trunk untouched (<code>1,008 / 1,008</code> keys preserved):</p>
+<ul>
+<li><strong>SOTA concat offset fusion (<code>2D + 512 → D</code>):</strong> encodes <code>offset / num_offsets</code> with a sinusoidal <strong>MLP</strong> (Multi-Layer Perceptron) + <strong>RMSNorm</strong> (Root Mean Square Normalization) (<code>d_off = 512</code>, <code>460,288</code> params), concatenates it with normalized <code>prev_hidden</code> and <code>shifted_embed</code> (<code>6656 → 3072</code>, <strong>MXFP8</strong>-aligned since <code>6656 = 52 × 128</code>), and feeds a zero-initialized <code>cond_proj</code> (<code>512 → 256</code>) directly into <code>LoopConditioner</code>.</li>
+<li><strong>Sparse <code>DeepSeekMoE</code> FFN inside the shared 2-layer stage (<code>1</code> shared + <code>8</code> routed, <code>top_k = 2</code>, <code>expert_hidden_dim = 1024</code>):</strong> replaces the dense <code>8192</code> FFN with a <strong>MoE</strong> (Mixture of Experts) block using sigmoid routing and auxiliary-loss-free bias balancing. Active FFN params drop from <strong><code>75,497,472</code></strong> to <strong><code>28,336,128</code></strong> per layer (<strong><code>2.66×</code> fewer active FFN params/FLOPs per pass</strong> across all <code>28</code> passes) while total FFN capacity <em>grows</em> by <strong><code>+12.5%</code></strong> (<code>9 × 1024 = 9216</code> vs <code>8192</code>).</li>
+<li><strong>Measured meta-device analytical cost (Preset A):</strong> <code>6,785,048,064</code> → <strong><code>7,054,939,136</code></strong> params (<strong><code>+269,891,072</code> / <code>+3.98%</code></strong>), <strong><code>117</code></strong> new <code>state_dict</code> keys (<code>1,125</code> total), <strong><code>59</code> FP8</strong> (8-bit floating-point) linears + <strong><code>36</code> BF16</strong> (16-bit Brain Floating Point) / <strong>FP32</strong> (32-bit Floating Point)-kept linears, <strong><code>34</code></strong> <code>torch.compile</code> leaves.</li>
+<li><strong>Stage 2 continuation context:</strong> designed for resuming the 3.5K-step <code>helion_7b_dense_looped_k1_8_fp8_rtx6000</code> checkpoint with <strong><code>new_param_warmup_steps: 500</code></strong> (trunk frozen for steps <code>1..500</code>), mixed trunk depths (<code>ensure_these_k_everystep: [1]</code>, <code>mixed_depth_loop_choices: [2, 4, 6, 8]</code>, no <code>k=1</code> warmup), dynamic-<code>k</code> <strong>CE</strong> (Cross-Entropy) loss weighting (<code>scale_mtp_loss: true</code>), and fresh-pod rolling dataloader resume.</li>
+</ul>
+<p><img src="../../assets/blog/deepseek_mtp_elr_looped_moe_diagram.jpg" alt="Variant D: ELR-Conditioned Looped MoE DeepSeek-V3 MTP" loading="lazy"></p>
+<p><em>Notice the two-step flow: Step 1 (amber, left) concatenates normalized <code>prev_hidden</code>, <code>shifted_embed</code>, and the sinusoidal+MLP <code>offset_embed</code> once per offset (<code>6656 → 3072</code>), while sending a dashed zero-initialized <code>cond_proj</code> (<code>512 → 256</code>) into Step 2 (teal, right). Inside Step 2&#x27;s loop, <code>28</code> layer passes reuse one shared <code>2L</code> <strong>GQA</strong> (Grouped-Query Attention) + <code>DeepSeekMoE</code> block whose active FFN width is <code>3072</code> (<code>2.66×</code> smaller than <code>8192</code>).</em></p>
+<h2 id="a-tiny-worked-example-t-2-vs-t-5">A Tiny Worked Example (<code>t+2</code> vs <code>t+5</code>)</h2>
+<p>Think of predicting future tokens like drafting a sentence at two different distances ahead:</p>
+<p>Suppose the trunk reads <code>[&quot;The&quot;, &quot;cat&quot;, &quot;sat&quot;]</code> and outputs <code>h_3</code> (which predicts <code>&quot;on&quot;</code> at <code>t+1</code> via the untouched <code>lm_head</code>). Now <code>elr_looped_moe</code> predicts <code>t+2</code> (<code>&quot;the&quot;</code>) and <code>t+5</code> (<code>&quot;mat&quot;</code>) using the <strong>same</strong> 2-layer block:</p>
+<ol>
+<li><strong>Offset <code>t+2</code> (<code>stage_idx = 0</code>, <code>k = 2</code>):</strong></li>
+</ol>
+<ul>
+<li><strong>Step 1 (once):</strong> <code>offset_embed(0)</code> encodes <code>1 / 4 = 0.25</code> into <code>o_norm (512)</code>. Concatenates <code>[RMSNorm(h_3), RMSNorm(Emb(&quot;on&quot;)), o_norm]</code> → <code>(6656)</code> → <code>Linear(6656 → 3072)</code> → <code>base</code>.</li>
+<li><strong>Step 2 (<code>i = 1, 2</code>):</strong> <code>c_i = loop_conditioner(i, 2) + cond_proj(o_norm)</code>. <code>EntryModulation</code> scales <code>s + base</code>, each of the 2 layers runs causal <strong>GQA</strong> (<code>24</code> query heads, <code>8</code> key/value heads) + <code>DeepSeekMoE</code> (<code>1</code> shared + top-<code>2</code> of <code>8</code> routed experts, active width <code>3072</code>) modulated by <strong>AdaLN</strong> (Adaptive Layer Normalization) adapters <code>attn_cond</code> / <code>ffn_cond</code> (<code>rank = 256</code>), and <code>AdaptiveDeltaUpdate</code> updates <code>state</code>.</li>
+<li><strong>Step 3:</strong> <code>out_norm(state)</code> scores <code>&quot;the&quot;</code> via <code>FusedMtpLoss</code> against the shared <code>lm_head.weight</code> and becomes <code>prev_hidden</code> for <code>t+3</code>.</li>
+</ul>
+<ol>
+<li><strong>Offset <code>t+5</code> (<code>stage_idx = 3</code>, <code>k = 5</code>):</strong></li>
+</ol>
+<ul>
+<li><strong>Step 1 (once):</strong> <code>offset_embed(3)</code> encodes <code>4 / 4 = 1.00</code>, building a distinct <code>base</code> and <code>offset_cond</code>.</li>
+<li><strong>Step 2 (<code>i = 1..5</code>):</strong> runs <code>5</code> refinement passes (<code>10</code> layer passes) instead of <code>2</code>. Because <code>c_i</code> carries both loop progress <code>(i/5, 5/5)</code> and <code>offset_cond</code>, the AdaLN adapters and <code>DeepSeekMoE</code> router can specialize experts differently for long-range <code>t+5</code> planning versus short-range <code>t+2</code> grammar.</li>
+</ul>
+<h2 id="step-by-step-pseudocode">Step-by-Step Pseudocode</h2>
+<pre><code># Step 1 (once per offset, NOT repeated inside the ELR loop):
+h_norm = self.hidden_norm(prev_hidden)                     # (B, T, 3072)
+e_norm = self.embed_norm(shifted_token_embeddings)         # (B, T, 3072)
+o_norm = self.offset_embed.encode(stage_idx, num_offsets)  # (1, 1, 512) -&gt; expanded (B, T, 512)
+fused  = torch.cat([h_norm, e_norm, o_norm], dim=-1)       # (B, T, 6656) -- 52 * 128 MXFP8-aligned
+base   = self.proj(fused)                                  # (B, T, 3072)
+o_cond = self.offset_embed.cond_proj(o_norm[:1, :1, :])    # (1, 1, 256), zero-initialized
+
+# Step 2 (ELR recurrence loop, k = loop_counts[stage_idx], e.g. [2, 3, 4, 5]):
+state = base                                               # (B, T, 3072)
+for loop_idx in range(1, num_loops + 1):
+    c_i       = self.loop_conditioner(loop_idx, num_loops) + o_cond        # (1, 1, 256)
+    s_tilde   = state + base                                               # (B, T, 3072)
+    z_i       = self.entry_modulation(s_tilde, base, c_i, loop_idx=loop_idx)
+    candidate = self.apply_block(z_i, cond=c_i)            # 2L GQA + DeepSeekMoE (1S+8R, top-2)
+    state     = self.adaptive_delta(state, candidate, s_tilde, c_i, loop_idx=loop_idx)
+
+# Step 3 (normalize, score via shared lm_head.weight, chain to next offset):
+out = self.out_norm(state)                                 # (B, T, 3072)</code></pre>
+<p>Notice that <code>LoopConditioner</code>, <code>EntryModulation</code>, <code>LoopConditionedSublayer</code> (<code>attn_cond</code> / <code>ffn_cond</code>), and <code>AdaptiveDeltaUpdate</code> live <strong>solely inside <code>deepseek_mtp</code></strong> and run only during Step 2 — they never touch your trunk&#x27;s existing <code>core.<em></code> or <code>coda.</em></code> weights.</p>
+<h2 id="does-the-offset-embedding-really-matter-add-vs-concat-elr-moe-conditioning">Does the Offset Embedding Really Matter? (Add vs. Concat + ELR/MoE Conditioning)</h2>
+<p>The honest linear-algebra answer is subtle:</p>
+<ul>
+<li><strong>Pure linear concat alone is equivalent to addition in expectation.</strong> Because <code>W @ [h; e; o] = W_h h + W_e e + W_o o</code>, concatenating <code>o_n</code> into <code>Linear(6656 → 3072)</code> without anything else can still only shift <code>base</code> by a token-independent vector — mathematically the same representational class as <code>anchor + offset_embed[n]</code>.</li>
+<li><strong>Two practical reasons concat still wins over bare add:</strong></li>
+</ul>
+<ol>
+<li><strong>Clean gradient decoupling under <code>Muon8Bit</code> &amp; <code>MXFP8</code>:</strong> normalizing <code>o_n</code> with <code>RMSNorm(512)</code> and keeping <code>6656 = 52 × 128</code> aligns the projection nicely for Blackwell <strong>MXFP8</strong> while separating the <code>offset_embed</code> scale from <code>h</code> and <code>e</code>.</li>
+<li>*<em>It matters </em>substantially<em> once paired with <code>cond_proj</code> → <code>LoopConditioner</code> (nonlinear modulation):</em>* adding zero-initialized <code>cond_proj(o_norm)</code> to <code>c_i</code> feeds horizon identity directly into <code>EntryModulation</code>, <code>attn_cond</code>, <code>ffn_cond</code>, and indirectly into <code>DeepSeekMoE</code>&#x27;s token routing. Without it, a single shared block only guesses the offset from the shifted token embedding and loop count <code>k</code> (which breaks down if you ever evaluate with different inference <code>loop_counts</code>, e.g. changing <code>t+2..t+5</code> from <code>[2,3,4,5]</code> to <code>[1,1,1,1]</code> for fast speculative drafting).</li>
+</ol>
+<ul>
+<li><strong>The cost is negligible:</strong> <code>offset_embed</code> (<code>460,288</code> params) + the widened <code>6656 → 3072</code> slice (<code>+1,572,864</code> params) totals just <strong><code>2,033,152</code> params (<code>0.03%</code> of 7B)</strong>. Because <code>cond_proj</code> is zero-initialized and <code>skip_module_patterns</code> already includes <code>&quot;embed&quot;</code>, step-0 output parity stays clean and all offset parameters stay in <strong>BF16</strong>/<strong>FP32</strong> with AdamW.</li>
+</ul>
+<h2 id="exact-meta-device-analytical-audit-preset-a-vs-existing-7b-variants">Exact Meta-Device Analytical Audit (Preset A vs Existing 7B Variants)</h2>
+<table><thead><tr><th>Metric</th><th>Base (<code>mtp: null</code>)</th><th>A: <code>chained</code></th><th>B: <code>looped</code></th><th>C1: <code>elr_looped</code></th><th><strong>D: <code>elr_looped_moe</code> (Preset A)</strong></th></tr></thead><tbody>
+<tr><td>Total params</td><td><code>6,785,048,064</code></td><td><code>7,382,814,464</code></td><td><code>7,005,298,688</code></td><td><code>7,033,994,752</code></td><td><strong><code>7,054,939,136</code></strong></td></tr>
+<tr><td>New MTP params</td><td><code>0</code></td><td><code>+597,766,400</code></td><td><code>+220,250,624</code></td><td><code>+248,946,688</code></td><td><strong><code>+269,891,072</code></strong></td></tr>
+<tr><td>Overhead vs 7B</td><td><code>0.00%</code></td><td><code>+8.81%</code></td><td><code>+3.25%</code></td><td><code>+3.67%</code></td><td><strong><code>+3.98%</code></strong></td></tr>
+<tr><td>Keys (<code>1,008</code> base + new)</td><td><code>1,008</code></td><td><code>1,068</code> (<code>+60</code>)</td><td><code>1,030</code> (<code>+22</code>)</td><td><code>1,064</code> (<code>+56</code>)</td><td><strong><code>1,125</code> (<code>+117</code>)</strong></td></tr>
+<tr><td>Shared stage × layers</td><td><code>0</code></td><td><code>5 × 1L</code></td><td><code>1 × 2L</code></td><td><code>1 × 2L</code></td><td><strong><code>1 × 2L</code></strong></td></tr>
+<tr><td>Layer passes (<code>k</code>)</td><td><code>0</code></td><td><code>5</code> (<code>[1,1,1,1,1]</code>)</td><td><code>28</code> (<code>[2,3,4,5]</code>)</td><td><code>28</code> (<code>[2,3,4,5]</code>)</td><td><strong><code>28</code> (<code>[2,3,4,5]</code>)</strong></td></tr>
+<tr><td>FFN capacity / layer</td><td>—</td><td><code>8192</code> dense (<code>75.5M</code>)</td><td><code>8192</code> dense (<code>75.5M</code>)</td><td><code>8192</code> dense (<code>75.5M</code>)</td><td><strong><code>9216</code> MoE (<code>85.0M</code>, <code>+12.5%</code>)</strong></td></tr>
+<tr><td>Active FFN / layer pass</td><td>—</td><td><code>8192</code> (<code>75.5M</code>)</td><td><code>8192</code> (<code>75.5M</code>)</td><td><code>8192</code> (<code>75.5M</code>)</td><td><strong><code>3072</code> (<code>28.3M</code>, <code>2.66×</code> lower)</strong></td></tr>
+<tr><td>FP8 / BF16-kept linears</td><td><code>0 / 0</code></td><td><code>25 / 0</code></td><td><code>9 / 0</code></td><td><code>9 / 31</code></td><td><strong><code>59 / 36</code></strong></td></tr>
+<tr><td>Muon8Bit new params</td><td><code>0</code></td><td><code>597,688,320</code></td><td><code>220,200,960</code></td><td><code>220,200,960</code></td><td><strong><code>240,648,192</code></strong></td></tr>
+<tr><td>AdamW new params</td><td><code>0</code></td><td><code>78,080</code></td><td><code>49,664</code></td><td><code>28,745,728</code></td><td><strong><code>29,242,880</code></strong></td></tr>
+<tr><td><code>torch.compile</code> leaves</td><td><code>0</code></td><td><code>35</code></td><td><code>11</code></td><td><code>17</code></td><td><strong><code>34</code></strong></td></tr>
+</tbody></table>
+<p><em>(Component breakdown inside Variant D: <code>offset_embed</code> = <code>460,288</code>; <code>proj (6656 → 3072)</code> = <code>20,447,232</code> vs <code>18,874,368</code> for <code>2D → D</code> (<code>+1,572,864</code>); <code>DeepSeekMoE</code> per layer = <code>84,959,232</code> total / <code>28,336,128</code> active vs <code>75,497,472</code> dense <code>8192</code>.)</em></p>
+<h2 id="planned-stage-2-configuration-snippet">Planned Stage 2 Configuration Snippet</h2>
+<pre><code>training:
+  # Mixed trunk depth immediately (no k=1 warmup) + dynamic-k CE weighting:
+  use_mixed_depth_loops: true
+  mixed_depth_mode: warmup_then_sample
+  mixed_depth_warmup_fraction: 0.0
+  mixed_depth_warmup_steps: 0
+  mixed_depth_loop_choices: [2, 4, 6, 8]
+  ensure_these_k_everystep: [1]
+  loop_depth_loss_weight:
+    enabled: true
+    mode: proportional
+    base_weight: 1.0
+    step_increment: 0.10
+    normalize_across_step: false
+    scale_aux_losses: false
+    scale_mtp_loss: true
+  # Variant D (Preset A): ELR-conditioned looped MoE MTP head:
+  mtp:
+    variant: elr_looped_moe
+    num_offsets: 4
+    num_layers_per_stage: 2
+    loop_counts: [2, 3, 4, 5]
+    offset_dim: 512
+    num_routed_experts: 8
+    num_shared_experts: 1
+    top_k: 2
+    expert_hidden_dim: 1024
+    loss_coeff: 0.3
+    d_cond: 256
+    low_rank: 256
+    entry_shift: true
+    loop1_scale: 1.0
+  # Freeze all 1,008 trunk keys for the first 500 optimizer steps:
+  new_param_warmup_steps: 500</code></pre>
+<h2 id="stage-2-launch-script-fresh-pod-continuation">Stage 2 Launch Script &amp; Fresh-Pod Continuation</h2>
+<p>Launch on a fresh 1× RTX PRO 6000 Blackwell pod (96 GB, MXFP8) with:</p>
+<pre><code>HF_TOKEN=&lt;your_hf_token&gt; ./scripts/fp8_7B_looped_mtp_elr_moe_continue.sh</code></pre>
+<p>What happens automatically:</p>
+<ol>
+<li><strong>Pulls Stage 1 seed without touching Stage 1 on HF:</strong> <code>StageInitLoader</code> downloads only <code>latest.pt</code> and <code>dataloader_state.json</code> (never <code>tb/**</code>) from <code>helion_7b_dense_looped_k1_8_fp8_rtx6000</code> into <code>&lt;output_dir&gt;/_init_source/</code>, keeping your 3.5K-step Stage 1 folder untouched. Stage 2 saves and pushes to its own subfolder <code>helion_7b_dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe</code>.</li>
+<li><strong>Resumes rolling data without repeating earlier tokens:</strong> seeds <code>interleave_state.json</code> before <code>RollingProducer</code> starts on an empty cache dir, and rebases local <code>step = 0</code> cleanly to eliminate any shard-flush race condition.</li>
+<li><strong>500-step frozen-trunk warmup → full all-layer training:</strong> matches all <code>1,008 / 1,008</code> trunk keys, freezes them for optimizer steps <code>1..500</code> so the <code>117</code> new <code>elr_looped_moe</code> tensors adapt first, then unfreezes all layers from step <code>501+</code>.</li>
+<li><strong>Next-5-token prediction:</strong> <code>lm_head</code> predicts <code>t+1</code> and <code>elr_looped_moe</code> (<code>num_offsets: 4</code>, <code>loop_counts: [2, 3, 4, 5]</code>) predicts <code>t+2..t+5</code> via <code>FusedMtpLoss</code>.</li>
+</ol>
+<h2 id="honest-limits">Honest Limits</h2>
+<ul>
+<li><strong>Not yet GPU-benchmarked:</strong> every parameter count, key count, FP8/Muon routing split, and compile-leaf count above is verified on the real implementation via meta-device 7B audit (<code>yaml == attached</code>), and behavior is verified on CPU unit, integration, and held-out tests. Live RTX PRO 6000 <code>tok/s</code>, <strong>PPL</strong> (Perplexity), <strong>BPB</strong> (Bits-Per-Byte), <code>mtp/offset_loss/&lt;n&gt;</code>, and speculative-decoding acceptance remain open benchmarks.</li>
+<li><strong>Unfused Python expert dispatch inside <code>DeepSeekMoE</code>:</strong> Helion&#x27;s current <code>DeepSeekMoE</code> uses an <code>index_select</code>/<code>index_add</code> Python loop over separate <code>gate</code>, <code>up</code>, and <code>down</code> expert linears (<code>use_fused_projections=False</code>). That is clean and fast for <code>8</code> routed experts (<code>59</code> FP8 linears), though not yet a grouped-GEMM kernel.</li>
+<li><strong>Attention FLOPs stay at <code>28</code> full GQA passes:</strong> MoE shrinks the <strong>FFN</strong> FLOPs by <strong><code>2.66×</code></strong>, not the causal self-attention passes across <code>seq_len = 8192</code>.</li>
+<li><strong>Step-0 zero-init gating:</strong> just like <code>elr_looped</code>, <code>cond_proj</code>, <code>EntryModulation</code>, <code>LoopConditionedSublayer</code>, and <code>AdaptiveDeltaUpdate</code> start at zero for step-0 stability, so <code>offset_embed.net</code> and <code>loop_conditioner</code> receive <code>0.0</code> gradients specifically on step <code>0</code> until the first optimizer update moves the gates off zero.</li>
+<li><strong>Open ablations:</strong> router load balance across <code>t+2..t+5</code>, <code>cond_proj</code> on vs. off, and free per-loop routing vs. cross-loop <code>route_replay</code> inside the MTP stage all need GPU validation once implemented.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../deepseek_mtp_elr_conditioned_7b/">← Variant C: ELR-Conditioned DeepSeek-V3 MTP on He</a><a href="../deepseek_mtp_looped_shared_7b/">Variant B: Looped Shared-Block DeepSeek-V3 MTP o →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

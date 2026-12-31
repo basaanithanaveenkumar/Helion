@@ -261,8 +261,13 @@ class GraphModule(nn.Module):
             fnorm = getattr(self.lm_head, "final_norm", None)
             if fnorm is not None:
                 hidden = fnorm(hidden)
+            mtp_mod = getattr(self, "deepseek_mtp", None)
+            if mtp_mod is not None and getattr(mtp_mod, "last_expert_loads", None):
+                self.diagnostics.expert_load.extend(mtp_mod.last_expert_loads)
             self.last_diagnostics = self.diagnostics.to_dict()
             out = {n: env[o["from"]] for n, o in self.outputs_cfg.items() if o["from"] in env}
+            if mtp_mod is not None and getattr(mtp_mod, "last_aux_loss", None) is not None:
+                out["mtp_aux_loss"] = mtp_mod.last_aux_loss
             out["hidden_states"] = hidden
             return out
         if cond is not None and hasattr(self, "elr_modulator"):
@@ -282,5 +287,13 @@ class GraphModule(nn.Module):
                     allow_ckpt=not skip_segment_ckpt,
                 )
         if self.level == "model":
+            mtp_mod = getattr(self, "deepseek_mtp", None)
+            if mtp_mod is not None and getattr(mtp_mod, "last_expert_loads", None):
+                self.diagnostics.expert_load.extend(mtp_mod.last_expert_loads)
             self.last_diagnostics = self.diagnostics.to_dict()
-        return {n: env[o["from"]] for n, o in self.outputs_cfg.items()}
+        out = {n: env[o["from"]] for n, o in self.outputs_cfg.items()}
+        if self.level == "model":
+            mtp_mod = getattr(self, "deepseek_mtp", None)
+            if mtp_mod is not None and getattr(mtp_mod, "last_aux_loss", None) is not None:
+                out["mtp_aux_loss"] = mtp_mod.last_aux_loss
+        return out
