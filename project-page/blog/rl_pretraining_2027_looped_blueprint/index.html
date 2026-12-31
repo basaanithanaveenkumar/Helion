@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The 2027 Staged RL-Pretraining &amp; Looped-LM Blueprint in Helion · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rl_pretraining_2027_looped_blueprint.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>The 2027 Staged RL-Pretraining &amp; Looped-LM Blueprint in Helion</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="The 2027 Staged RL-Pretraining &amp; Looped-LM Blueprint in Helion" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#acronyms-used-in-this-post">Acronyms Used in This Post</a></li><li><a href="#stage-1-tpt-offline-thought-augmentation">Stage 1: TPT Offline Thought Augmentation</a></li><li><a href="#stage-2-closing-the-loop-arxiv-2610-00673">Stage 2: Closing the Loop (arXiv:2610.00673)</a></li><li><a href="#stage-3-rl-excursions-arxiv-2606-04272">Stage 3: RL Excursions (arXiv:2606.04272)</a></li><li><a href="#stage-4-looprpt-latent-rl-arxiv-2603-19714">Stage 4: LoopRPT Latent RL (arXiv:2603.19714)</a></li><li><a href="#verification-honest-limits">Verification &amp; Honest Limits</a></li></ol></nav>
+      <p><img src="../../assets/blog/rl_pretraining_2027_looped_blueprint_diagram.jpg" alt="Helion 7B: 2027 Staged RL-Pretraining &amp; Looped-LM Blueprint" loading="lazy"></p>
+<p><em>What to notice: The diagram reads left to right as four independent, composable stages. Amber cards handle data and optimization scheduling (Stage 1 and Stage 3), while teal cards shape the looped model&#x27;s internal geometry and latent exploration (Stage 2 and Stage 4). Every stage feeds its diagnostics into the single <code>loop_rpt_telemetry</code> metric strip at the bottom.</em></p>
+<h2 id="why">Why</h2>
+<p>Standard Large Language Model (LLM) pretraining predicts the next token with Next-Token Prediction (NTP), and only later applies Reinforcement Learning (RL) during post-training. When you combine RL with a <strong>looped</strong> (recurrent-depth) Transformer—a model that runs a shared block of layers multiple times before answering—three failure modes appear:</p>
+<ol>
+<li><strong>Forgetting the input while looping:</strong> After several iterations of a shared layer block, the hidden state can drift away from the original token embedding.</li>
+<li><strong>Exit-gate collapse:</strong> A learned early-exit gate can collapse onto a single loop depth, starving the other depths of gradient signal and triggering <code>0 * -inf = NaN</code> inside entropy calculations.</li>
+<li><strong>Interfering RL and NTP updates:</strong> Stepping the optimizer sequentially on RL and then NTP (or vice versa) updates parameters from different snapshots, causing gradients to fight each other instead of averaging cleanly.</li>
+</ol>
+<p>This blueprint puts four published ideas together inside Helion as small, standalone, opt-in building blocks—so you can test each idea independently on top of <code>helion_7b/dense_looped_k1_8</code> before committing a full 7B GPU run.</p>
+<h2 id="what">What</h2>
+<p>We added <strong>12 registry- and config-driven modules</strong> under <code>src/helion/</code> plus a 4-stage reference config (<code>configs/training/rlp/helion_7b_loop_rpt_blueprint.yaml</code>):</p>
+<ul>
+<li><strong>Stage 1 — Thinking Augmented Pre-training (TPT):</strong> <code>TptThoughtFormatter</code> (<code>tpt_thought_formatter</code>) inserts <code>&lt;think&gt;...&lt;/think&gt;</code> blocks offline with seeded probability and <code>append</code>/<code>prefix</code> placement.</li>
+<li><strong>Stage 2 — Closing the Loop (<code>arXiv:2610.00673</code>):</strong> <code>ScalarInputReinjection</code> (<code>scalar_input_reinjection</code>), <code>ExitGateKlLoss</code> (<code>exit_gate_kl_loss</code>), and <code>SmoothedExitLoss</code> (<code>smoothed_exit_loss</code>) stabilize looped depth with a learned scalar blend, a Kullback-Leibler (KL) exit prior, and a uniform probability floor.</li>
+<li><strong>Stage 3 — RL Excursions (<code>arXiv:2606.04272</code>):</strong> <code>RlExcursionConfig</code> and <code>ParallelExcursionStep</code> compute RL and NTP gradients at the <strong>exact same parameter snapshot</strong> $\theta_t$ and apply one weighted average update.</li>
+<li><strong>Stage 4 — LoopRPT (<code>arXiv:2603.19714</code>):</strong> <code>LoopRptConfig</code>, <code>LatentNoiseExplorer</code>, <code>LatentEmaTeacher</code>, <code>LoopRptLoss</code>, <code>LoopRptStep</code>, and <code>LoopRptTelemetryMetric</code> (<code>loop_rpt_telemetry</code>) run latent-space Reinforcement Pre-Training (RPT) with isotropic Gaussian exploration, an Exponential Moving Average (EMA) teacher baseline, unbiased group-relative advantages, asymmetric clipping, and a NaN-safe exit-entropy bonus.</li>
+</ul>
+<p><strong>Headline verification result (CPU only):</strong> All <strong>119 new blind unit tests pass in 0.92 s</strong> alongside the full existing test suite, with zero changes to existing 7B model weights, checkpoints, or Supervised Fine-Tuning (SFT) / pretraining configs.</p>
+<hr>
+<h2 id="acronyms-used-in-this-post">Acronyms Used in This Post</h2>
+<ul>
+<li><strong>LLM:</strong> Large Language Model</li>
+<li><strong>NTP:</strong> Next-Token Prediction (standard language-modeling cross-entropy loss)</li>
+<li><strong>SFT:</strong> Supervised Fine-Tuning</li>
+<li><strong>RL:</strong> Reinforcement Learning</li>
+<li><strong>RPT:</strong> Reinforcement Pre-Training (rewarding better prediction during pretraining)</li>
+<li><strong>LoopRPT:</strong> Looped-model Reinforcement Pre-Training (<code>arXiv:2603.19714</code>)</li>
+<li><strong>TPT:</strong> Thinking Augmented Pre-training (offline <code>&lt;think&gt;...&lt;/think&gt;</code> data augmentation)</li>
+<li><strong>ELR:</strong> Entry-Loop-Refinement (Helion&#x27;s recurrent-depth conditioning family)</li>
+<li><strong>KL:</strong> Kullback-Leibler divergence (measures how far one probability distribution is from a target prior)</li>
+<li><strong>EMA:</strong> Exponential Moving Average (a slow-moving shadow copy of model weights)</li>
+<li><strong>RNG:</strong> Random Number Generator</li>
+<li><strong>FP32:</strong> 32-bit Floating Point precision (used inside loss/entropy math to avoid underflow)</li>
+</ul>
+<hr>
+<h2 id="stage-1-tpt-offline-thought-augmentation">Stage 1: TPT Offline Thought Augmentation</h2>
+<p>Instead of asking a model to invent reasoning tokens from scratch during online RL, Thinking Augmented Pre-training (TPT) injects pre-generated <code>&lt;think&gt;...&lt;/think&gt;</code> reasoning traces directly into the offline dataset. Because this runs inside the data preprocessor, it adds <strong>zero runtime overhead</strong> to the training loop.</p>
+<ul>
+<li><strong>Placement:</strong> <code>append</code> places the thought block after the text (<code>text\n&lt;think&gt;...&lt;/think&gt;</code>); <code>prefix</code> places it before (<code>&lt;think&gt;...&lt;/think&gt;\ntext</code>).</li>
+<li><strong>Safety:</strong> Empty, <code>None</code>, or whitespace-only thoughts are skipped untouched.</li>
+<li><strong>Determinism:</strong> A seeded <code>random.Random(seed)</code> controls <code>augment_prob</code> in <code>[0.0, 1.0]</code>.</li>
+</ul>
+<pre><code>    def format(self, text: str, thought: str | None = None) -&gt; str:
+        &quot;&quot;&quot;Return ``text`` augmented with ``{thought_start}{thought}{thought_end}``.&quot;&quot;&quot;
+        if thought is None or not thought.strip():
+            return text
+        if self.augment_prob &lt;= 0.0:
+            return text
+        if self.augment_prob &lt; 1.0 and self._rng.random() &gt;= self.augment_prob:
+            return text
+        block = f&quot;{self.thought_start}{thought.strip()}{self.thought_end}&quot;
+        if not text:
+            return block
+        if self.placement == &quot;prefix&quot;:
+            return f&quot;{block}\n{text}&quot;
+        return f&quot;{text}\n{block}&quot;</code></pre>
+<hr>
+<h2 id="stage-2-closing-the-loop-arxiv-2610-00673">Stage 2: Closing the Loop (<code>arXiv:2610.00673</code>)</h2>
+<h3>2a. Scalar Input Reinjection</h3>
+<p>When a shared Transformer block runs repeatedly, <code>ScalarInputReinjection</code> blends the fixed original embedding $e$ (<code>input</code>) back into the recurrent state $h_{t-1}$ (<code>state</code>) using a single learned scalar weight $w = \sigma(\text{logit}) \in (0, 1)$:</p>
+<p>$$z_t = w \cdot e + (1 - w) \cdot h_{t-1}$$</p>
+<p><strong>Tiny worked example:</strong> Suppose <code>init_weight = 0.5</code> ($\text{logit} = 0$, so $w = 0.5$), <code>input = [2.0, 4.0]</code>, and <code>state = [0.0, 2.0]</code>:</p>
+<ul>
+<li><code>input_term = 0.5 * [2.0, 4.0] = [1.0, 2.0]</code></li>
+<li><code>state_term = 0.5 * [0.0, 2.0] = [0.0, 1.0]</code></li>
+<li><code>output = [1.0, 3.0]</code></li>
+</ul>
+<pre><code>    def forward(self, state: Tensor, input: Tensor) -&gt; Tensor:  # noqa: A002
+        &quot;&quot;&quot;Blend fixed ``input`` and recurrent ``state`` with scalar weight ``w``.&quot;&quot;&quot;
+        # Step 1: map scalar logit into (0, 1) and match state dtype/device.
+        w = torch.sigmoid(self.weight_logit).to(dtype=state.dtype, device=state.device)  # ()
+        # Step 2: compute convex combination w * input + (1 - w) * state.
+        input_term = w * input  # (B, T, D)
+        state_term = (1.0 - w) * state  # (B, T, D)
+        output = input_term + state_term  # (B, T, D)
+        return output  # (B, T, D)</code></pre>
+<h3>2b. Smoothed Exit Loss</h3>
+<p>To stop the exit gate from starving unused loop depths, <code>SmoothedExitLoss</code> mixes the learned exit distribution $q_{\text{exit}}$ with a uniform floor of $\epsilon / K$ (default $\epsilon = 0.05$):</p>
+<p>$$\tilde{q} = (1 - \epsilon)\, q_{\text{exit}} + \frac{\epsilon}{K}$$</p>
+<p><strong>Tiny worked example:</strong> With $K = 4$ loops, $\epsilon = 0.05$, and a completely collapsed one-hot gate $q_{\text{exit}} = [1.0, 0.0, 0.0, 0.0]$:</p>
+<ul>
+<li>Uniform floor per loop: $\epsilon / K = 0.05 / 4 = 0.0125$</li>
+<li>Smoothed weights: $\tilde{q} = [0.9625, 0.0125, 0.0125, 0.0125]$</li>
+<li>Every loop depth still receives at least <strong>1.25%</strong> of the gradient signal (<code>min_exit_prob = 0.0125</code>).</li>
+</ul>
+<h3>2c. Exit-Gate KL Penalty &amp; NaN-Safe Entropy</h3>
+<p><code>ExitGateKlLoss</code> adds $\beta \cdot \mathrm{KL}(q_{\text{exit}} \| p_{\text{prior}})$ (default $\beta = 0.15$, supporting both <code>&quot;uniform&quot;</code> and truncated <code>&quot;geometric&quot;</code> priors).</p>
+<p>To avoid <code>0 * -inf = NaN</code> in both the forward and backward passes when an exit probability is exactly <code>0.0</code>, all entropy and KL modules compute log-probabilities inside FP32 and mask zeros with <code>torch.where</code> <strong>before</strong> multiplying:</p>
+<pre><code>        # Step 2: compute NaN-safe log-probabilities and entropy (zero where prob == 0).
+        log_probs = probs.clamp_min(self.eps).log()  # (B, T, K)
+        safe_lp = torch.where(probs &gt; 0, log_probs, log_probs.new_zeros(()))  # (B, T, K)
+        entropy_tok = -(probs * safe_lp).sum(dim=-1)  # (B, T)</code></pre>
+<hr>
+<h2 id="stage-3-rl-excursions-arxiv-2606-04272">Stage 3: RL Excursions (<code>arXiv:2606.04272</code>)</h2>
+<p>In <code>ParallelExcursionStep</code>, we want to combine an RL loss and an NTP loss without letting one update corrupt the parameter snapshot seen by the other.</p>
+<p><strong>Tiny worked example:</strong> At step $t$ with weights $\theta_t$, <code>rl_weight = 0.5</code>, and <code>ntp_weight = 0.5</code>:</p>
+<ol>
+<li>Clear <code>.grad</code>, run <code>rl_loss.backward()</code>, and <strong>stash</strong> each parameter&#x27;s detached gradient $g_{\text{RL}}(\theta_t)$ without calling <code>optimizer.step()</code>.</li>
+<li>Clear <code>.grad</code> again, run <code>ntp_loss.backward()</code> at the <strong>exact same</strong> $\theta_t$ to obtain $g_{\text{NTP}}(\theta_t)$.</li>
+<li>Write $0.5\, g_{\text{RL}}(\theta_t) + 0.5\, g_{\text{NTP}}(\theta_t)$ back into <code>param.grad</code>, clip gradient norms, and take <strong>one</strong> optimizer step.</li>
+</ol>
+<p>If a parameter is touched by only one branch (for example, an exit gate touched only by RL), it still receives its weighted gradient cleanly without crashing or dropping signal. The step also reports <code>excursion_grad_cosine</code> so you can monitor whether RL and NTP agree (<code>+1.0</code>), are orthogonal (<code>0.0</code>), or pull in opposite directions (<code>-1.0</code>).</p>
+<hr>
+<h2 id="stage-4-looprpt-latent-rl-arxiv-2603-19714">Stage 4: LoopRPT Latent RL (<code>arXiv:2603.19714</code>)</h2>
+<p>Instead of sampling discrete text tokens to explore reasoning paths, <code>LoopRPT</code> explores directly in <strong>continuous latent space</strong>:</p>
+<ol>
+<li><strong>EMA Teacher Baseline:</strong> <code>LatentEmaTeacher</code> keeps a lazy, no-grad shadow copy $\phi \leftarrow \tau \phi + (1 - \tau)\theta$ (default $\tau = 0.999$) to score the baseline log-evidence without extra training code.</li>
+<li><strong>Latent Gaussian Exploration:</strong> <code>LatentNoiseExplorer</code> draws $G = 8$ perturbed trajectories $\tilde{h}^{(i)} = h + \sigma \epsilon^{(i)}$ with deterministic seeding and exact isotropic Gaussian <code>log_prob</code>.</li>
+<li><strong>Unbiased Group-Relative Advantage:</strong> <code>LoopRptLoss</code> computes detached unbiased advantages along the group axis:</li>
+</ol>
+<p>$$A^{(i)} = \frac{G}{G - 1}\left(r^{(i)} - \bar{r}\right)$$</p>
+<ol>
+<li><strong>Asymmetric Clipping + Safe Exit Entropy:</strong> Uses asymmetric ratio clipping (<code>clip_eps_low = 0.2</code>, <code>clip_eps_high = 0.28</code>) and subtracts $\alpha H(q_{\text{exit}})$ using the same <code>torch.where</code> NaN-safe entropy math.</li>
+<li><strong>Telemetry:</strong> <code>LoopRptTelemetryMetric</code> (<code>loop_rpt_telemetry</code>) accumulates <code>loop_rpt/loss</code>, <code>loop_rpt/info_gain_mean</code>, <code>loop_rpt/exit_entropy</code>, <code>loop_rpt/exit_kl</code>, <code>loop_rpt/expected_loops</code>, and <code>loop_rpt/positive_gain_rate</code> whenever present—and returns <code>{}</code> cleanly when inactive.</li>
+</ol>
+<pre><code>    def compute_advantages(self, rewards: Tensor) -&gt; Tensor:
+        &quot;&quot;&quot;Compute detached unbiased group-relative advantage ``G/(G-1) * (r - mean(r))``.&quot;&quot;&quot;
+        if rewards.ndim &lt; 1 or rewards.shape[0] &lt; 2:
+            raise ValueError(
+                f&quot;Expected rewards with group size G &gt;= 2 on dim 0, got {tuple(rewards.shape)}.&quot;
+            )
+        group_size = float(rewards.shape[0])
+        scale = group_size / (group_size - 1.0)
+        mean_r = rewards.float().mean(dim=0, keepdim=True)  # (1, ...)
+        centered = rewards.float() - mean_r  # (G, ...)
+        return (scale * centered).detach()  # (G, ...)</code></pre>
+<hr>
+<h2 id="verification-honest-limits">Verification &amp; Honest Limits</h2>
+<table><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody>
+<tr><td>New blind unit tests (12 suites)</td><td><strong>119 passed</strong> on CPU (<code>0.92 s</code>)</td></tr>
+<tr><td>Exact same-snapshot guarantee (<code>ParallelExcursionStep</code>)</td><td>Verified bit-for-bit identical parameters across RL &amp; NTP callbacks</td></tr>
+<tr><td>Exact one-hot zero-prob NaN safety (<code>ExitGateKlLoss</code>, <code>SmoothedExitLoss</code>, <code>LoopRptLoss</code>)</td><td>Finite forward <strong>and</strong> backward gradients verified</td></tr>
+<tr><td>Layer boundary &amp; registry contracts</td><td>All <code>LAYERS</code>, <code>LOSSES</code>, <code>PROCESSORS</code>, and <code>METRICS</code> obey <code>PortSpec</code> and never import <code>training/</code> or <code>rl/</code></td></tr>
+</tbody></table>
+<p><strong>What is not yet measured:</strong> Every test here ran on tiny synthetic CPU models. We have <strong>not</strong> yet run a full 4-stage <code>helion_7b</code> GPU training run, measured wall-clock throughput overhead of <code>G = 8</code> latent rollouts at 7B scale, or compared downstream reasoning benchmarks against the NTP-only baseline. Those remain open experiments before promoting this blueprint from reference config to default pretraining.</p>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

@@ -9,6 +9,7 @@ from helion.metrics.diagnostics.expert_load import ExpertLoad
 from helion.metrics.diagnostics.gradient_norm import GradientNorm
 from helion.metrics.diagnostics.learning_rate import LearningRate
 from helion.metrics.diagnostics.loop_depth_loss_weight_metric import LoopDepthLossWeightMetric
+from helion.metrics.diagnostics.loop_rpt_telemetry_metric import LoopRptTelemetryMetric
 from helion.metrics.diagnostics.loss_spike import LossSpike
 from helion.metrics.diagnostics.mile_loss_metric import MiLeLossMetric
 from helion.metrics.diagnostics.non_finite_count import NonFiniteCount
@@ -26,6 +27,7 @@ __all__ = [
     "GradientNorm",
     "LearningRate",
     "LoopDepthLossWeightMetric",
+    "LoopRptTelemetryMetric",
     "LossSpike",
     "MiLeLossMetric",
     "NonFiniteCount",
