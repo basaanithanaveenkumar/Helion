@@ -47,13 +47,17 @@ def _build_mtp_head(model: GraphModule, mtp_cfg: DeepSeekMtpConfig) -> DeepSeekM
             model_dim=model_dim, num_heads=num_heads, num_kv_heads=num_kv_heads,
             ffn_hidden_dim=mtp_cfg.resolved_ffn_hidden_dim(),
             num_offsets=mtp_cfg.resolved_num_offsets(),
-            share_weights=(mtp_cfg.variant == "looped"),
+            num_layers_per_stage=mtp_cfg.resolved_num_layers_per_stage(),
+            share_weights=mtp_cfg.is_shared_weights(),
             loop_counts=mtp_cfg.resolved_loop_counts(),
             use_qk_norm=mtp_cfg.use_qk_norm, use_rope=(rope is not None),
             max_seq_len=max_seq, rope_base=rope_base, norm_eps=mtp_cfg.norm_eps,
             dropout=mtp_cfg.dropout, use_bias=mtp_cfg.use_bias,
             use_fused_projections=mtp_cfg.use_fused_projections, rope=rope,
             use_gradient_checkpointing=model.use_gradient_checkpointing,
+            use_elr=mtp_cfg.uses_elr(), d_cond=mtp_cfg.d_cond,
+            low_rank=mtp_cfg.low_rank, entry_shift=mtp_cfg.entry_shift,
+            loop1_scale=mtp_cfg.loop1_scale,
         )
     if dev.type != "meta":
         head = head.to(device=dev, dtype=dtype)

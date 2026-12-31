@@ -1,4 +1,4 @@
-# Helion 7B RTX PRO 6000 FP8 — Variant B: Looped Shared-Block DeepSeek MTP (2 heads, t+2..t+5, k=2..5).
+# Helion 7B RTX PRO 6000 FP8 — Variant B: Looped Shared-Block DeepSeek MTP (2L/stage, t+2..t+5, k=2..5, FFN=8192).
 pipeline:
   generate:
     enabled: false
@@ -102,6 +102,7 @@ training:
     variant: looped
     num_offsets: 4
     ffn_hidden_dim: 8192
+    num_layers_per_stage: 2
     loop_counts:
     - 2
     - 3

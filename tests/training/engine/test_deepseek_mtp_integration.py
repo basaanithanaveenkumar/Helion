@@ -13,8 +13,10 @@ from helion.core.nodes.graph_module import GraphModule
 from helion.core.nodes.graph_validator import GraphValidator
 from helion.core.nodes.sequential_model_expander import SequentialModelExpander
 from helion.evaluation.validator import Validator
+from helion.nn.blocks.heads.deepseek_mtp_head import DeepSeekMtpHead
 from helion.training.checkpointing.partial_checkpoint_loader import PartialCheckpointLoader
 from helion.training.engine.compile_targets import CompileTargets
+from helion.training.engine.deepseek_mtp_attacher import DeepSeekMtpAttacher
 from helion.training.engine.hf_sync_config import HfSyncConfig
 from helion.training.engine.new_param_warmup_scheduler import NewParamWarmupScheduler
 from helion.training.engine.step_runner import StepRunner
@@ -30,11 +32,49 @@ _MTP_7B_MODELS = (
     _REPO / "configs/models/helion_7b_mtp/dense_looped_k1_8_mtp_chained.yaml",
     _REPO / "configs/models/helion_7b_mtp/dense_looped_k1_8_mtp_looped.yaml",
 )
-_MTP_7B_TRAINS = (
-    _REPO
-    / "configs/training/pretrain/helion_7b_mtp/dense_looped_k1_8_fp8_rtx6000_mtp_chained.yaml",
-    _REPO
-    / "configs/training/pretrain/helion_7b_mtp/dense_looped_k1_8_fp8_rtx6000_mtp_looped.yaml",
+_MTP_7B_TRAIN_VARIANTS = (
+    (
+        _REPO
+        / "configs/training/pretrain/helion_7b_mtp/dense_looped_k1_8_fp8_rtx6000_mtp_chained.yaml",
+        "chained",
+        8192,
+        1,
+        5,
+        [1, 1, 1, 1, 1],
+        False,
+    ),
+    (
+        _REPO
+        / "configs/training/pretrain/helion_7b_mtp/dense_looped_k1_8_fp8_rtx6000_mtp_looped.yaml",
+        "looped",
+        8192,
+        2,
+        4,
+        [2, 3, 4, 5],
+        False,
+    ),
+    (
+        _REPO
+        / "configs/training/pretrain/helion_7b_mtp/"
+        "dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped.yaml",
+        "elr_looped",
+        8192,
+        2,
+        4,
+        [2, 3, 4, 5],
+        True,
+    ),
+    (
+        _REPO
+        / "configs/training/pretrain/helion_7b_mtp/"
+        "dense_looped_k1_8_fp8_rtx6000_mtp_elr_chained.yaml",
+        "elr_chained",
+        8192,
+        1,
+        5,
+        [1, 1, 1, 1, 1],
+        True,
+    ),
 )
 
 
@@ -133,7 +173,7 @@ class _DummyLoader:
 
 @pytest.mark.parametrize("model_path", _MTP_7B_MODELS)
 def test_7b_mtp_model_configs_expand_and_load_1008_base_keys(model_path: Path) -> None:
-    """Req 5: Both 7B MTP YAMLs validate and load 1,008/1,008 base checkpoint keys on meta."""
+    """7B MTP model YAMLs validate and load 1,008/1,008 base checkpoint keys on meta."""
     base_spec, base_blocks = _expand_yaml(_BASE_7B)
     mtp_spec, mtp_blocks = _expand_yaml(model_path)
     with torch.device("meta"):
@@ -147,9 +187,28 @@ def test_7b_mtp_model_configs_expand_and_load_1008_base_keys(model_path: Path) -
     assert len(report["missing"]) > 0
 
 
-@pytest.mark.parametrize("train_path", _MTP_7B_TRAINS)
-def test_7b_mtp_training_configs_validate_hyperparameters(train_path: Path) -> None:
-    """Req 5: Both 7B MTP training YAMLs validate with coeff=0.3, warmup=1000, ldw disabled."""
+@pytest.mark.parametrize(
+    (
+        "train_path",
+        "expected_variant",
+        "expected_ffn",
+        "expected_layers",
+        "expected_offsets",
+        "expected_loops",
+        "expected_elr",
+    ),
+    _MTP_7B_TRAIN_VARIANTS,
+)
+def test_7b_mtp_all_four_training_configs_validate_and_match_1008_base_keys(
+    train_path: Path,
+    expected_variant: str,
+    expected_ffn: int,
+    expected_layers: int,
+    expected_offsets: int,
+    expected_loops: list[int],
+    expected_elr: bool,
+) -> None:
+    """All 4 7B MTP training YAMLs validate and load 1,008/1,008 base trunk keys on meta."""
     from helion.core.nodes.recipe_runner import RecipeRunner
 
     runner = RecipeRunner()
@@ -157,13 +216,39 @@ def test_7b_mtp_training_configs_validate_hyperparameters(train_path: Path) -> N
     runner.validate_recipe(raw)
     cfg = TrainConfig(**raw["training"])
     assert cfg.mtp_loss_coeff == pytest.approx(0.3)
-    assert cfg.mtp is not None and cfg.mtp.loss_coeff == pytest.approx(0.3)
+    assert cfg.mtp is not None
+    assert cfg.mtp.variant == expected_variant
+    assert cfg.mtp.loss_coeff == pytest.approx(0.3)
+    assert cfg.mtp.resolved_ffn_hidden_dim() == expected_ffn
+    assert cfg.mtp.resolved_num_layers_per_stage() == expected_layers
+    assert cfg.mtp.resolved_num_offsets() == expected_offsets
+    assert cfg.mtp.resolved_loop_counts() == expected_loops
+    assert cfg.mtp.uses_elr() is expected_elr
     assert cfg.new_param_warmup_steps == 1000
     assert cfg.loop_depth_loss_weight.enabled is False
 
+    base_spec, base_blocks = _expand_yaml(_BASE_7B)
+    with torch.device("meta"):
+        base_model = GraphModule(base_spec, block_defs=base_blocks, attach_hooks=False)
+        mtp_model = GraphModule(base_spec, block_defs=base_blocks, attach_hooks=False)
+        DeepSeekMtpAttacher.attach(mtp_model, cfg.mtp)
+
+    head = mtp_model.deepseek_mtp
+    assert isinstance(head, DeepSeekMtpHead)
+    assert head.use_elr is expected_elr
+    assert head.num_layers_per_stage == expected_layers
+    assert head.num_offsets == expected_offsets
+    assert head.loop_counts == expected_loops
+
+    report = PartialCheckpointLoader.load_matching(mtp_model, base_model.state_dict())
+    assert len(report["matched"]) == 1008
+    assert report["shape_mismatch"] == []
+    assert report["unexpected"] == []
+    assert len(report["missing"]) > 0
+
 
 def test_fp8_compile_and_muon_selection_on_mtp_modules() -> None:
-    """Req 5: FP8/Muon select MTP 2D linears (proj/qkv/out/ffn) and skip embeds/norms."""
+    """FP8/Muon select MTP 2D linears (proj/qkv/out/ffn) and skip embeds/norms."""
     model = _tiny_model(with_mtp=True, share_weights=True)
     muon = Muon8BitBuilder()
     skip = ["embed", "lm_head"]
@@ -194,7 +279,7 @@ def test_fp8_compile_and_muon_selection_on_mtp_modules() -> None:
 
 
 def test_return_hidden_skips_lm_head_while_returning_mtp_hidden_states() -> None:
-    """Req 5: GraphModule.forward(return_hidden=True) skips lm_head and keeps mtp_hidden_states."""
+    """GraphModule.forward(return_hidden=True) skips lm_head and keeps mtp_hidden_states."""
     model = _tiny_model(with_mtp=True, share_weights=False)
     out = model(torch.randint(0, 32, (2, 6)), return_hidden=True)
     assert "logits" not in out
@@ -203,7 +288,7 @@ def test_return_hidden_skips_lm_head_while_returning_mtp_hidden_states() -> None
 
 
 def test_two_phase_warmup_freezes_trunk_then_unfreezes() -> None:
-    """Req 5: Steps 1-2 freeze trunk (0.0 delta) while MTP updates; step 3 updates both."""
+    """Steps 1-2 freeze trunk (0.0 delta) while MTP updates; step 3 updates both."""
     base = _tiny_model(with_mtp=False)
     model = _tiny_model(with_mtp=True, share_weights=False)
     report = PartialCheckpointLoader.load_matching(model, base.state_dict())
@@ -237,7 +322,7 @@ def test_two_phase_warmup_freezes_trunk_then_unfreezes() -> None:
 
 
 def test_trainer_init_from_and_resume_roundtrip(tmp_path: Path) -> None:
-    """Req 5: Trainer runs 4 steps with init_from + warmup=2 + ckpt and supports resume."""
+    """Trainer runs 4 steps with init_from + warmup=2 + ckpt and supports resume."""
     base_ckpt = tmp_path / "base.pt"
     torch.save(_tiny_model(with_mtp=False).state_dict(), base_ckpt)
     out_dir = tmp_path / "run"
@@ -267,7 +352,7 @@ def test_trainer_init_from_and_resume_roundtrip(tmp_path: Path) -> None:
 
 
 def test_validator_emits_mtp_metrics_only_for_mtp_models() -> None:
-    """Req 5: Validator emits val/mtp/* keys for MTP model and omits them for non-MTP model."""
+    """Validator emits val/mtp/* keys for MTP model and omits them for non-MTP model."""
     validator = Validator(max_batches=2)
     loader = _DummyLoader(num_batches=2)
 
@@ -286,7 +371,7 @@ def test_validator_emits_mtp_metrics_only_for_mtp_models() -> None:
 
 
 def test_metrics_yaml_and_train_config_mtp_loss_coeff_validation() -> None:
-    """Req 5: pretrain.yaml registers mtp_quality + mtp_offset_loss; TrainConfig validates coeff."""
+    """pretrain.yaml registers mtp_quality + mtp_offset_loss; TrainConfig validates coeff."""
     metrics_text = (_REPO / "configs/metrics/pretrain.yaml").read_text(encoding="utf-8")
     metrics_cfg = yaml.safe_load(metrics_text)
     by_type = {m["type"]: m for m in metrics_cfg["metrics"]}

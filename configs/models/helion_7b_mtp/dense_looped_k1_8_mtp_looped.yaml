@@ -1,4 +1,4 @@
-# Helion 7B Dense ELR Looped k=1..8 + Variant B: Looped Shared-Block DeepSeek MTP (k=[2,3,4,5], FFN=8192, ~120M new params).
+# Helion 7B Dense ELR Looped k=1..8 + Variant B: Looped Shared-Block DeepSeek MTP (2L/stage, k=[2,3,4,5], FFN=8192).
 defaults:
   model_dim: 3072
   vocab_size: 65536
@@ -233,6 +233,7 @@ models:
       num_kv_heads: 8
       ffn_hidden_dim: 8192
       num_offsets: 4
+      num_layers_per_stage: 2
       share_weights: true
       loop_counts:
       - 2

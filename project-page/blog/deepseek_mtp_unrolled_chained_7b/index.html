@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Variant A: Unrolled Chained DeepSeek-V3 MTP on Helion 7B (Compact 4096 FFN, `t+2..t+6`) · Helion Blog</title>
+  <title>Variant A: Unrolled Chained DeepSeek-V3 MTP on Helion 7B (1L/Stage, `FFN = 8192`, `t+2..t+6`) · Helion Blog</title>
   <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -22,34 +22,34 @@
   </header>
   <div class="cover">
     <p class="kicker">Helion Engineering Blog · ELR</p>
-    <h1>Variant A: Unrolled Chained DeepSeek-V3 MTP on Helion 7B (Compact 4096 FFN, `t+2..t+6`)</h1>
+    <h1>Variant A: Unrolled Chained DeepSeek-V3 MTP on Helion 7B (1L/Stage, `FFN = 8192`, `t+2..t+6`)</h1>
   </div>
   <main class="layout">
     <article class="article">
-      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Variant A: Unrolled Chained DeepSeek-V3 MTP on Helion 7B (Compact 4096 FFN, `t+2..t+6`)" loading="eager">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Variant A: Unrolled Chained DeepSeek-V3 MTP on Helion 7B (1L/Stage, `FFN = 8192`, `t+2..t+6`)" loading="eager">
       <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-a-single-stage-works-from-scratch">How a Single Stage Works (From Scratch)</a></li><li><a href="#real-code-highlights">Real Code Highlights</a></li><li><a href="#metrics-without-slowing-training">Metrics Without Slowing Training</a></li><li><a href="#exact-measured-numbers-meta-7b-audit">Exact Measured Numbers (Meta 7B Audit)</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
       <h2 id="why">Why</h2>
 <p>Standard next-token pretraining gives a language model only <strong>one</strong> training signal per position: given tokens <code>t_1..t_i</code>, predict <code>t_{i+1}</code>. DeepSeek-V3 showed that predicting multiple future tokens sequentially — feeding each stage&#x27;s hidden state together with the next ground-truth token&#x27;s embedding — gives denser gradient supervision across the trunk and yields ready-made draft heads for speculative decoding.</p>
-<p>Our existing <code>src/helion/nn/blocks/heads/mtp_head.py</code> uses Meta/Gloeckle-style <em>parallel linear projections</em> (<code>D -&gt; D -&gt; V</code>), which materialize full <code>(B, T, 65536)</code> logits (~2 GiB per offset at <code>seq_len = 8192</code>). On a single <strong>96 GB RTX PRO 6000 Blackwell</strong> (<code>SM120</code>), we wanted true <strong>DeepSeek-V3 sequential Transformer MTP</strong> — <strong>without</strong> touching the base 7B <strong>ELR</strong> (Enhanced Looped Reasoning) trunk, <strong>without</strong> breaking any existing <code>1,008</code>-key checkpoint, and <strong>without</strong> training from scratch.</p>
+<p>Our legacy <code>src/helion/nn/blocks/heads/mtp_head.py</code> uses Meta/Gloeckle-style <em>parallel linear projections</em> (<code>D -&gt; D -&gt; V</code>), which materialize full <code>(B, T, 65536)</code> logits (~2 GiB per offset at <code>seq_len = 8192</code>). On a single <strong>96 GB RTX PRO 6000 Blackwell</strong> (<code>SM120</code>), we wanted true <strong>DeepSeek-V3 sequential Transformer MTP</strong> (Multi-Token Prediction) — <strong>without</strong> touching the base 7B <strong>ELR</strong> (Enhanced Looped Reasoning) trunk, <strong>without</strong> breaking any existing <code>1,008</code>-key checkpoint, and <strong>without</strong> training from scratch.</p>
 <h2 id="what">What</h2>
-<p>This post covers <strong>Variant A — Unrolled Chained MTP</strong> (opt-in via <code>mtp.variant: chained</code>, with base default <strong><code>mtp: null</code></strong> so existing runs stay bit-exact):</p>
+<p>This post covers <strong>Variant A — Unrolled Chained MTP</strong> (opt-in via <code>mtp.variant: chained</code>, with base <code>TrainConfig.mtp</code> defaulting to <strong><code>null</code></strong> so existing runs stay bit-exact):</p>
 <ul>
-<li><strong>5 sequential compact MTP blocks (<code>D = 5</code>, <code>ffn_hidden_dim = 4096</code>)</strong> predicting <code>t+2, t+3, t+4, t+5, t+6</code> alongside the untouched main <code>lm_head</code> (<code>t+1</code>).</li>
-<li><strong>Measured 7B parameter cost:</strong> <code>6,785,048,064</code> → <strong><code>7,194,070,784</code></strong> params (<strong><code>+409,022,720</code> / <code>+6.03%</code></strong>), adding <strong><code>25</code></strong> <strong>FP8</strong> (8-bit floating-point)-eligible linear layers (<code>408,944,640</code> Muon8Bit params + <code>78,080</code> AdamW norm params).</li>
-<li><strong>100% old checkpoint preservation:</strong> <code>PartialCheckpointLoader</code> matches <strong><code>1,008 / 1,008</code></strong> base keys (<code>0</code> shape mismatches, <code>0</code> unexpected, <code>60</code> fresh MTP keys).</li>
+<li><strong>5 sequential full-width MTP stages (<code>D = 5</code>, <code>num_layers_per_stage = 1</code>, <code>ffn_hidden_dim = 8192</code>)</strong> matching every trunk layer&#x27;s <strong>FFN</strong> (Feed-Forward Network) width and predicting <code>t+2, t+3, t+4, t+5, t+6</code> alongside the untouched main <code>lm_head</code> (<code>t+1</code>).</li>
+<li><strong>Measured 7B parameter cost:</strong> <code>6,785,048,064</code> → <strong><code>7,382,814,464</code></strong> params (<strong><code>+597,766,400</code> / <code>+8.81%</code></strong>), adding <strong><code>25</code></strong> <strong>FP8</strong> (8-bit floating-point)-eligible linear layers (<code>597,688,320</code> Muon8Bit params + <code>78,080</code> AdamW norm params) and <strong><code>35</code></strong> <code>torch.compile</code> leaf modules.</li>
+<li><strong>100% old checkpoint preservation:</strong> <code>PartialCheckpointLoader</code> matches <strong><code>1,008 / 1,008</code></strong> base keys (<code>0</code> shape mismatches, <code>0</code> unexpected, <strong><code>60</code></strong> fresh MTP keys).</li>
 <li><strong>Zero materialized <code>(B, T, V)</code> logits:</strong> <code>FusedMtpLoss</code> scores every offset directly against the shared <code>lm_head.weight</code> through <code>FusedLinearCrossEntropy</code>.</li>
-<li><strong>Two-phase continuation:</strong> Phase 1 freezes all <code>1,008</code> trunk keys (<code>new_param_warmup_steps: 1000</code>) to warm up the <code>60</code> new MTP tensors first; Phase 2 unfreezes and trains the full 7.19B model jointly.</li>
+<li><strong>Two-phase continuation:</strong> Phase 1 freezes all <code>1,008</code> trunk keys (<code>new_param_warmup_steps: 1000</code>) to warm up the <code>60</code> new MTP tensors first; Phase 2 unfreezes and trains the full 7.38B model jointly.</li>
 </ul>
-<p><img src="../../assets/blog/deepseek_mtp_unrolled_chained_diagram.jpg" alt="Variant A: Unrolled Chained MTP (D = 5, Compact 4096 FFN)" loading="lazy"></p>
-<p><em>Notice how each MTP stage takes both the previous stage&#x27;s hidden state and the shifted token embedding, passes through a compact <code>FFN = 4096</code> causal Transformer block, and shares the existing <code>lm_head.weight</code> via Fused <strong>CE</strong> (Cross-Entropy) — leaving the <code>1,008</code>-key base trunk untouched.</em></p>
-<h3>Side-by-Side Overview With Variant B</h3>
-<p><img src="../../assets/blog/deepseek_mtp_7b_variants_diagram.jpg" alt="Helion 7B DeepSeek-Style MTP Extensions" loading="lazy"></p>
-<p><em>Compare Variant A (<code>~409M</code> new params, <code>5</code> independent blocks, linear param growth with <code>D</code>) against <a href="../deepseek_mtp_looped_shared_7b/">Variant B</a> (<code>~119.6M</code> new params, <code>1</code> reused block looped <code>k = n</code> times).</em></p>
+<p><img src="../../assets/blog/deepseek_mtp_unrolled_chained_diagram.jpg" alt="Variant A: Unrolled Chained MTP (D = 5, 1L/Stage, FFN = 8192)" loading="lazy"></p>
+<p><em>Notice how each MTP stage takes both the previous stage&#x27;s hidden state and the shifted token embedding, passes through a full-width <code>1</code>-layer <code>FFN = 8192</code> causal Transformer block, and shares the existing <code>lm_head.weight</code> via Fused <strong>CE</strong> (Cross-Entropy) — leaving the <code>1,008</code>-key base trunk untouched.</em></p>
+<h3>All 4 Variants Side by Side</h3>
+<p><img src="../../assets/blog/deepseek_mtp_7b_variants_diagram.jpg" alt="Helion 7B DeepSeek-Style MTP Extensions — All 4 Variants" loading="lazy"></p>
+<p><em>Compare Variant A (<code>+597.8M</code> params, <code>5</code> independent <code>1</code>-layer stages) against <a href="../deepseek_mtp_looped_shared_7b/">Variant B (<code>looped</code>, <code>+220.3M</code>)</a>, <a href="../deepseek_mtp_elr_conditioned_7b/">Variant C1 (<code>elr_looped</code>, default MTP, <code>+248.9M</code>)</a>, and <a href="../deepseek_mtp_elr_conditioned_7b/">Variant C2 (<code>elr_chained</code>, <code>+648.1M</code>)</a>.</em></p>
 <h2 id="how-a-single-stage-works-from-scratch">How a Single Stage Works (From Scratch)</h2>
 <p>For a tiny example at position <code>i = 3</code> in a sequence <code>[&quot;The&quot;, &quot;cat&quot;, &quot;sat&quot;, &quot;on&quot;, &quot;the&quot;, &quot;mat&quot;]</code>:</p>
 <ol>
 <li>The untouched 7B trunk reads <code>[&quot;The&quot;, &quot;cat&quot;, &quot;sat&quot;]</code> and emits <code>h_3</code> to predict <code>&quot;on&quot;</code> (<code>t+1</code>) via <code>lm_head</code>.</li>
-<li><strong>MTP 1</strong> (<code>offset = 2</code>, <code>shift = 1</code>) normalizes <code>h_3</code> and the shifted token embedding <code>Emb(&quot;on&quot;)</code> separately using <strong>RMSNorm</strong> (Root Mean Square Normalization), concatenates them into a <code>2D = 6144</code> vector, projects back to <code>D = 3072</code> with <code>Linear(2D -&gt; D)</code>, runs one causal <strong>GQA</strong> (Grouped-Query Attention) + <strong>SwiGLU</strong> (Swish-Gated Linear Unit, <code>hidden = 4096</code>) block, and outputs <code>h^(1)_3</code> to predict <code>&quot;the&quot;</code> (<code>t+2</code>).</li>
+<li><strong>MTP 1</strong> (<code>offset = 2</code>, <code>shift = 1</code>) normalizes <code>h_3</code> and the shifted token embedding <code>Emb(&quot;on&quot;)</code> separately using <strong>RMSNorm</strong> (Root Mean Square Normalization), concatenates them into a <code>2D = 6144</code> vector, projects back to <code>D = 3072</code> with <code>Linear(2D -&gt; D)</code>, runs <code>num_layers_per_stage = 1</code> causal <strong>GQA</strong> (Grouped-Query Attention) + <strong>SwiGLU</strong> (Swish-Gated Linear Unit, <code>hidden = 8192</code>) <code>DeepSeekMtpLayer</code>, and outputs <code>h^(1)_3</code> to predict <code>&quot;the&quot;</code> (<code>t+2</code>).</li>
 <li><strong>MTP 2</strong> (<code>offset = 3</code>, <code>shift = 2</code>) consumes <code>h^(1)_3</code> and <code>Emb(&quot;the&quot;)</code> to predict <code>&quot;mat&quot;</code> (<code>t+3</code>), continuing cleanly through <strong>MTP 5</strong> (<code>t+6</code>).</li>
 </ol>
 <p>To keep static <code>(B, T, D)</code> tensor shapes for <code>torch.compile</code> and <code>PortValidator</code>, <code>DeepSeekMtpHead</code> left-shifts <code>token_embeddings</code> and pads the tail with <code>shift</code> zero vectors:</p>
@@ -57,18 +57,25 @@
 shifted_embed = torch.cat([token_embeddings[:, shift:, :], pad], dim=1)  # (B, T, D)</code></pre>
 <p>Inside <code>FusedMtpLoss</code>, each offset slices off the padded tail (<code>hidden[:, :T - shift, :]</code> vs <code>labels[:, shift:]</code>) before calling <code>FusedLinearCrossEntropy</code>.</p>
 <h2 id="real-code-highlights">Real Code Highlights</h2>
-<h3>Fusion + Causal Block (<code>DeepSeekMtpStage</code>)</h3>
+<h3>Fusion + Modular Layer Stack (<code>DeepSeekMtpStage</code>)</h3>
 <pre><code>    def fuse_inputs(self, prev_hidden: Tensor, shifted_embed: Tensor) -&gt; Tensor:
         h_norm = self.hidden_norm(prev_hidden)  # (B, T, D)
         e_norm = self.embed_norm(shifted_embed)  # (B, T, D)
         fused = torch.cat([h_norm, e_norm], dim=-1)  # (B, T, 2D)
-        return self.proj(fused)  # (B, T, D)</code></pre>
+        return self.proj(fused)  # (B, T, D)
+
+    def apply_block(self, tokens: Tensor, cond: Tensor | None = None) -&gt; Tensor:
+        hidden = tokens  # (B, T, D)
+        for layer in self.layers:
+            hidden = layer(hidden, cond=cond)  # (B, T, D)
+        return hidden  # (B, T, D)</code></pre>
 <h3>Opt-In Config (<code>mtp: null</code> by Default)</h3>
-<p>Base <code>configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml</code> sets <code>mtp: null</code>. To enable Variant A on top of any existing 7B config (or use the standalone <code>helion_7b_mtp/dense_looped_k1_8_fp8_rtx6000_mtp_chained.yaml</code>), set:</p>
+<p>Base <code>configs/training/pretrain/helion_7b/dense_looped_k1_8_fp8_rtx6000.yaml</code> sets <code>mtp: null</code>. To enable Variant A (or launch standalone <code>configs/training/pretrain/helion_7b_mtp/dense_looped_k1_8_fp8_rtx6000_mtp_chained.yaml</code>), set:</p>
 <pre><code>  mtp:
     variant: chained
     num_offsets: 5
-    ffn_hidden_dim: 4096
+    ffn_hidden_dim: 8192
+    num_layers_per_stage: 1
     loop_counts: null
     loss_coeff: 0.3
     use_qk_norm: true
@@ -78,7 +85,7 @@ shifted_embed = torch.cat([token_embeddings[:, shift:, :], pad], dim=1)  # (B, T
     use_fused_projections: true
   new_param_warmup_steps: 1000</code></pre>
 <h2 id="metrics-without-slowing-training">Metrics Without Slowing Training</h2>
-<p><code>MtpQualityMetric</code> (<code>@METRICS.register(&quot;mtp_quality&quot;)</code>) is enabled in <code>configs/metrics/pretrain.yaml</code> every 25 steps (<code>log_console: true</code>, <code>log_tensorboard: true</code>) and does pure CPU float math on scalars already computed per step:</p>
+<p><code>MtpQualityMetric</code> (<code>@METRICS.register(&quot;mtp_quality&quot;)</code>) is enabled in <code>configs/metrics/pretrain.yaml</code> every 25 steps (<code>log_console: true</code>, <code>log_tensorboard: true</code>) and runs pure CPU float math on scalars already computed per step:</p>
 <ul>
 <li><code>mtp/loss_ce</code> and <code>mtp/perplexity</code> (<strong>PPL</strong> — Perplexity)</li>
 <li><code>mtp/bits_per_byte</code> (<strong>BPB</strong> — Bits-Per-Byte, when <code>num_bytes &gt; 0</code>)</li>
@@ -87,18 +94,21 @@ shifted_embed = torch.cat([token_embeddings[:, shift:, :], pad], dim=1)  # (B, T
 </ul>
 <p><code>StepRunner._micro_step</code> adds <strong>zero</strong> extra host-device syncs; all offset losses are stacked into one tiny host read inside <code>_merge_micro_records</code> after <code>optimizer.step()</code>. On non-MTP runs (<code>mtp: null</code>), <code>MtpQualityMetric</code> returns <code>{}</code>.</p>
 <h2 id="exact-measured-numbers-meta-7b-audit">Exact Measured Numbers (Meta 7B Audit)</h2>
-<table><thead><tr><th>Metric</th><th>Base 7B (<code>mtp: null</code>)</th><th>Variant A (<code>chained</code>, <code>D=5</code>)</th></tr></thead><tbody>
-<tr><td>Total unique params</td><td><code>6,785,048,064</code></td><td><strong><code>7,194,070,784</code></strong> (<code>+6.03%</code>)</td></tr>
-<tr><td>New MTP params</td><td><code>0</code></td><td><strong><code>409,022,720</code></strong></td></tr>
+<table><thead><tr><th>Metric</th><th>Base 7B (<code>mtp: null</code>)</th><th>Variant A (<code>chained</code>, <code>D=5</code>, <code>1L</code>, <code>FFN=8192</code>)</th></tr></thead><tbody>
+<tr><td>Total unique params</td><td><code>6,785,048,064</code></td><td><strong><code>7,382,814,464</code></strong> (<code>+8.81%</code>)</td></tr>
+<tr><td>New MTP params</td><td><code>0</code></td><td><strong><code>+597,766,400</code></strong></td></tr>
 <tr><td><code>state_dict</code> keys</td><td><code>1,008</code></td><td><code>1,068</code> (<code>1,008</code> matched / <code>60</code> new)</td></tr>
-<tr><td>FP8-eligible MTP linears</td><td><code>0</code></td><td><strong><code>25</code></strong> (<code>408.9M</code> Muon8Bit / <code>78.1K</code> AdamW)</td></tr>
-<tr><td>Block passes per step (MTP)</td><td><code>0</code></td><td><code>5</code> compact (<code>FFN = 4096</code>) passes</td></tr>
+<tr><td>FP8-eligible / BF16-kept linears</td><td><code>0 / 0</code></td><td><strong><code>25 / 0</code></strong></td></tr>
+<tr><td>Muon8Bit / AdamW new params</td><td><code>0 / 0</code></td><td><code>597,688,320 / 78,080</code></td></tr>
+<tr><td><code>torch.compile</code> leaf modules</td><td><code>0</code></td><td><code>35</code></td></tr>
+<tr><td>MTP layer passes per step</td><td><code>0</code></td><td><code>5</code> (<code>5 stages × 1 layer × 1 loop</code>)</td></tr>
 </tbody></table>
+<p><em>(Note: YAML-built and <code>DeepSeekMtpAttacher.attach()</code>-built models produce identical counts down to the last parameter and key.)</em></p>
 <h2 id="honest-limits">Honest Limits</h2>
 <ul>
-<li><strong>No full GPU/7B MTP training curve yet:</strong> this PR delivers the verified implementation, unit/integration tests, checkpoint compatibility proof, and configs — not a measured validation-loss gain on a 7B run.</li>
-<li><strong>Unrolled parameter growth:</strong> adding more offsets in Variant A adds <code>~81.8M</code> params per compact stage (<code>~119.5M</code> per full <code>8192</code> FFN stage). If you want constant parameter overhead across deeper horizons, see <a href="../deepseek_mtp_looped_shared_7b/">Variant B: Looped Shared-Block MTP</a>.</li>
-<li><strong>Single-GPU compute cost:</strong> running 5 extra compact blocks per step adds forward/backward compute on top of the 7B trunk (<code>seq_len = 8192</code>); expect slightly lower <code>tok/s</code> than <code>mtp: null</code> (exact delta must be benchmarked on the RTX PRO 6000).</li>
+<li><strong>No full GPU/7B MTP training curve yet:</strong> this PR delivers the verified implementation, blind unit/integration tests, checkpoint compatibility proof, and configs — not a measured validation-loss gain on a 7B run.</li>
+<li><strong>Unrolled parameter growth:</strong> full <code>FFN = 8192</code> width adds <code>~119.55M</code> params per <code>1</code>-layer stage (you can still override <code>ffn_hidden_dim: 4096</code> in YAML if you want a smaller compact stage). For constant parameter overhead across deeper horizons, see <a href="../deepseek_mtp_looped_shared_7b/">Variant B: Looped Shared-Block MTP</a> or <a href="../deepseek_mtp_elr_conditioned_7b/">Variant C1: ELR-Conditioned Looped MTP</a>.</li>
+<li><strong>Single-GPU compute cost:</strong> running 5 extra full-width blocks per step adds forward/backward compute on top of the 7B trunk (<code>seq_len = 8192</code>); expect slightly lower <code>tok/s</code> than <code>mtp: null</code> (exact delta must be benchmarked on the RTX PRO 6000).</li>
 </ul>
       <nav class="post-nav" aria-label="Post navigation"><a href="../deepseek_mtp_looped_shared_7b/">← Variant B: Looped Shared-Block DeepSeek-V3 MTP o</a><a href="../dynamic_loop_depth_loss_weighting/">Dynamic Loop-Depth (`k`) Loss Weighting in Helio →</a></nav>
     </article>

@@ -98,12 +98,12 @@ class GraphModule(nn.Module):
                     kwargs.pop("logit_softcap", None)
                     if tie and hasattr(self, "embed"):
                         kwargs["tie_weight"] = self.embed.embedding.weight  # type: ignore[union-attr]
-                elif type_name == "deepseek_mtp_head" and "share_weights" in cfg:
-                    kwargs["share_weights"] = bool(cfg["share_weights"])
+                elif type_name == "deepseek_mtp_head":
+                    kwargs.update({k: cfg[k] for k in ("share_weights", "d_cond", "low_rank", "entry_shift", "loop1_scale") if k in cfg})  # noqa: E501
                 mod = reg.build({"type": type_name, **kwargs})
                 if (shared := self._shared_rope(type_name, kwargs)) is not None:
                     if hasattr(mod, "set_rope"):
-                        mod.set_rope(shared)  # type: ignore[operator]
+                        mod.set_rope(shared)
                     else:
                         mod.rope = shared
                 in_p = tuple(getattr(mod, "input_ports", ()))

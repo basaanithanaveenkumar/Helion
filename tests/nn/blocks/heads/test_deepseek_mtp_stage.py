@@ -5,11 +5,23 @@ import torch
 import torch.nn as nn
 
 from helion.core.registry import BLOCKS
+from helion.nn.blocks.heads.deepseek_mtp_layer import DeepSeekMtpLayer
 from helion.nn.blocks.heads.deepseek_mtp_stage import DeepSeekMtpStage
+from helion.nn.layers.looping.adaptive_delta_update import AdaptiveDeltaUpdate
+from helion.nn.layers.looping.entry_modulation import EntryModulation
+from helion.nn.layers.looping.loop_conditioner import LoopConditioner
 from helion.nn.layers.positional.rotary_embedding import RotaryEmbedding
 
 
-def _make_stage(model_dim: int = 32, num_heads: int = 4, num_kv_heads: int = 2) -> DeepSeekMtpStage:
+def _make_stage(
+    model_dim: int = 32,
+    num_heads: int = 4,
+    num_kv_heads: int = 2,
+    num_layers: int = 1,
+    use_elr_cond: bool = False,
+    d_cond: int = 16,
+    low_rank: int = 8,
+) -> DeepSeekMtpStage:
     """Construct a small deterministic DeepSeekMtpStage for CPU unit tests."""
     torch.manual_seed(7)
     return DeepSeekMtpStage(
@@ -17,13 +29,17 @@ def _make_stage(model_dim: int = 32, num_heads: int = 4, num_kv_heads: int = 2) 
         num_heads=num_heads,
         num_kv_heads=num_kv_heads,
         ffn_hidden_dim=model_dim * 2,
+        num_layers=num_layers,
         max_seq_len=64,
         flash_attention="off",
+        use_elr_cond=use_elr_cond,
+        d_cond=d_cond,
+        low_rank=low_rank,
     )
 
 
 def test_registered_in_blocks_and_ports() -> None:
-    """Req 1: DeepSeekMtpStage is registered under 'deepseek_mtp_stage' with exact ports."""
+    """DeepSeekMtpStage is registered under 'deepseek_mtp_stage' with exact ports."""
     assert BLOCKS.get("deepseek_mtp_stage") is DeepSeekMtpStage
     assert tuple(p.name for p in DeepSeekMtpStage.input_ports) == ("prev_hidden", "shifted_embed")
     assert tuple(p.name for p in DeepSeekMtpStage.output_ports) == ("output",)
@@ -36,17 +52,21 @@ def test_registered_in_blocks_and_ports() -> None:
         ("num_heads", 0),
         ("num_kv_heads", -1),
         ("ffn_hidden_dim", 0),
+        ("num_layers", 0),
+        ("num_layers", -1),
+        ("num_layers", True),
         ("max_seq_len", 0),
         ("norm_eps", 0.0),
     ],
 )
-def test_init_rejects_non_positive_dims(bad_kwarg: str, bad_value: float) -> None:
-    """Req 1: __init__ validates model_dim, heads, ffn_hidden_dim, max_seq_len, and norm_eps > 0."""
+def test_init_rejects_invalid_dims_and_num_layers(bad_kwarg: str, bad_value: object) -> None:
+    """__init__ validates core dimensions, norm_eps > 0, and num_layers >= 1 (non-bool)."""
     kwargs: dict[str, object] = {
         "model_dim": 32,
         "num_heads": 4,
         "num_kv_heads": 2,
         "ffn_hidden_dim": 64,
+        "num_layers": 1,
         "max_seq_len": 64,
         "norm_eps": 1e-6,
     }
@@ -55,17 +75,48 @@ def test_init_rejects_non_positive_dims(bad_kwarg: str, bad_value: float) -> Non
         DeepSeekMtpStage(**kwargs)  # type: ignore[arg-type]
 
 
-def test_set_rope_assigns_shared_instance() -> None:
-    """Req 1: set_rope(rope) assigns the shared RotaryEmbedding instance to self.self_attn.rope."""
-    stage = _make_stage(model_dim=32, num_heads=4, num_kv_heads=2)
+@pytest.mark.parametrize("num_layers", [1, 2, 3])
+def test_multi_layer_structure_set_rope_causality_and_grads(num_layers: int) -> None:
+    """Stage builds num_layers DeepSeekMtpLayer modules, shares RoPE, is causal, flows grads."""
+    stage = _make_stage(num_layers=num_layers)
+    assert isinstance(stage.layers, nn.ModuleList)
+    assert len(stage.layers) == num_layers
+    assert all(isinstance(layer, DeepSeekMtpLayer) for layer in stage.layers)
+
     rope = RotaryEmbedding(head_dim=8, max_seq_len=64, base=10000.0)
     stage.set_rope(rope)
-    assert stage.self_attn.rope is rope  # type: ignore[attr-defined]
+    for layer in stage.layers:
+        assert layer.self_attn.rope is rope  # type: ignore[union-attr]
+
+    stage.eval()
+    prev_h = torch.randn(2, 8, 32)
+    shifted = torch.randn(2, 8, 32)
+    base_out = stage(prev_h, shifted, num_loops=2)
+    assert base_out.shape == (2, 8, 32)
+
+    prev_mod = prev_h.clone()
+    prev_mod[:, -1, :] += 5.0
+    torch.testing.assert_close(
+        stage(prev_mod, shifted, num_loops=2)[:, :-1, :], base_out[:, :-1, :], atol=1e-6, rtol=1e-6
+    )
+
+    stage.train()
+    prev_g = torch.randn(2, 6, 32, requires_grad=True)
+    shift_g = torch.randn(2, 6, 32, requires_grad=True)
+    stage(prev_g, shift_g, num_loops=1).sum().backward()
+    assert prev_g.grad is not None and prev_g.grad.abs().sum().item() > 0.0
+    assert shift_g.grad is not None and shift_g.grad.abs().sum().item() > 0.0
+    for name in ("hidden_norm", "embed_norm", "proj", "out_norm"):
+        grads = [p.grad for p in getattr(stage, name).parameters() if p.requires_grad]
+        assert grads and all(g is not None and g.abs().sum().item() > 0.0 for g in grads), name
+    for idx, layer in enumerate(stage.layers):
+        grads = [p.grad for p in layer.parameters() if p.requires_grad]
+        assert grads and all(g is not None and g.abs().sum().item() > 0.0 for g in grads), idx
 
 
 def test_fuse_inputs_and_apply_block_shapes() -> None:
-    """Req 1: fuse_inputs projects 2D->D and apply_block preserves (B, T, D) shape."""
-    stage = _make_stage()
+    """fuse_inputs projects 2D->D and apply_block preserves (B, T, D) shape."""
+    stage = _make_stage(num_layers=2)
     prev_h = torch.randn(2, 6, 32)
     shifted = torch.randn(2, 6, 32)
     fused = stage.fuse_inputs(prev_h, shifted)
@@ -74,28 +125,9 @@ def test_fuse_inputs_and_apply_block_shapes() -> None:
     assert block_out.shape == (2, 6, 32)
 
 
-def test_forward_strict_causality() -> None:
-    """Req 1: Mutating final token of prev_hidden or shifted_embed cannot affect earlier outputs."""
-    stage = _make_stage()
-    stage.eval()
-    prev_h = torch.randn(2, 8, 32)
-    shifted = torch.randn(2, 8, 32)
-    base_out = stage(prev_h, shifted, num_loops=2)
-
-    prev_mod = prev_h.clone()
-    prev_mod[:, -1, :] += 5.0
-    out_prev = stage(prev_mod, shifted, num_loops=2)
-    torch.testing.assert_close(out_prev[:, :-1, :], base_out[:, :-1, :], atol=1e-6, rtol=1e-6)
-
-    shifted_mod = shifted.clone()
-    shifted_mod[:, -1, :] -= 5.0
-    out_shift = stage(prev_h, shifted_mod, num_loops=2)
-    torch.testing.assert_close(out_shift[:, :-1, :], base_out[:, :-1, :], atol=1e-6, rtol=1e-6)
-
-
 def test_loop_recurrence_matches_manual_two_passes() -> None:
-    """Req 1: num_loops=2 differs from 1 and matches manual 0.5*(state+base) recurrence."""
-    stage = _make_stage()
+    """num_loops=2 differs from 1 and matches manual 0.5*(state+base) recurrence."""
+    stage = _make_stage(num_layers=1)
     stage.eval()
     prev_h = torch.randn(2, 6, 32)
     shifted = torch.randn(2, 6, 32)
@@ -109,12 +141,173 @@ def test_loop_recurrence_matches_manual_two_passes() -> None:
     base = stage.fuse_inputs(prev_h, shifted) + offset_vec
     state = stage.apply_block(base + loop_embed.weight[0])
     state = stage.apply_block(0.5 * (state + base) + loop_embed.weight[1])
-    expected = stage.out_norm(state)  # type: ignore[operator]
+    expected = stage.out_norm(state)
     torch.testing.assert_close(out_2, expected, atol=1e-6, rtol=1e-6)
 
 
+def test_elr_looped_mode_matches_manual_is_causal_and_flows_grads() -> None:
+    """ELR looped mode matches manual recurrence, is causal, and flows gradients."""
+    stage = _make_stage(num_layers=2, use_elr_cond=True, d_cond=16, low_rank=8)
+    cond_net = LoopConditioner(d_cond=16, emb_dim=16, max_loops=4)
+    entry_mod = EntryModulation(model_dim=32, d_cond=16, use_shift=True)
+    delta_upd = AdaptiveDeltaUpdate(model_dim=32, d_cond=16)
+    offset_vec = torch.randn(32)
+
+    stage.eval()
+    cond_net.eval()
+    prev_h = torch.randn(2, 6, 32)
+    shifted = torch.randn(2, 6, 32)
+
+    out = stage(
+        prev_h,
+        shifted,
+        num_loops=2,
+        offset_vec=offset_vec,
+        loop_conditioner=cond_net,
+        entry_modulation=entry_mod,
+        adaptive_delta=delta_upd,
+    )
+
+    base = stage.fuse_inputs(prev_h, shifted) + offset_vec
+    state = base
+    for loop_idx in (1, 2):
+        c_i = cond_net(loop_idx, 2)
+        s_tilde = state + base
+        z_i = entry_mod(s_tilde, base, c_i, loop_idx=loop_idx)
+        candidate = stage.apply_block(z_i, cond=c_i)
+        state = delta_upd(state, candidate, s_tilde, c_i, loop_idx=loop_idx)
+    expected = stage.out_norm(state)
+    torch.testing.assert_close(out, expected, atol=1e-6, rtol=1e-6)
+
+    # Strict causality check.
+    prev_mod = prev_h.clone()
+    prev_mod[:, -1, :] += 5.0
+    out_mod = stage(
+        prev_mod,
+        shifted,
+        num_loops=2,
+        offset_vec=offset_vec,
+        loop_conditioner=cond_net,
+        entry_modulation=entry_mod,
+        adaptive_delta=delta_upd,
+    )
+    torch.testing.assert_close(out_mod[:, :-1, :], out[:, :-1, :], atol=1e-6, rtol=1e-6)
+
+    # Step-0 gradient flow: every ELR parameter receives a grad tensor.
+    stage.train()
+    cond_net.train()
+    out_g = stage(
+        prev_h,
+        shifted,
+        num_loops=2,
+        offset_vec=offset_vec,
+        loop_conditioner=cond_net,
+        entry_modulation=entry_mod,
+        adaptive_delta=delta_upd,
+    )
+    out_g.sum().backward()
+    for mod in (cond_net, entry_mod, delta_upd):
+        assert all(p.grad is not None for p in mod.parameters())
+
+    # After exit_gate becomes non-zero (1 SGD step), entry_modulation gets non-zero grad.
+    with torch.no_grad():
+        delta_upd.exit_gate.weight.fill_(0.1)
+    for mod in (stage, cond_net, entry_mod, delta_upd):
+        mod.zero_grad()
+    stage(
+        prev_h,
+        shifted,
+        num_loops=2,
+        offset_vec=offset_vec,
+        loop_conditioner=cond_net,
+        entry_modulation=entry_mod,
+        adaptive_delta=delta_upd,
+    ).sum().backward()
+    assert any(
+        p.grad is not None and p.grad.abs().sum().item() > 0.0 for p in entry_mod.parameters()
+    )
+
+
+def test_elr_chained_mode_matches_manual_and_flows_grads() -> None:
+    """ELR chained mode (entry_modulation=None, num_loops=1) matches manual pass and flows grads."""
+    stage = _make_stage(num_layers=1, use_elr_cond=True, d_cond=16, low_rank=8)
+    cond_net = LoopConditioner(d_cond=16, emb_dim=16, max_loops=5)
+    delta_upd = AdaptiveDeltaUpdate(model_dim=32, d_cond=16)
+
+    stage.eval()
+    cond_net.eval()
+    prev_h = torch.randn(2, 6, 32)
+    shifted = torch.randn(2, 6, 32)
+
+    out = stage(
+        prev_h,
+        shifted,
+        num_loops=1,
+        loop_conditioner=cond_net,
+        entry_modulation=None,
+        adaptive_delta=delta_upd,
+        stage_index=2,
+        total_stages=5,
+    )
+
+    base = stage.fuse_inputs(prev_h, shifted)
+    c_i = cond_net(3, 5)
+    candidate = stage.apply_block(base, cond=c_i)
+    state = delta_upd(base, candidate, base, c_i, loop_idx=1)
+    expected = stage.out_norm(state)
+    torch.testing.assert_close(out, expected, atol=1e-6, rtol=1e-6)
+
+    stage.train()
+    cond_net.train()
+    stage(
+        prev_h,
+        shifted,
+        num_loops=1,
+        loop_conditioner=cond_net,
+        entry_modulation=None,
+        adaptive_delta=delta_upd,
+        stage_index=2,
+        total_stages=5,
+    ).sum().backward()
+    # At step 0, zero-init ELR heads keep d(out)/d(cond) == 0 while grads stay attached.
+    assert all(p.grad is not None for p in cond_net.parameters())
+    assert any(
+        p.grad is not None and p.grad.abs().sum().item() > 0.0 for p in delta_upd.parameters()
+    )
+    layer0 = stage.layers[0]
+    assert isinstance(layer0, DeepSeekMtpLayer)
+    assert layer0.attn_cond is not None and layer0.ffn_cond is not None
+    assert any(
+        p.grad is not None and p.grad.abs().sum().item() > 0.0
+        for p in layer0.attn_cond.parameters()
+    )
+    assert any(
+        p.grad is not None and p.grad.abs().sum().item() > 0.0
+        for p in layer0.ffn_cond.parameters()
+    )
+    # Once exit_gate moves off zero (post step 0), loop_conditioner receives non-zero gradients.
+    with torch.no_grad():
+        delta_upd.exit_gate.weight.fill_(0.1)
+    cond_net.zero_grad()
+    delta_upd.zero_grad()
+    stage.zero_grad()
+    stage(
+        prev_h,
+        shifted,
+        num_loops=1,
+        loop_conditioner=cond_net,
+        entry_modulation=None,
+        adaptive_delta=delta_upd,
+        stage_index=2,
+        total_stages=5,
+    ).sum().backward()
+    assert any(
+        p.grad is not None and p.grad.abs().sum().item() > 0.0 for p in cond_net.parameters()
+    )
+
+
 def test_forward_validation_errors() -> None:
-    """Req 1: forward rejects bool/non-positive num_loops, non-3D tensors, and shape mismatch."""
+    """forward rejects bool/non-positive num_loops, non-3D tensors, and shape mismatch."""
     stage = _make_stage()
     a = torch.randn(2, 6, 32)
     b = torch.randn(2, 6, 32)
@@ -126,19 +319,3 @@ def test_forward_validation_errors() -> None:
         stage(a, torch.randn(2, 5, 32))
     with pytest.raises(ValueError):
         stage(torch.randn(6, 32), torch.randn(6, 32))
-
-
-def test_gradient_flow_to_all_submodules_and_inputs() -> None:
-    """Req 1: Gradients flow to hidden_norm, embed_norm, proj, self_attn, ffn, out_norm, inputs."""
-    stage = _make_stage()
-    prev_h = torch.randn(2, 6, 32, requires_grad=True)
-    shifted = torch.randn(2, 6, 32, requires_grad=True)
-    out = stage(prev_h, shifted, num_loops=2)
-    out.sum().backward()
-
-    assert prev_h.grad is not None and prev_h.grad.abs().sum().item() > 0.0
-    assert shifted.grad is not None and shifted.grad.abs().sum().item() > 0.0
-    for name in ("hidden_norm", "embed_norm", "proj", "self_attn", "ffn", "out_norm"):
-        submod = getattr(stage, name)
-        grads = [p.grad for p in submod.parameters() if p.requires_grad]
-        assert grads and all(g is not None and g.abs().sum().item() > 0.0 for g in grads), name

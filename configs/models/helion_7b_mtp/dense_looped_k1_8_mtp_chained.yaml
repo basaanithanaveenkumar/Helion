@@ -1,4 +1,4 @@
-# Helion 7B Dense ELR Looped k=1..8 + Variant A: Unrolled Chained DeepSeek MTP (D=5, FFN=4096, ~409M new params).
+# Helion 7B Dense ELR Looped k=1..8 + Variant A: Unrolled Chained DeepSeek MTP (D=5, 1L/stage, FFN=8192).
 defaults:
   model_dim: 3072
   vocab_size: 65536
@@ -231,8 +231,9 @@ models:
       type: deepseek_mtp_head
       num_heads: 24
       num_kv_heads: 8
-      ffn_hidden_dim: 4096
+      ffn_hidden_dim: 8192
       num_offsets: 5
+      num_layers_per_stage: 1
       share_weights: false
       use_qk_norm: true
       use_rope: true

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Variant B: Looped Shared-Block DeepSeek-V3 MTP on Helion 7B (2 Heads, `k = 2..5`) · Helion Blog</title>
+  <title>Variant B: Looped Shared-Block DeepSeek-V3 MTP on Helion 7B (`2L`/Stage, `k = 2..5`) · Helion Blog</title>
   <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -22,36 +22,31 @@
   </header>
   <div class="cover">
     <p class="kicker">Helion Engineering Blog · ELR</p>
-    <h1>Variant B: Looped Shared-Block DeepSeek-V3 MTP on Helion 7B (2 Heads, `k = 2..5`)</h1>
+    <h1>Variant B: Looped Shared-Block DeepSeek-V3 MTP on Helion 7B (`2L`/Stage, `k = 2..5`)</h1>
   </div>
   <main class="layout">
     <article class="article">
-      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Variant B: Looped Shared-Block DeepSeek-V3 MTP on Helion 7B (2 Heads, `k = 2..5`)" loading="eager">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Variant B: Looped Shared-Block DeepSeek-V3 MTP on Helion 7B (`2L`/Stage, `k = 2..5`)" loading="eager">
       <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-the-recurrent-anchor-blend-works">How the Recurrent Anchor Blend Works</a></li><li><a href="#config-driven-selection-default-mtp-null">Config-Driven Selection (Default: mtp: null)</a></li><li><a href="#exact-measured-numbers-meta-7b-audit">Exact Measured Numbers (Meta 7B Audit)</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
       <h2 id="why">Why</h2>
-<p><a href="../deepseek_mtp_unrolled_chained_7b/">Variant A (Unrolled Chained MTP)</a> allocates a brand-new Transformer block for every future token offset (<code>t+2, t+3, ...</code>), so parameter count and optimizer memory grow linearly with horizon <code>D</code>.</p>
-<p>Helion 7B is already built around <strong>ELR</strong> (Enhanced Looped Reasoning) weight sharing. So we asked a natural question: <strong>what if we keep just two heads total</strong> — the original <code>lm_head</code> (<code>t+1</code>) plus <strong>one single reused MTP Transformer block</strong> — and give harder future offsets more thinking depth by looping that shared block <strong><code>k(t+n) = n</code> times</strong> (<code>t+2</code> loops <code>2×</code>, <code>t+3</code> loops <code>3×</code>, <code>t+4</code> loops <code>4×</code>, <code>t+5</code> loops <code>5×</code>)?</p>
+<p><a href="../deepseek_mtp_unrolled_chained_7b/">Variant A (Unrolled Chained MTP)</a> allocates a brand-new Transformer block for every future token offset (<code>t+2, t+3, ...</code>), so parameter count and optimizer memory grow linearly with horizon <code>D</code> (<code>+597.8M</code> params for <code>5</code> full-width <code>FFN = 8192</code> stages).</p>
+<p>Helion 7B is already built around <strong>ELR</strong> (Enhanced Looped Reasoning) weight sharing. So we asked a natural question: <strong>what if we keep just two heads total</strong> — the original <code>lm_head</code> (<code>t+1</code>) plus <strong>one single reused 2-layer MTP block</strong> — and give harder future offsets more thinking depth by looping that shared block <strong><code>k(t+n) = n</code> times</strong> (<code>t+2</code> loops <code>2×</code>, <code>t+3</code> loops <code>3×</code>, <code>t+4</code> loops <code>4×</code>, <code>t+5</code> loops <code>5×</code>)?</p>
 <h2 id="what">What</h2>
-<p><strong>Variant B — Looped Shared-Block MTP</strong> (<code>mtp.variant: looped</code>, with base default <strong><code>mtp: null</code></strong>):</p>
+<p><strong>Variant B — Looped Shared-Block MTP</strong> (<code>mtp.variant: looped</code>, with base <code>TrainConfig.mtp</code> defaulting to <strong><code>null</code></strong>):</p>
 <ul>
-<li><strong>Constant parameter overhead:</strong> adds just <strong>one</strong> full-width (<code>FFN = 8192</code>) MTP block + tiny zero-initialized <code>offset_embed</code> (<code>(4, 3072)</code>) and <code>loop_embed</code> (<code>(5, 3072)</code>) tables — <strong><code>+119,580,928</code> params (<code>+1.76%</code> over <code>6.785B</code>)</strong>, total <strong><code>6,904,628,992</code> params</strong>.</li>
-<li><strong>Depth scales with difficulty:</strong> predicting <code>t+2</code> runs <code>2</code> recurrent passes; <code>t+3</code> runs <code>3</code>; <code>t+4</code> runs <code>4</code>; <code>t+5</code> runs <code>5</code> (<code>2 + 3 + 4 + 5 = 14</code> shared-block passes total).</li>
-<li><strong>100% old checkpoint compatibility:</strong> <code>PartialCheckpointLoader</code> loads <strong><code>1,008 / 1,008</code></strong> base keys (<code>0</code> shape mismatches, <code>0</code> unexpected, <strong><code>14</code></strong> new MTP keys).</li>
-<li><strong>FP8 &amp; Muon8Bit ready:</strong> <code>5</code> new 2D linear layers (<code>119,537,664</code> Muon8Bit params) automatically convert to <strong>FP8</strong> (8-bit floating-point), while <code>offset_embed</code>, <code>loop_embed</code>, and norms (<code>43,264</code> params) stay in high precision with AdamW (matched automatically by <code>&quot;embed&quot;</code> and <code>&quot;norm&quot;</code> skip tags).</li>
+<li><strong>Constant parameter overhead:</strong> adds just <strong>one</strong> shared stage containing <strong><code>num_layers_per_stage = 2</code></strong> full-width (<code>FFN = 8192</code>, Feed-Forward Network) <code>DeepSeekMtpLayer</code> blocks plus tiny zero-initialized <code>offset_embed</code> (<code>(4, 3072)</code>) and <code>loop_embed</code> (<code>(5, 3072)</code>) tables — <strong><code>+220,250,624</code> params (<code>+3.25%</code> over <code>6.785B</code>)</strong>, total <strong><code>7,005,298,688</code> params</strong>.</li>
+<li><strong>Depth scales with difficulty:</strong> predicting <code>t+2</code> runs <code>2</code> recurrent passes (<code>4</code> layer passes); <code>t+3</code> runs <code>3</code> (<code>6</code>); <code>t+4</code> runs <code>4</code> (<code>8</code>); <code>t+5</code> runs <code>5</code> (<code>10</code>) — <strong><code>14</code> block passes (<code>28</code> layer passes) total</strong>.</li>
+<li><strong>100% old checkpoint compatibility:</strong> <code>PartialCheckpointLoader</code> loads <strong><code>1,008 / 1,008</code></strong> base keys (<code>0</code> shape mismatches, <code>0</code> unexpected, <strong><code>22</code></strong> new MTP keys).</li>
+<li><strong>FP8 &amp; Muon8Bit ready:</strong> <strong><code>9</code></strong> new 2D linear layers (<code>220,200,960</code> Muon8Bit params) automatically convert to <strong>FP8</strong> (8-bit floating-point), while <code>offset_embed</code>, <code>loop_embed</code>, and norms (<code>49,664</code> params) stay in high precision with AdamW (matched automatically by <code>&quot;embed&quot;</code> and <code>&quot;norm&quot;</code> skip tags).</li>
 </ul>
-<p><img src="../../assets/blog/deepseek_mtp_looped_shared_diagram.jpg" alt="Variant B: Looped Shared-Block MTP (2 Heads, k = 2..5)" loading="lazy"></p>
-<p><em>Notice the anchor blend loop on Head 2: every repeated iteration blends <code>0.5 </em> (state + base) + loop_embed[loop_idx]</code> so the shared <code>FFN = 8192</code> block refines its prediction instead of drifting or exploding, while all four offsets score through the existing <code>lm_head.weight</code> via Fused <strong>CE</strong> (Cross-Entropy).*</p>
-<h3>Side-by-Side Overview With Variant A</h3>
-<p><img src="../../assets/blog/deepseek_mtp_7b_variants_diagram.jpg" alt="Helion 7B DeepSeek-Style MTP Extensions" loading="lazy"></p>
-<p><em>Compare Variant B&#x27;s constant <code>~119.6M</code> footprint (<code>14</code> total shared-block passes across <code>t+2..t+5</code>) with <a href="../deepseek_mtp_unrolled_chained_7b/">Variant A&#x27;s</a> <code>5</code> separate compact blocks (<code>~409M</code> params across <code>t+2..t+6</code>).</em></p>
+<p><img src="../../assets/blog/deepseek_mtp_looped_shared_diagram.jpg" alt="Variant B: Looped Shared-Block MTP (2L/Stage, k = 2..5, FFN = 8192)" loading="lazy"></p>
+<p><em>Notice the anchor blend loop on Head 2: every repeated iteration blends <code>0.5 </em> (state + base) + loop_embed[loop_idx]</code> before running the stacked 2-layer <code>FFN = 8192</code> block, so the shared stage refines its prediction instead of drifting, while all four offsets score through the existing <code>lm_head.weight</code> via Fused <strong>CE</strong> (Cross-Entropy).*</p>
+<h3>All 4 Variants Side by Side</h3>
+<p><img src="../../assets/blog/deepseek_mtp_7b_variants_diagram.jpg" alt="Helion 7B DeepSeek-Style MTP Extensions — All 4 Variants" loading="lazy"></p>
+<p><em>Compare Variant B&#x27;s constant <code>+220.3M</code> footprint (<code>28</code> layer passes across <code>t+2..t+5</code>) with <a href="../deepseek_mtp_unrolled_chained_7b/">Variant A&#x27;s</a> <code>5</code> separate <code>1</code>-layer stages (<code>+597.8M</code>) and <a href="../deepseek_mtp_elr_conditioned_7b/">Variant C&#x27;s ELR-conditioned variants</a>.</em></p>
 <h2 id="how-the-recurrent-anchor-blend-works">How the Recurrent Anchor Blend Works</h2>
-<p>Repeating one Transformer block 5 times directly (<code>state = block(state)</code>) risks state drift and activation blow-up. Following Helion&#x27;s recurrent-depth discipline, <code>DeepSeekMtpStage</code> anchors every iteration back to the fused input <code>base</code>:</p>
-<pre><code>        # Step 1: fuse previous hidden state and shifted next-token embedding.
-        anchor = self.fuse_inputs(prev_hidden, shifted_embed)  # (B, T, D)
-        # Step 2: optionally add per-offset conditioning vector.
-        base = anchor + offset_vec if offset_vec is not None else anchor  # (B, T, D)
-        # Step 3: apply the Transformer block num_loops times with anchor blending on loop &gt; 0.
-        state: Tensor | None = None
+<p>Repeating one 2-layer stage 5 times directly (<code>state = block(state)</code>) risks state drift and activation blow-up. Following Helion&#x27;s recurrent-depth discipline, <code>DeepSeekMtpStage._run_standard_loops</code> anchors every iteration back to the fused input <code>base</code>:</p>
+<pre><code>        state: Tensor | None = None
         for loop_idx in range(num_loops):
             step_in = base if loop_idx == 0 else 0.5 * (state + base)  # (B, T, D)
             if loop_embed is not None:
@@ -59,14 +54,14 @@
                 step_in = step_in + step_vec  # (B, T, D)
             state = self.apply_block(step_in)  # (B, T, D)
         assert state is not None
-        # Step 4: normalize stage output before chaining or scoring.
-        return self.out_norm(state)  # (B, T, D)</code></pre>
+        return state  # (B, T, D)</code></pre>
 <p>Because <code>offset_embed</code> and <code>loop_embed</code> are <strong>zero-initialized</strong>, at step <code>0</code> the stage starts as a clean unshifted DeepSeek MTP block and gradually learns offset-specific and iteration-specific conditioning during Phase 1 warmup (<code>new_param_warmup_steps: 1000</code>).</p>
 <h2 id="config-driven-selection-default-mtp-null">Config-Driven Selection (Default: <code>mtp: null</code>)</h2>
 <pre><code>  mtp:
     variant: looped
     num_offsets: 4
     ffn_hidden_dim: 8192
+    num_layers_per_stage: 2
     loop_counts: [2, 3, 4, 5]
     loss_coeff: 0.3
     use_qk_norm: true
@@ -75,25 +70,26 @@
     use_bias: false
     use_fused_projections: true
   new_param_warmup_steps: 1000</code></pre>
-<p>At runtime, <code>DeepSeekMtpAttacher.attach()</code> inserts <code>deepseek_mtp</code> directly before <code>lm_head</code> without altering a single key of the existing <code>embed</code>, <code>prelude</code>, <code>core</code>, <code>coda</code>, <code>final_norm</code>, or <code>lm_head</code> modules. Standalone YAML pairs also live under <code>configs/models/helion_7b_mtp/</code> and <code>configs/training/pretrain/helion_7b_mtp/</code>.</p>
+<p>At runtime, <code>DeepSeekMtpAttacher.attach()</code> inserts <code>deepseek_mtp</code> directly before <code>lm_head</code> without altering a single key of the existing <code>embed</code>, <code>prelude</code>, <code>core</code>, <code>coda</code>, <code>final_norm</code>, or <code>lm_head</code> modules. Standalone YAML pairs live under <code>configs/models/helion_7b_mtp/</code> and <code>configs/training/pretrain/helion_7b_mtp/</code>.</p>
 <h2 id="exact-measured-numbers-meta-7b-audit">Exact Measured Numbers (Meta 7B Audit)</h2>
-<table><thead><tr><th>Metric</th><th>Base 7B (<code>mtp: null</code>)</th><th>Variant A (<code>chained</code>, <code>D=5</code>)</th><th>Variant B (<code>looped</code>, <code>k=2..5</code>)</th></tr></thead><tbody>
-<tr><td>Total unique params</td><td><code>6,785,048,064</code></td><td><code>7,194,070,784</code> (<code>+6.03%</code>)</td><td><strong><code>6,904,628,992</code></strong> (<strong><code>+1.76%</code></strong>)</td></tr>
-<tr><td>New MTP params</td><td><code>0</code></td><td><code>409,022,720</code></td><td><strong><code>119,580,928</code></strong></td></tr>
-<tr><td><code>state_dict</code> keys</td><td><code>1,008</code></td><td><code>1,068</code> (<code>60</code> new)</td><td><strong><code>1,022</code></strong> (<strong><code>14</code> new</strong>)</td></tr>
-<tr><td>FP8-eligible MTP linears</td><td><code>0</code></td><td><code>25</code></td><td><strong><code>5</code></strong></td></tr>
-<tr><td>Muon8Bit / AdamW new params</td><td><code>0 / 0</code></td><td><code>408.94M / 78.1K</code></td><td><strong><code>119.54M / 43.3K</code></strong></td></tr>
+<table><thead><tr><th>Metric</th><th>Base 7B (<code>mtp: null</code>)</th><th>Variant A (<code>chained</code>, <code>1L</code>)</th><th>Variant B (<code>looped</code>, <code>2L</code>, <code>k=2..5</code>)</th></tr></thead><tbody>
+<tr><td>Total unique params</td><td><code>6,785,048,064</code></td><td><code>7,382,814,464</code> (<code>+8.81%</code>)</td><td><strong><code>7,005,298,688</code></strong> (<strong><code>+3.25%</code></strong>)</td></tr>
+<tr><td>New MTP params</td><td><code>0</code></td><td><code>+597,766,400</code></td><td><strong><code>+220,250,624</code></strong></td></tr>
+<tr><td><code>state_dict</code> keys</td><td><code>1,008</code></td><td><code>1,068</code> (<code>60</code> new)</td><td><strong><code>1,030</code></strong> (<strong><code>22</code> new</strong>)</td></tr>
+<tr><td>FP8 / BF16-kept linears</td><td><code>0 / 0</code></td><td><code>25 / 0</code></td><td><strong><code>9 / 0</code></strong></td></tr>
+<tr><td>Muon8Bit / AdamW new params</td><td><code>0 / 0</code></td><td><code>597,688,320 / 78,080</code></td><td><strong><code>220,200,960 / 49,664</code></strong></td></tr>
+<tr><td><code>torch.compile</code> leaves</td><td><code>0</code></td><td><code>35</code></td><td><strong><code>11</code></strong></td></tr>
 <tr><td>Horizons predicted</td><td><code>t+1</code></td><td><code>t+1..t+6</code></td><td><code>t+1..t+5</code></td></tr>
-<tr><td>MTP block passes per step</td><td><code>0</code></td><td><code>5</code> (<code>FFN = 4096</code>)</td><td><strong><code>14</code></strong> (<code>2+3+4+5</code>, <code>FFN = 8192</code>)</td></tr>
+<tr><td>MTP layer passes per step</td><td><code>0</code></td><td><code>5</code> (<code>5×1×1</code>)</td><td><strong><code>28</code></strong> (<code>(2+3+4+5)×2</code>, <code>14</code> block)</td></tr>
 </tbody></table>
 <p><em>(Both variants report <code>mtp/loss_ce</code>, <code>mtp/perplexity</code>, <code>mtp/bits_per_byte</code>, <code>mtp/loss_ratio</code>, <code>mtp/offset_loss/&lt;n&gt;</code>, and <code>mtp/offset_perplexity/&lt;n&gt;</code> every 25 steps via <code>MtpQualityMetric</code> with zero extra host syncs in <code>_micro_step</code>.)</em></p>
 <h2 id="honest-limits">Honest Limits</h2>
 <ul>
-<li><strong>More FLOPs than Variant A:</strong> despite using <strong><code>3.4×</code> fewer new parameters</strong> (<code>119.6M</code> vs <code>409.0M</code>), Variant B executes <strong><code>14</code> full-width <code>FFN = 8192</code> block passes</strong> (<code>2+3+4+5</code>) per forward/backward step (checkpointed per offset via <code>use_reentrant=False</code>). Expect compute cost comparable to adding ~14 trunk layers when <code>k = 1</code>, or ~10% extra on <code>k = 4</code> trunk passes.</li>
-<li><strong>No full 7B GPU quality ablation yet:</strong> whether deeper recurrent passes (<code>k = 2..5</code>) beat <code>5</code> separate compact blocks (<code>D = 5</code>) on validation <strong>PPL</strong> (Perplexity) and speculative-decoding acceptance rate remains an open GPU experiment.</li>
-<li><strong>Checkpoints must resume cleanly after warmup:</strong> <code>cli/train.py</code> now checks whether a pulled HF checkpoint already contains all model keys (<code>_should_resume_hf_checkpoint</code>) so a restarted pod resumes Phase 2 training instead of restarting Phase 1 warmup.</li>
+<li><strong>Higher FLOPs than Variant A:</strong> despite using <strong><code>2.7×</code> fewer new parameters</strong> (<code>220.3M</code> vs <code>597.8M</code>), Variant B executes <strong><code>28</code> full-width <code>FFN = 8192</code> layer passes</strong> (<code>14</code> 2-layer block passes) per forward/backward step (checkpointed per offset via <code>use_reentrant=False</code>).</li>
+<li><strong>Fixed <code>0.5</code> blending vs learned ELR gating:</strong> Variant B uses a constant <code>0.5 * (state + base)</code> blend and simple additive <code>loop_embed</code>. For learned <strong>RMS</strong> (Root Mean Square) entry modulation, low-rank <strong>AdaLN</strong> (Adaptive Layer Normalization) sublayer adapters, and adaptive delta exit gating, see <a href="../deepseek_mtp_elr_conditioned_7b/">Variant C: ELR-Conditioned MTP</a>.</li>
+<li><strong>No full 7B GPU quality ablation yet:</strong> validation <strong>PPL</strong> (Perplexity) and speculative-decoding acceptance rates remain open GPU benchmarks.</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../bf16_muon_8bit/">← BF16 + 8-bit Muon: Quantized Momentum + 8-bit Au</a><a href="../deepseek_mtp_unrolled_chained_7b/">Variant A: Unrolled Chained DeepSeek-V3 MTP on H →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../deepseek_mtp_elr_conditioned_7b/">← Variant C: ELR-Conditioned DeepSeek-V3 MTP on He</a><a href="../deepseek_mtp_unrolled_chained_7b/">Variant A: Unrolled Chained DeepSeek-V3 MTP on H →</a></nav>
     </article>
   </main>
 </body>
