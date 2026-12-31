@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>On-Policy Distillation (OPD / GKD) &amp; Multi-Domain OPD (MOPD) in Helion · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rl_on_policy_distillation_mopd.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>On-Policy Distillation (OPD / GKD) &amp; Multi-Domain OPD (MOPD) in Helion</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="On-Policy Distillation (OPD / GKD) &amp; Multi-Domain OPD (MOPD) in Helion" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#how-it-works-beginner-friendly-worked-example">How It Works (Beginner-Friendly Worked Example)</a></li><li><a href="#interactive-tutorial-looping-animation">Interactive Tutorial &amp; Looping Animation</a></li><li><a href="#open-limits">Open Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>After training separate Reinforcement Learning (RL) specialists — one for <strong>math</strong>, one for <strong>code</strong>, and one for <strong>chat</strong> — merging them into a single student model with plain Supervised Fine-Tuning (SFT) suffers from <strong>exposure bias</strong>. In off-policy SFT, the student only trains on <em>teacher-written</em> prefixes, so at test time one small error pushes it into unfamiliar states where mistakes compound quadratically as $O(T^2)$. Training on specialists sequentially also causes <strong>catastrophic forgetting</strong>: optimizing for <code>chat</code> overwrites <code>math</code> and <code>code</code>.</p>
+<h2 id="what">What</h2>
+<p>Helion adds a modular, config-validated <strong>On-Policy Distillation (OPD)</strong> / <strong>Generalized Knowledge Distillation (GKD, <code>arXiv:2306.13649</code>, Agarwal et al., 2023)</strong> and <strong>Multi-Domain On-Policy Distillation (MOPD)</strong> package under <code>src/helion/rl/</code>:</p>
+<ul>
+<li><strong><code>OpdConfig</code></strong> (<code>src/helion/rl/config/opd_config.py</code>): strict Pydantic configuration supporting three objectives (<code>reverse_kl_advantage</code>, <code>gkd_jsd</code>, <code>forward_kl</code>), bool rejection on numeric fields, temperature scaling, clipping, and positive finite <code>domain_weights</code>.</li>
+<li><strong><code>OpdAdvantageLoss</code></strong> (<code>src/helion/rl/algorithms/opd_advantage_loss.py</code>): dense per-token reverse-KL advantage ($a_t = \log \pi_T - \log \pi_S$), log-space Generalized Jensen-Shannon Divergence ($\text{JSD}_\beta(p_T \| p_S)$), and Forward KL ($\text{KL}(p_T \| p_S)$) using <code>torch.where</code> zero-safe masking to prevent <code>NaN</code>/<code>Inf</code> gradients.</li>
+<li><strong><code>SpecialistTeacherRouter</code></strong> (<code>src/helion/rl/policies/specialist_teacher_router.py</code>): freezes domain-specialist teachers in <code>eval()</code> with <code>requires_grad_(False)</code> and routes rollouts strictly under <code>torch.no_grad()</code>.</li>
+<li><strong><code>MopdStep</code></strong> (<code>src/helion/rl/pipelines/mopd_step.py</code>): runs one weighted multi-domain update step across <code>math</code>, <code>code</code>, and <code>chat</code> with gradient clipping and emits structured telemetry.</li>
+<li><strong><code>OpdTelemetryMetric</code></strong> (<code>src/helion/metrics/diagnostics/opd_telemetry_metric.py</code>): registered under <code>METRICS</code> as <code>&quot;opd_telemetry&quot;</code> to log <code>opd/loss</code>, <code>opd/mean_advantage</code>, <code>opd/reverse_kl</code>, <code>opd/jsd</code>, and per-domain <code>opd/domain_loss_&lt;domain&gt;</code>.</li>
+</ul>
+<p><img src="../../assets/blog/rl_on_policy_distillation_diagram.jpg" alt="Cascade Specialist RL to Multi-Domain On-Policy Distillation (MOPD)" loading="lazy"></p>
+<p><em>Notice how each domain-tagged student rollout routes through <code>SpecialistTeacherRouter</code> to its matching frozen teacher, producing dense per-token advantage feedback right on the student&#x27;s own tokens ($O(T)$ error) before a single weighted update step.</em></p>
+<h2 id="how-it-works-beginner-friendly-worked-example">How It Works (Beginner-Friendly Worked Example)</h2>
+<p>Consider a 4-token rollout generated by the student where the teacher and student assign these token log-probabilities:</p>
+<ul>
+<li>Teacher: <code>[-0.2, -0.5, -1.2, -0.3]</code></li>
+<li>Student: <code>[-1.0, -0.5, -0.4, -1.1]</code></li>
+</ul>
+<p>The dense per-token <strong>reverse-KL advantage</strong> is:</p>
+<p>$$a_t = \log \pi_{\text{teacher}}(t) - \log \pi_{\text{student}}(t) = [+0.8, 0.0, -0.8, +0.8]$$</p>
+<ul>
+<li>At tokens 1 and 4 ($a_t = +0.8$), the teacher strongly prefers what the student produced — the policy gradient pushes probability <strong>up</strong>.</li>
+<li>At token 2 ($a_t = 0.0$), both models agree — zero gradient.</li>
+<li>At token 3 ($a_t = -0.8$), the teacher disagrees — the gradient pushes probability <strong>down</strong>.</li>
+</ul>
+<p>The unclipped policy loss is simply $-\mathbb{E}[a_t \cdot \log \pi_S(t)]$ with $a_t$ detached, and the scalar diagnostic <code>reverse_kl = -mean_advantage</code> tracks the divergence between student and teacher on the student&#x27;s own rollout.</p>
+<h3>Safe Generalized JSD ($\text{JSD}_\beta$) and Forward KL</h3>
+<p>When full vocabulary logits <code>(B, T, V)</code> are available, <code>OpdAdvantageLoss</code> computes the mixture distribution in <strong>log space</strong> via <code>torch.logaddexp</code> and masks operands <strong>before</strong> multiplying <code>probs * (log_p - log_q)</code>:</p>
+<pre><code>def _safe_kl_from_log_probs(probs: Tensor, log_p: Tensor, log_q: Tensor) -&gt; Tensor:
+    &quot;&quot;&quot;Compute ``sum(p * (log p - log q))`` over vocab dim without NaN/Inf gradients.&quot;&quot;&quot;
+    positive = probs &gt; 0  # (B, T, V)
+    zeros = log_p.new_zeros(())  # ()
+    safe_lp = torch.where(positive, log_p, zeros)  # (B, T, V)
+    safe_lq = torch.where(positive, log_q, zeros)  # (B, T, V)
+    diff = safe_lp - safe_lq  # (B, T, V)
+    weighted = probs * diff  # (B, T, V)
+    return weighted.sum(dim=-1)  # (B, T)</code></pre>
+<p>This avoids PyTorch&#x27;s <code>torch.where</code> backward <code>0 * inf = NaN</code> trap even on extreme logits (<code>-1000</code> / <code>+1000</code>).</p>
+<h3>Stage 5 Cascade Config</h3>
+<p>Helion configures Stage 5 consolidation for Helion 7B via <code>configs/training/rl/helion_7b_mopd_cascade.yaml</code>, referencing <code>configs/models/helion_7b/dense_looped_k1_8.yaml</code> and registering <code>opd_telemetry</code> for both console and TensorBoard logging.</p>
+<h2 id="interactive-tutorial-looping-animation">Interactive Tutorial &amp; Looping Animation</h2>
+<p>Walk through the full runnable CPU experiment (tiny student + 3 frozen specialist teachers comparing sequential forgetting vs MOPD joint recovery) in <a href="https://github.com/basaanithanaveenkumar/Helion/blob/feat/rl-on-policy-distillation/notebooks/rl/on_policy_distillation_tutorial.ipynb"><code>notebooks/rl/on_policy_distillation_tutorial.ipynb</code></a>.</p>
+<p><img src="../../assets/blog/rl_on_policy_distillation_animation.gif" alt="Sequential Distillation Forgetting vs MOPD Joint Recovery" loading="lazy"></p>
+<p><em>Notice how sequential distillation (left) causes earlier domains to collapse when switching from <code>math</code> to <code>code</code> to <code>chat</code>, while MOPD (right) lifts all three domains simultaneously using dense token-level feedback from all three frozen specialists.</em></p>
+<table><thead><tr><th>Method (3 frozen specialists, <code>16,944</code> params each, step 60)</th><th><code>math</code></th><th><code>code</code></th><th><code>chat</code></th><th>Average</th></tr></thead><tbody>
+<tr><td>Sequential Distillation (forgetting baseline)</td><td><code>57.1%</code></td><td><code>9.2%</code></td><td><code>32.4%</code></td><td><strong><code>32.9%</code></strong></td></tr>
+<tr><td><strong>MOPD (<code>gkd_jsd</code>, joint on-policy)</strong></td><td><strong><code>97.3%</code></strong></td><td><strong><code>96.0%</code></strong></td><td><strong><code>100.0%</code></strong></td><td><strong><code>97.8%</code></strong></td></tr>
+</tbody></table>
+<p><img src="../../assets/blog/rl_on_policy_distillation_curves.png" alt="Tiny Student: Sequential Distillation vs MOPD Curves" loading="lazy"></p>
+<p><em>Static summary of the same 60-step CPU experiment (<code>OpdTelemetryMetric</code> final mean JSD <code>0.2431</code>, domain losses <code>math=0.2677</code>, <code>code=0.2459</code>, <code>chat=0.2158</code>).</em></p>
+<h2 id="open-limits">Open Limits</h2>
+<ul>
+<li>This initial integration is validated on unit tests and a tiny CPU student/3-teacher tutorial model; large-scale 7B multi-GPU rollout generation and serving remain separate follow-up work.</li>
+<li><code>OpdAdvantageLoss</code> in <code>gkd_jsd</code> and <code>forward_kl</code> modes materializes full <code>(B, T, V)</code> probability tensors; memory-efficient chunked/tiled vocabulary JSD for 64k+ vocabularies is not yet implemented.</li>
+<li>All three domain specialists are assumed to share the same tokenizer and vocabulary size.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

@@ -1,0 +1,27 @@
+# Helion 7B Stage 5 Specialist Cascade Consolidation via Multi-Domain On-Policy Distillation (MOPD).
+# Base model architecture: configs/models/helion_7b/dense_looped_k1_8.yaml
+
+model_config: configs/models/helion_7b/dense_looped_k1_8.yaml
+
+stage:
+  name: stage5_mopd_cascade
+  description: Consolidate frozen math, code, and chat RL specialists into one student via dense token-level OPD.
+
+opd:
+  mode: reverse_kl_advantage
+  jsd_beta: 0.5
+  clip_eps: 0.2
+  use_clipping: false
+  temperature: 1.0
+  domain_weights:
+    math: 1.0
+    code: 1.0
+    chat: 1.0
+  grad_clip_norm: 1.0
+  seed: 42
+
+metrics:
+  console:
+    - opd_telemetry
+  tensorboard:
+    - opd_telemetry

@@ -12,6 +12,7 @@ from helion.metrics.diagnostics.loop_depth_loss_weight_metric import LoopDepthLo
 from helion.metrics.diagnostics.loss_spike import LossSpike
 from helion.metrics.diagnostics.mile_loss_metric import MiLeLossMetric
 from helion.metrics.diagnostics.non_finite_count import NonFiniteCount
+from helion.metrics.diagnostics.opd_telemetry_metric import OpdTelemetryMetric
 from helion.metrics.diagnostics.quantization_health import QuantizationHealth
 from helion.metrics.diagnostics.update_to_weight_ratio import UpdateToWeightRatio
 from helion.metrics.diagnostics.valid_token_fraction import ValidTokenFraction
@@ -29,6 +30,7 @@ __all__ = [
     "LossSpike",
     "MiLeLossMetric",
     "NonFiniteCount",
+    "OpdTelemetryMetric",
     "QuantizationHealth",
     "UpdateToWeightRatio",
     "ValidTokenFraction",
