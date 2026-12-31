@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helion 2 Looped Blocks Architecture: Two ELR Cores Separated by One GQA Bridge · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/two_looped_blocks_architecture.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Helion 2 Looped Blocks Architecture: Two ELR Cores Separated by One GQA Bridge</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Helion 2 Looped Blocks Architecture: Two ELR Cores Separated by One GQA Bridge" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#architecture-pipeline">Architecture Pipeline</a></li><li><a href="#all-6-tiers-single-core-vs-2-looped-blocks">All 6 Tiers: Single-Core vs. 2 Looped Blocks</a></li><li><a href="#model-yaml-excerpt-helion-7b-dense-two-looped-k1-8">Model YAML Excerpt (helion7bdensetwoloopedk18)</a></li><li><a href="#honest-limits-open-items">Honest Limits &amp; Open Items</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Looped transformers reuse a single shared middle stack (<code>core</code>) multiple times to gain effective depth without paying for extra unique parameters. In Helion&#x27;s single-core models, every recurrent iteration applies the exact same <code>core</code> block from start to finish before handing hidden states to the <code>coda</code>.</p>
+<p>Putting a single <strong>unlooped</strong> full-context <strong>Grouped-Query Attention (GQA)</strong> layer in the middle splits that recurrent core into two distinct <strong>Execution-Length-Robust (ELR)</strong> looped blocks:</p>
+<ul>
+<li>The first looped core (<code>core_first</code>) can iteratively refine local and early global features before information is consolidated.</li>
+<li>The unlooped <code>bridge_gqa</code> layer performs a dedicated, one-pass causal GQA synchronization step that is never shared across loop iterations.</li>
+<li>The second looped core (<code>core_second</code>) can then iteratively refine representations on top of that bridged context.</li>
+</ul>
+<p>This gives researchers a clean, apples-to-apples family of <strong>48 model configurations</strong> and <strong>49 pretraining configurations</strong> across all six Helion model scales (<code>700M</code> through <code>8B</code>), both dense and <strong>Mixture-of-Experts (MoE)</strong> (<code>17E</code>: 1 shared + 16 routed experts), and all four loop caps (<code>k = 1..4</code>, <code>1..5</code>, <code>1..6</code>, <code>1..8</code>).</p>
+<h2 id="what">What</h2>
+<ul>
+<li><strong>48 new model YAMLs</strong> under <code>configs/models/two_looped_blocks/&lt;tier&gt;/&lt;family&gt;_two_looped_k1_&lt;k&gt;.yaml</code> (<code>helion_700m</code>, <code>helion_1b</code>, <code>helion_2b</code>, <code>helion_5b</code>, <code>helion_7b</code>, <code>helion_8b</code> × <code>{dense, moe_e17}</code> × <code>k1_{4,5,6,8}</code>).</li>
+<li><strong>49 new pretraining YAMLs</strong> under <code>configs/training/pretrain/two_looped_blocks/&lt;tier&gt;/</code>, mirroring every looped pretrain config plus the single-GPU Blackwell FP8 run config <code>configs/training/pretrain/two_looped_blocks/helion_7b/dense_two_looped_k1_8_fp8_rtx6000.yaml</code>.</li>
+<li><strong>Zero edits</strong> to any existing <code>configs/models/helion_<em>/</code> or <code>configs/training/pretrain/helion_</em>/</code> files.</li>
+<li><strong>Minimal multi-core engine support</strong> in two helpers while preserving 100% single-core backward compatibility:</li>
+<li><code>TorchTitanFp8Preparer._find_block_containers</code> discovers <code>prelude</code>, <code>core_first.block</code>, <code>bridge_gqa</code>, <code>core_second.block</code>, and <code>coda</code> when <code>exec_order</code> contains any looped block (<code>ElrLoopRunner</code>), keeping <code>core</code> compiled once for all loop counts <code>k</code>.</li>
+<li><code>ProgressiveLayerScheduler</code> detects multi-core looped models via <code>ElrLoopRunner</code> / <code>max_loops</code> and schedules all non-embed/head stages in <code>exec_order</code> order for both <code>macro</code> and <code>layer</code> granularities.</li>
+<li><strong>Non-colliding MoE auxiliary loss outputs</strong>: every <code>moe_e17</code> model prefixes its routed-expert auxiliary losses with <code>core_first_</code> and <code>core_second_</code>.</li>
+</ul>
+<p><img src="../../assets/blog/two_looped_blocks_architecture_diagram.jpg" alt="Helion 2 Looped Blocks Architecture" loading="lazy"></p>
+<p><em>Notice the single teal <code>Bridge GQA</code> layer sitting between the two amber ELR-looped cores (<code>Core First</code> and <code>Core Second</code>). Because <code>Bridge GQA</code> is unlooped, it executes once per forward pass regardless of <code>k</code>.</em></p>
+<h2 id="architecture-pipeline">Architecture Pipeline</h2>
+<p>Every variant follows the same eight-node graph:</p>
+<pre><code>embed -&gt; prelude -&gt; core_first (loop: 2, elr) -&gt; bridge_gqa (1L unlooped GQA) -&gt; core_second (loop: 2, elr) -&gt; coda -&gt; final_norm -&gt; lm_head</code></pre>
+<ul>
+<li><strong>Abbreviations expanded:</strong></li>
+<li><strong>ELR (Execution-Length-Robust):</strong> conditioning each recurrent loop iteration on its loop index and total depth so the same weights behave cleanly across <code>k ∈ {1..max_loops}</code>.</li>
+<li><strong>GQA (Grouped-Query Attention):</strong> attention where multiple query heads share fewer key/value heads, reducing Key-Value (KV) cache memory while keeping full causal context.</li>
+<li><strong>MoE (Mixture-of-Experts):</strong> replacing dense feed-forward networks in the core with 1 shared + 16 routed experts (<code>top_k = 2</code>), with <code>route_replay: true</code> inside each looped core.</li>
+<li><strong>FP8 (8-bit Floating Point):</strong> dynamic scaling quantization via <code>torchao</code> for faster single-GPU training on Blackwell (<code>RTX PRO 6000</code>).</li>
+</ul>
+<h2 id="all-6-tiers-single-core-vs-2-looped-blocks">All 6 Tiers: Single-Core vs. 2 Looped Blocks</h2>
+<p>Each tier splits its original recurrent core into two balanced ELR-looped halves separated by one unlooped dense causal GQA layer (<code>gqa_dense</code> or <code>dense_gqa_layer</code>). At the default <code>loop: 2</code> setting:</p>
+<table><thead><tr><th>Tier</th><th>Family</th><th>Single-Core <code>num_layers</code> / <code>effective_depth</code></th><th>Core Split (<code>Core 1</code> / <code>Bridge</code> / <code>Core 2</code>)</th><th>2-Looped <code>num_layers</code></th><th>2-Looped <code>effective_depth</code> (<code>loop=2</code>)</th></tr></thead><tbody>
+<tr><td><code>helion_700m</code></td><td><code>dense</code>, <code>moe_e17</code></td><td><code>17 / 26</code> (<code>4 + 9×2 + 4</code>)</td><td><code>4L / 1L / 4L</code></td><td><strong>17</strong></td><td><strong>25</strong> (<code>4 + 8 + 1 + 8 + 4</code>)</td></tr>
+<tr><td><code>helion_1b</code></td><td><code>dense</code>, <code>moe_e17</code></td><td><code>20 / 30</code> (<code>5 + 10×2 + 5</code>)</td><td><code>5L / 1L / 5L</code></td><td><strong>21</strong></td><td><strong>31</strong> (<code>5 + 10 + 1 + 10 + 5</code>)</td></tr>
+<tr><td><code>helion_2b</code></td><td><code>moe_e17</code></td><td><code>20 / 30</code> (<code>5 + 10×2 + 5</code>)</td><td><code>5L / 1L / 5L</code></td><td><strong>21</strong></td><td><strong>31</strong> (<code>5 + 10 + 1 + 10 + 5</code>)</td></tr>
+<tr><td><code>helion_2b</code></td><td><code>dense</code></td><td><code>40 / 60</code> (<code>10 + 20×2 + 10</code>)</td><td><code>10L / 1L / 10L</code></td><td><strong>41</strong></td><td><strong>61</strong> (<code>10 + 20 + 1 + 20 + 10</code>)</td></tr>
+<tr><td><code>helion_5b</code></td><td><code>dense</code>, <code>moe_e17</code></td><td><code>40 / 60</code> (<code>10 + 20×2 + 10</code>)</td><td><code>10L / 1L / 10L</code></td><td><strong>41</strong></td><td><strong>61</strong> (<code>10 + 20 + 1 + 20 + 10</code>)</td></tr>
+<tr><td><code>helion_7b</code></td><td><code>dense</code>, <code>moe_e17</code></td><td><code>56 / 84</code> (<code>14 + 28×2 + 14</code>)</td><td><code>14L / 1L / 14L</code></td><td><strong>57</strong></td><td><strong>85</strong> (<code>14 + 28 + 1 + 28 + 14</code>)</td></tr>
+<tr><td><code>helion_8b</code></td><td><code>dense</code></td><td><code>60 / 90</code> (<code>15 + 30×2 + 15</code>)</td><td><code>15L / 1L / 15L</code></td><td><strong>61</strong></td><td><strong>91</strong> (<code>15 + 30 + 1 + 30 + 15</code>)</td></tr>
+<tr><td><code>helion_8b</code></td><td><code>moe_e17</code></td><td><code>80 / 120</code> (<code>20 + 40×2 + 20</code>)</td><td><code>20L / 1L / 20L</code></td><td><strong>81</strong></td><td><strong>121</strong> (<code>20 + 40 + 1 + 40 + 20</code>)</td></tr>
+</tbody></table>
+<blockquote><p><strong>Why <code>helion_700m</code> keeps <code>17</code> unique layers:</strong> its original 9-layer core (<code>gqa_a, s1_a, s2_a, s1_b, gqa_b, s1_c, s2_b, s1_d, gqa_c</code>) already had a central <code>gqa_b</code> layer, which becomes the unlooped <code>bridge_gqa</code> between two 4-layer halves. All other tiers insert one dedicated unlooped dense GQA bridge between two equal halves, adding <code>+1</code> unique layer and <code>+1</code> effective depth.</p></blockquote>
+<blockquote><p><strong>Balanced 5L/5L split on <code>1b</code> and <code>2b/moe_e17</code>:</strong> the original 10-layer core had <code>s1_b</code> with <code>stack: 2</code> (<code>6L</code> left / <code>4L</code> right). Moving one <code>swa_1024</code> layer from <code>s1_b</code> to <code>s1_c</code> gives symmetric <code>5L / 1L / 5L</code> blocks.</p></blockquote>
+<h2 id="model-yaml-excerpt-helion-7b-dense-two-looped-k1-8">Model YAML Excerpt (<code>helion_7b_dense_two_looped_k1_8</code>)</h2>
+<pre><code>models:
+  helion_7b_dense_two_looped_k1_8:
+    inputs:
+      token_ids:
+        shape: [B, T]
+        dtype: int64
+    sequence:
+      - name: embed
+        type: token_embedding_block
+      - name: prelude
+        type: prelude_block
+      - name: core_first
+        type: core_first_block
+        loop: 2
+        loop_mode: elr
+        max_loops: 8
+        d_cond: 256
+        low_rank: 256
+        entry_shift: true
+        use_gradient_checkpointing: true
+      - name: bridge_gqa
+        type: gqa_dense
+      - name: core_second
+        type: core_second_block
+        loop: 2
+        loop_mode: elr
+        max_loops: 8
+        d_cond: 256
+        low_rank: 256
+        entry_shift: true
+        use_gradient_checkpointing: true
+      - name: coda
+        type: coda_block
+      - name: final_norm
+        type: output_norm
+        eps: 1.0e-06
+      - name: lm_head
+        type: causal_lm_head
+        tie_embeddings: false
+        use_norm: false
+    outputs:
+      logits:
+        from: lm_head.logits
+        shape: [B, T, V]
+        dtype: floating</code></pre>
+<h2 id="honest-limits-open-items">Honest Limits &amp; Open Items</h2>
+<ul>
+<li><strong>CPU validation only:</strong> these variants have been validated structurally (graph expansion, port validation, <code>TrainConfig</code> loading) and numerically on scaled-down CPU models. No full-scale <code>7B</code> or <code>8B</code> GPU pretraining run or loss comparison against the single-core baseline has been executed yet.</li>
+<li><strong>No checkpoint migration:</strong> splitting <code>core</code> into <code>core_first</code>, <code>bridge_gqa</code>, and <code>core_second</code> changes checkpoint parameter names relative to single-core runs; these models are intended for fresh pretraining or explicit remapping.</li>
+<li><strong>Uniform loop count <code>k</code>:</strong> in the current YAML configs, <code>core_first</code> and <code>core_second</code> share the same <code>max_loops</code> cap and ELR conditioning settings. Asymmetric loop schedules (<code>k1 != k2</code>) are left for future experiments.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../training_metrics_and_gcp/">← Lean bf16 Training, Config-Driven Metrics, Gradi</a><a href="../wsd_curriculum_and_stability/">WSD Curriculum, Token-Deficit Interleaving, Exac →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
