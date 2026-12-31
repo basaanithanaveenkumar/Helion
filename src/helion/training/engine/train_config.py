@@ -13,6 +13,7 @@ from helion.core.strict_model import StrictModel
 from helion.training.engine.deepseek_mtp_config import DeepSeekMtpConfig
 from helion.training.engine.hf_sync_config import HfSyncConfig
 from helion.training.engine.loop_depth_loss_weight_config import LoopDepthLossWeightConfig
+from helion.training.engine.mile_loss_config import MiLeLossConfig
 from helion.training.engine.progressive_layer_config import ProgressiveLayerConfig
 from helion.training.engine.torch_titan_fp8_config import TorchTitanFp8Config
 
@@ -106,6 +107,7 @@ class TrainConfig(StrictModel):
     loop_depth_loss_weight: LoopDepthLossWeightConfig = Field(
         default_factory=LoopDepthLossWeightConfig
     )
+    mile_loss: MiLeLossConfig = Field(default_factory=MiLeLossConfig)
     mtp: DeepSeekMtpConfig | None = None
     mtp_loss_coeff: float = Field(default=0.3, ge=0.0)
     histogram_every_steps: int = Field(default=500, ge=0)

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MiLe Loss in Helion: Entropy-Weighted Pretraining for NTP &amp; MTP + Dynamic-`k` Composition · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/mile_loss_entropy_weighted_pretraining.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>MiLe Loss in Helion: Entropy-Weighted Pretraining for NTP &amp; MTP + Dynamic-`k` Composition</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="MiLe Loss in Helion: Entropy-Weighted Pretraining for NTP &amp; MTP + Dynamic-`k` Composition" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#worked-example-from-scratch">Worked Example (From Scratch)</a></li><li><a href="#key-code-path-fusedlinearmileloss-tile-sums">Key Code Path (FusedLinearMiLeLoss.tilesums)</a></li><li><a href="#paper-results-summary-arxiv-2310-19531v8-pile-6-7b">Paper Results Summary (arXiv:2310.19531v8, Pile 6.7B)</a></li><li><a href="#checkpoint-existing-run-safety">Checkpoint &amp; Existing-Run Safety</a></li><li><a href="#honest-limits">Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Natural language is sharply imbalanced (Zipf&#x27;s law): a tiny set of frequent tokens dominates most pretraining batches. In the <strong>MiLe Loss</strong> paper (<em>&quot;MiLe Loss: a New Entropy-Weighed Loss for Mitigating the Bias of Learning Difficulties in Large Language Models&quot;</em>, <code>arXiv:2310.19531v8</code>), the authors show that a 6.7B model&#x27;s average <strong>PPL</strong> (Perplexity) is <strong><code>4.32</code></strong> on high-frequency tokens (80% of tokens) versus <strong><code>13.54</code></strong> on medium and <strong><code>15.52</code></strong> on rare tokens. Under standard <strong>CE</strong> (Cross-Entropy), those easy frequent tokens dominate gradient updates.</p>
+<p><strong>Focal Loss</strong> tries to fix this with <code>(1 - p_t)^γ</code>, looking only at the probability <code>p_t</code> of the single ground-truth label. That works well for single-label image classification, but breaks on open-ended language: after <code>&quot;I like playing &quot;</code>, <code>&quot;basketball&quot;</code>, <code>&quot;football&quot;</code>, and <code>&quot;golf&quot;</code> are <em>all</em> valid next tokens, so <code>&quot;basketball&quot;</code> naturally gets a small probability (e.g., <code>0.18</code>). Focal Loss wrongly treats that everyday sentence as hard.</p>
+<p><strong>MiLe Loss</strong> fixes that by measuring the <strong>Shannon information entropy</strong> <code>H(p) = -∑ p_j log p_j</code> of the <em>entire</em> predicted vocabulary distribution. When probability concentrates sharply on a few valid words, entropy is low; when the model is genuinely uncertain over thousands of rare/technical tokens, entropy is high.</p>
+<h2 id="what">What</h2>
+<p>This change adds <strong>opt-in MiLe Loss</strong> (default <strong><code>mile_loss.enabled: false</code></strong>, keeping fast <strong>CCE</strong> / <code>cut-cross-entropy</code> CE untouched with <strong><code>0.000e+00</code></strong> diff) with independent <strong>NTP</strong> (Next-Token Prediction) and <strong>MTP</strong> (Multi-Token Prediction) toggles, plus <strong>dynamic-<code>k</code> loss weighting</strong> extended to cover both NTP and MTP:</p>
+<ul>
+<li><strong>Two registered losses</strong> (zero new model parameters, zero <code>state_dict</code> key changes, full bidirectional checkpoint compatibility):</li>
+<li><code>MiLeLoss</code> (<code>@LOSSES.register(&quot;mile_loss&quot;)</code>) — chunked <strong>FP32</strong> (32-bit Floating Point) logits-based MiLe Loss (<code>src/helion/losses/objectives/mile_loss.py</code>).</li>
+<li><code>FusedLinearMiLeLoss</code> (<code>@LOSSES.register(&quot;fused_linear_mile_loss&quot;)</code>) — checkpoint-tiled linear projection (<code>chunk_size = 1024</code>, ~256 MiB tile instead of ~13–17 GiB untiled logits at <code>seq_len = 8192, V = 65536</code>) reusing one <strong>LSE</strong> (<code>logsumexp</code>) for CE, entropy <code>H(p)</code>, MiLe weights, z-loss, and argmax errors.</li>
+<li><strong>Independent NTP / MTP config (<code>MiLeLossConfig</code>)</strong>: toggle <code>apply_to_ntp</code>, <code>apply_to_mtp</code>, <code>gamma</code>, optional separate <code>mtp_gamma</code>, <code>detach_entropy</code> (default <code>true</code>, matching the official <code>LLaMA-MiLe-Loss</code> release), <code>normalize_weights</code> (default <code>false</code>), and <code>chunk_size</code>.</li>
+<li><strong>Dynamic-<code>k</code> (<code>k = 1..8</code>) default CE &amp; MiLe composition</strong>: <code>LoopDepthLossWeightConfig</code> now adds <code>scale_mtp_loss: true</code>, scaling <strong>both</strong> NTP and MTP losses by <code>w(k)</code> (<code>k = 1 → 1.0</code>, <code>k = 2 → 1.2</code>, ..., <code>k = 8 → 1.8</code> in <code>proportional</code> mode) — never double-scaling when <code>scale_aux_losses: true</code>.</li>
+<li><strong>Unscaled quality metrics &amp; zero extra syncs</strong>: <code>train/loss_ce</code>, <code>perplexity</code>, <code>perplexity/k{k}</code>, <code>bits_per_byte</code> (<strong>BPB</strong> — Bits-Per-Byte), and <code>mtp_per_offset_loss</code> stay exact unscaled CE. New <code>MiLeLossMetric</code> (<code>@METRICS.register(&quot;mile_loss&quot;)</code>) reports <code>mile/loss</code>, <code>mile/entropy_mean</code>, and <code>mile/weight_mean</code> folded into <code>StepRunner</code>&#x27;s existing single stacked host transfer.</li>
+</ul>
+<p><img src="../../assets/blog/mile_loss_entropy_weighted_diagram.jpg" alt="MiLe Loss + Dynamic-k Weighting for NTP &amp; MTP" loading="lazy"></p>
+<p><em>Notice how MiLe Loss replaces only the per-token scalar weight using full-vocabulary entropy <code>H(p)</code> inside the same checkpoint-tiled linear pass (<code>1024 × 65536</code>), composes multiplicatively with <code>w(k)</code> across both NTP and MTP without double-scaling, and keeps every logged CE/PPL/BPB metric exact and unscaled.</em></p>
+<h2 id="worked-example-from-scratch">Worked Example (From Scratch)</h2>
+<p>Suppose a toy model has a 4-word vocabulary and predicts two tokens with <strong>γ = 1.0</strong> (<code>detach_entropy = true</code>):</p>
+<table><thead><tr><th>Token</th><th>Probabilities <code>p</code></th><th>Entropy <code>H(p)</code></th><th>CE <code>-log p_t</code></th><th>MiLe Weight <code>1 + H(p)</code></th><th>MiLe Loss</th></tr></thead><tbody>
+<tr><td>Easy (<code>&quot;the&quot;</code>)</td><td><code>[0.90, 0.05, 0.03, 0.02]</code></td><td><code>0.42 nats</code></td><td><code>0.105</code></td><td><strong><code>1.42×</code></strong></td><td><code>0.149</code></td></tr>
+<tr><td>Rare/uncertain</td><td><code>[0.25, 0.25, 0.25, 0.25]</code></td><td><code>1.386 nats</code></td><td><code>1.386</code></td><td><strong><code>2.386×</code></strong></td><td><code>3.308</code></td></tr>
+</tbody></table>
+<p>When <strong><code>γ = 0.0</code></strong>, <code>(1 + H(p))^0 = 1.0</code>, so MiLe Loss degenerates identically to standard Cross-Entropy (<code>diff &lt;= 1e-6</code>, verified in <code>tests/losses/objectives/test_mile_loss.py</code>).</p>
+<p>To avoid <code>0 * -inf = NaN</code> in forward <strong>or</strong> backward when logits are masked to <code>-inf</code>, we zero out <code>log_probs</code> before multiplying:</p>
+<pre><code>safe_lp = torch.where(probs &gt; 0, log_probs, log_probs.new_zeros(()))  # (C, V)
+entropy = (-(probs * safe_lp).sum(dim=-1)).clamp_min(0.0)  # (C,)
+ent_for_w = entropy.detach() if self.detach_entropy else entropy  # (C,)
+weights = (1.0 + ent_for_w).pow(self.gamma)  # (C,)</code></pre>
+<h3>Opt-In YAML Configuration (Defaults Keep Fast CE)</h3>
+<pre><code>  loop_depth_loss_weight:
+    enabled: false
+    mode: proportional
+    base_weight: 1.0
+    step_increment: 0.10
+    max_bonus: 0.80
+    custom_weights: null
+    normalize_across_step: false
+    scale_aux_losses: false
+    scale_mtp_loss: true
+  mile_loss:
+    enabled: false
+    apply_to_ntp: true
+    apply_to_mtp: false
+    gamma: 1.0
+    mtp_gamma: null
+    detach_entropy: true
+    normalize_weights: false
+    chunk_size: 1024</code></pre>
+<ul>
+<li><strong>Enable for NTP only:</strong> <code>enabled: true, apply_to_ntp: true, apply_to_mtp: false</code>.</li>
+<li><strong>Enable for MTP only (keep fast CCE on trunk):</strong> <code>enabled: true, apply_to_ntp: false, apply_to_mtp: true, mtp_gamma: 0.5</code>.</li>
+<li><strong>Enable for both with separate gammas:</strong> <code>enabled: true, apply_to_ntp: true, apply_to_mtp: true, gamma: 1.0, mtp_gamma: 0.5</code>.</li>
+</ul>
+<h2 id="key-code-path-fusedlinearmileloss-tile-sums">Key Code Path (<code>FusedLinearMiLeLoss._tile_sums</code>)</h2>
+<pre><code>logits_c = F.linear(h_chunk, weight).float()  # (C, V)
+lse = torch.logsumexp(logits_c, dim=-1)  # (C,)
+log_probs = logits_c - lse.unsqueeze(-1)  # (C, V)
+probs = log_probs.exp()  # (C, V)
+safe_lp = torch.where(probs &gt; 0, log_probs, log_probs.new_zeros(()))  # (C, V)
+entropy = (-(probs * safe_lp).sum(dim=-1)).clamp_min(0.0)  # (C,)
+ent_for_w = entropy.detach() if self.detach_entropy else entropy  # (C,)
+weights = (1.0 + ent_for_w).pow(self.gamma)  # (C,)
+safe_y = y_chunk.clamp(min=0)  # (C,)
+target_logits = logits_c.gather(dim=-1, index=safe_y.unsqueeze(-1)).squeeze(-1)  # (C,)
+ce_raw = lse - target_logits  # (C,)
+safe_ce = torch.where(w_chunk &gt; 0, ce_raw, ce_raw.new_zeros(()))  # (C,)
+ce_masked = safe_ce * w_chunk  # (C,)</code></pre>
+<h2 id="paper-results-summary-arxiv-2310-19531v8-pile-6-7b">Paper Results Summary (<code>arXiv:2310.19531v8</code>, Pile 6.7B)</h2>
+<p>For context from Su et al. (not yet replicated on Helion 7B): on 6.7B <strong>ELR</strong> (Enhanced Looped Reasoning)-free LLaMA-style models trained on The Pile (100B / 200B tokens, <code>γ = 1.0</code>), MiLe Loss improved 8-task common-sense reasoning averages from <strong><code>58.66 → 59.68</code></strong> (5-shot, 100B) and <strong><code>61.75 → 63.08</code></strong> (5-shot, 200B), and TriviaQA 0-shot exact match from <strong><code>17.09 → 20.64</code></strong>. Validation <strong>PPL</strong> stayed flat/slightly lower at <strong><code>γ = 0.5</code></strong> (<code>5.473 → 5.467</code>) and rose slightly at larger <code>γ</code> (<code>5.492</code> at <code>γ = 1.0</code>) because overall PPL weights easy tokens heavily while MiLe shifts capacity toward medium and rare tokens.</p>
+<h2 id="checkpoint-existing-run-safety">Checkpoint &amp; Existing-Run Safety</h2>
+<table><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody>
+<tr><td>New model / optimizer parameters</td><td><strong><code>0</code></strong> (<code>0</code> new <code>state_dict</code> keys)</td></tr>
+<tr><td>CE checkpoint → MiLe resume (<code>strict=True</code>)</td><td><strong><code>100%</code> compatible</strong> (both directions)</td></tr>
+<tr><td><code>mile_loss.enabled: false</code> vs pre-change baseline</td><td>Verified in <code>test_mile_loss_integration.py</code> &amp; baseline snapshot</td></tr>
+<tr><td><strong>FP8</strong> (8-bit floating-point) / <strong>BF16</strong> (16-bit Brain Floating Point) trunk impact</td><td>None when <code>enabled: false</code>; fast CCE kernel stays active</td></tr>
+</tbody></table>
+<h2 id="honest-limits">Honest Limits</h2>
+<ul>
+<li><strong>No Helion 7B GPU training curve yet:</strong> this PR provides the verified implementation, blind unit/integration tests, checkpoint parity proof, configs, and diagnostics — not a measured Helion 7B downstream benchmark delta.</li>
+<li><strong>Throughput &amp; VRAM tradeoff when enabled:</strong> <code>cut-cross-entropy</code> does not return full-vocab entropy <code>H(p)</code>, so enabling MiLe Loss runs the checkpoint-tiled linear path (<code>(1024, 65536)</code> FP32 tile ≈ <code>256 MiB</code> activations). Peak <strong>VRAM</strong> (Video Random Access Memory) stays well within 96 GB, while step time is modestly slower (~3–8%) than pure CCE while MiLe is active.</li>
+<li><strong>Noise sensitivity (paper Sec. 7):</strong> noisy/corrupted outlier tokens also produce high entropy, so large <code>γ</code> can amplify noise on unfiltered corpora. Start with conservative <code>γ ∈ [0.5, 1.0]</code> and watch <code>mile/entropy_mean</code> and <code>mile/weight_mean</code>.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../loss_weighting_and_valid_token_averaging/">← Reference Loss Weighting and Valid-Token Averagi</a><a href="../orthogonality_loss_regularizer/">Soft Orthogonality Regularization in Helion →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
