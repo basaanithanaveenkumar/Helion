@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Critic-Free Policy Gradients in Helion: REINFORCE++ &amp; RLOO · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/rl_reinforce_pp_and_rloo.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Critic-Free Policy Gradients in Helion: REINFORCE++ &amp; RLOO</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Critic-Free Policy Gradients in Helion: REINFORCE++ &amp; RLOO" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#worked-examples-from-scratch">Worked Examples (From Scratch)</a></li><li><a href="#key-verbatim-code-paths">Key Verbatim Code Paths</a></li><li><a href="#measured-cpu-benchmark-tinysamplelm-21-280-params">Measured CPU Benchmark (TinySampleLM, 21,280 Params)</a></li><li><a href="#interactive-tutorial">Interactive Tutorial</a></li><li><a href="#open-limits-honest-scope">Open Limits &amp; Honest Scope</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>After <strong>SFT</strong> (Supervised Fine-Tuning), <strong>LLMs</strong> (Large Language Models) often improve dramatically on math, code, and verifiable reasoning via <strong>RL</strong> (Reinforcement Learning) post-training. Standard <strong>PPO</strong> (Proximal Policy Optimization) trains a second <strong>critic</strong> (value) network nearly as large as the policy model just to estimate expected reward — doubling optimizer and activation memory.</p>
+<p>Simpler <strong>critic-free</strong> methods avoid the critic entirely, but raw <strong>REINFORCE</strong> has a severe flaw: it multiplies the scalar outcome reward <code>r</code> straight into every token&#x27;s log-probability gradient. When rewards are positive or shifted (for example, <code>r = 5.0</code> for a weak answer and <code>r = 7.0</code> for a great answer), <em>both</em> answers get reinforced, causing high gradient variance and slow, noisy learning.</p>
+<p><strong>RLOO</strong> (<em>REINFORCE Leave-One-Out</em>, <code>arXiv:2402.14740</code>, Ahmadian et al., 2024) and <strong>REINFORCE++</strong> (<code>arXiv:2501.03262</code>, Hu et al., 2025) solve this from two complementary angles — both <strong>without a critic network</strong>:</p>
+<ul>
+<li><strong>RLOO</strong> subtracts an exact, <strong>strictly unbiased</strong> leave-one-out baseline computed from the <em>other</em> <code>G - 1</code> rollouts in the same prompt group.</li>
+<li><strong>REINFORCE++</strong> shapes rewards per token with a <strong>KL</strong> (Kullback-Leibler) penalty against the frozen reference policy, accumulates reverse returns, <strong>whitens advantages globally</strong> across all valid tokens in the batch (instead of normalizing inside tiny groups), and applies PPO clipping.</li>
+</ul>
+<h2 id="what">What</h2>
+<p>This change adds production-ready <strong>REINFORCE++</strong> and <strong>RLOO</strong> components to <code>src/helion/rl/</code>, plus a registered diagnostic metric, a Helion 7B <strong>YAML</strong> (Yet Another Markup Language) config template, a beginner-friendly executed tutorial notebook, a static comparison figure, and a looping animation:</p>
+<ul>
+<li><code>ReinforcePpConfig</code> (<code>src/helion/rl/config/reinforce_pp_config.py</code>): strict Pydantic config (<code>extra=&quot;forbid&quot;</code>, <code>frozen=True</code>) supporting <code>mode: &quot;reinforce_pp&quot; | &quot;rloo&quot;</code> with bool-rejecting numeric validators.</li>
+<li><code>ReinforcePpLoss</code> (<code>src/helion/rl/algorithms/reinforce_pp_loss.py</code>): reward clamping, last-valid-token outcome reward placement, per-token KL reward shaping, reverse cumulative returns <code>G_t</code>, global batch advantage whitening, and PPO ratio clipping <code>[1 - clip_eps, 1 + clip_eps]</code>.</li>
+<li><code>RlooLoss</code> (<code>src/helion/rl/algorithms/rloo_loss.py</code>): exact leave-one-out baseline <code>b_i = (sum_j r_j - r_i) / (G - 1)</code> for <code>(G, T)</code>, <code>(B*G, T)</code>, and <code>(B, G, T)</code> inputs, optional length normalization ablation, and optional KL penalty.</li>
+<li><code>ReinforcePpStep</code> (<code>src/helion/rl/pipelines/reinforce_pp_step.py</code>): single-step dispatcher running either loss, clipping gradients, stepping the optimizer, and emitting telemetry.</li>
+<li><code>ReinforceTelemetryMetric</code> (<code>@METRICS.register(&quot;reinforce_telemetry&quot;)</code>): accumulates <code>reinforce/loss</code>, <code>reinforce/kl</code>, <code>reinforce/mean_reward</code>, <code>reinforce/adv_std</code>, and <code>reinforce/clip_frac</code> (returning <code>{}</code> when absent).</li>
+<li>Config template: <code>configs/training/rl/helion_7b_reinforce_pp_rloo.yaml</code> (pointing at <code>configs/models/helion_7b/dense_looped_k1_8.yaml</code>).</li>
+<li>Interactive tutorial notebook: <code>notebooks/rl/reinforce_pp_rloo_tutorial.ipynb</code> (5 executed code cells, 0 errors, ~1.3s CPU runtime).</li>
+</ul>
+<p><img src="../../assets/blog/rl_reinforce_pp_rloo_diagram.jpg" alt="Critic-Free Policy Gradients: Raw REINFORCE vs RLOO vs REINFORCE++" loading="lazy"></p>
+<p><em>Notice the progression across the three rows: Raw REINFORCE feeds raw scalar reward straight into log-probs (high variance); RLOO leaves rollout <code>i</code> out to form an unbiased baseline <code>b_i</code>; REINFORCE++ adds per-token KL shaping, reverse returns <code>G_t</code>, global batch whitening across all valid tokens, and PPO clipping.</em></p>
+<h2 id="worked-examples-from-scratch">Worked Examples (From Scratch)</h2>
+<h3>1. RLOO Leave-One-Out Baseline (<code>G = 4</code>)</h3>
+<p>Suppose a prompt generates 4 rollouts with scalar rewards <code>[1.0, 2.0, 3.0, 4.0]</code>. For each rollout <code>i</code>, we average the <em>other</em> <code>3</code> rewards:</p>
+<table><thead><tr><th>Rollout <code>i</code></th><th>Reward <code>r_i</code></th><th>Other 3 Rewards</th><th>Baseline <code>b_i</code></th><th>Advantage <code>A_i = r_i - b_i</code></th></tr></thead><tbody>
+<tr><td>1</td><td><code>1.0</code></td><td><code>[2.0, 3.0, 4.0]</code></td><td><code>3.0000</code></td><td><strong><code>-2.0000</code></strong></td></tr>
+<tr><td>2</td><td><code>2.0</code></td><td><code>[1.0, 3.0, 4.0]</code></td><td><code>2.6667</code></td><td><strong><code>-0.6667</code></strong></td></tr>
+<tr><td>3</td><td><code>3.0</code></td><td><code>[1.0, 2.0, 4.0]</code></td><td><code>2.3333</code></td><td><strong><code>+0.6667</code></strong></td></tr>
+<tr><td>4</td><td><code>4.0</code></td><td><code>[1.0, 2.0, 3.0]</code></td><td><code>2.0000</code></td><td><strong><code>+2.0000</code></strong></td></tr>
+</tbody></table>
+<p>The mean advantage is <strong>exact <code>0.000000</code></strong> by construction, and <code>A_i</code> is detached (<code>requires_grad=False</code>) so gradients only flow through the policy log-probabilities.</p>
+<h3>2. REINFORCE++ Reverse Cumulative Returns (<code>kl_coeff = 0.1</code>)</h3>
+<p>Suppose a 2-sequence batch has sequence 0 with valid mask <code>[1, 1, 1, 0]</code> (<code>r = 1.0</code>, last valid index <code>2</code>) and sequence 1 with mask <code>[1, 1, 1, 1]</code> (<code>r = 0.0</code>, last valid index <code>3</code>). Subtracting <code>-kl_coeff * (log_probs - ref_log_probs)</code> at every valid token and running a reverse cumulative sum (<code>gamma = 1.0</code>) gives:</p>
+<ul>
+<li>Seq 0 returns <code>G_t</code>: <code>[1.0000, 1.0200, 1.0000, 0.0000]</code></li>
+<li>Seq 1 returns <code>G_t</code>: <code>[0.0000, 0.0100, 0.0000, 0.0100]</code></li>
+</ul>
+<p>Whitening globally across all 7 valid tokens gives:</p>
+<ul>
+<li>Seq 0 advantages <code>A_t</code>: <code>[1.1411, 1.1815, 1.1411, -0.0000]</code></li>
+<li>Seq 1 advantages <code>A_t</code>: <code>[-0.8760, -0.8558, -0.8760, -0.8558]</code></li>
+<li>Global valid mean = <code>0.000000</code>, std = <code>0.999998</code>.</li>
+</ul>
+<h2 id="key-verbatim-code-paths">Key Verbatim Code Paths</h2>
+<h3>RLOO Exact Leave-One-Out (<code>RlooLoss.compute_advantages</code>)</h3>
+<pre><code>shaped = rewards.clamp(-self.reward_clip, self.reward_clip) if self.reward_clip &gt; 0.0 else rewards
+group_sum = shaped.sum(dim=-1, keepdim=True)  # (..., 1)
+baselines = (group_sum - shaped) / float(group_size - 1)  # (..., G)
+advantages = (shaped - baselines).detach()  # (..., G)
+return advantages, baselines.detach()</code></pre>
+<h3>REINFORCE++ Global Whitening (<code>ReinforcePpLoss.normalize_advantages</code>)</h3>
+<pre><code>detached = returns.detach()  # (N, T)
+if not self.global_adv_norm:
+    return detached  # (N, T)
+mask = torch.ones_like(detached) if token_mask is None else token_mask.to(detached)  # (N, T)
+denom = mask.sum().clamp_min(1.0)  # ()
+mean = (detached * mask).sum() / denom  # ()
+centered = (detached - mean) * mask  # (N, T)
+var = (centered * centered).sum() / denom  # ()
+std = torch.sqrt(var.clamp_min(0.0))  # ()
+return ((detached - mean) / (std + self.adv_eps)) * mask  # (N, T)</code></pre>
+<h2 id="measured-cpu-benchmark-tinysamplelm-21-280-params">Measured CPU Benchmark (<code>TinySampleLM</code>, 21,280 Params)</h2>
+<p>All measurements below come verbatim from executing <code>notebooks/rl/reinforce_pp_rloo_tutorial.ipynb</code> on <strong>CPU</strong> (Central Processing Unit) with <code>seed=42</code>.</p>
+<h3>Gradient Variance Across 50 Random Trials (<code>+5.0</code> Reward Offset)</h3>
+<table><thead><tr><th>Method</th><th>Gradient Variance</th><th>Mean Grad Norm</th></tr></thead><tbody>
+<tr><td>Raw REINFORCE (no baseline)</td><td><code>43.8894</code></td><td><code>1.0339</code></td></tr>
+<tr><td><strong>RLOO (<code>G = 4</code>)</strong></td><td><strong><code>3.1498</code></strong></td><td><code>0.2495</code></td></tr>
+<tr><td><strong>REINFORCE++ (global whiten)</strong></td><td><strong><code>0.0298</code></strong></td><td><code>0.0254</code></td></tr>
+</tbody></table>
+<h3>45-Step Training Run on <code>TinySampleLM</code> (Wall Time: <code>1.31s</code> Total)</h3>
+<p>Task: generate length-6 sequences where tokens <code>{12, 13, 14, 15}</code> earn <code>+1.0</code> each on top of a <code>+2.0</code> baseline offset (max reward <code>8.0</code>). All three methods clip gradient norms to <code>&lt;= 1.0</code> identically.</p>
+<table><thead><tr><th>Method</th><th>Init Reward</th><th>Final Reward</th><th>Mean Post-Clip Grad Norm</th></tr></thead><tbody>
+<tr><td>Raw REINFORCE</td><td><code>4.213</code></td><td><code>8.000</code></td><td><code>0.485</code></td></tr>
+<tr><td><strong>RLOO</strong></td><td><code>4.500</code></td><td><strong><code>8.000</code></strong></td><td><strong><code>0.244</code></strong></td></tr>
+<tr><td><strong>REINFORCE++</strong></td><td><code>4.688</code></td><td><strong><code>8.000</code></strong></td><td><strong><code>0.263</code></strong></td></tr>
+</tbody></table>
+<p><img src="../../assets/blog/rl_reinforce_pp_rloo_animation.gif" alt="RLOO Baseline Subtraction &amp; Policy Gradient Convergence" loading="lazy"></p>
+<p><em>Looping animation showing RLOO leaving each rollout <code>i</code> out to form <code>b_i</code> (left) alongside live reward convergence of Raw REINFORCE, RLOO, and REINFORCE++ over 45 CPU steps (right).</em></p>
+<p><img src="../../assets/blog/rl_reinforce_pp_rloo_curves.png" alt="Helion CPU Benchmark: Mean Reward and Post-Clip Gradient Norm" loading="lazy"></p>
+<p><em>Notice the right panel: once all rollouts hit max reward <code>8.0</code>, RLOO and REINFORCE++ drop cleanly to <code>0.0</code> gradient norm (only firing when a rollout explores a suboptimal token), while Raw REINFORCE keeps pushing large gradients because raw reward is still <code>+8.0</code>.</em></p>
+<h2 id="interactive-tutorial">Interactive Tutorial</h2>
+<p>Open and run the executed beginner walkthrough: <code>notebooks/rl/reinforce_pp_rloo_tutorial.ipynb</code> (includes ASCII flow diagrams, hand-worked numbers, variance tests, <code>TinySampleLM</code> comparison, and inline animation).</p>
+<h2 id="open-limits-honest-scope">Open Limits &amp; Honest Scope</h2>
+<ul>
+<li>These numbers measure a <strong>21,280-parameter CPU toy LM</strong> (<code>TinySampleLM</code>) to verify math, variance reduction, and API ergonomics — they are <strong>not</strong> full-scale <code>helion_7b</code> <strong>RLHF</strong> (Reinforcement Learning from Human Feedback) benchmarks.</li>
+<li><code>configs/training/rl/helion_7b_reinforce_pp_rloo.yaml</code> is a configuration template requiring a pretrained/SFT checkpoint via <code>init_from</code> before launching a real GPU post-training run.</li>
+<li>Online rollout generation, vLLM/KV-cache serving, and reward-model training are intentionally out of scope for this PR.</li>
+<li><strong>Unbiasedness caveat:</strong> RLOO is strictly unbiased when <code>normalize_by_len=False</code> (default); enabling <code>normalize_by_len=True</code> is provided purely for length-bias ablations.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../race_engineering_cloud_launcher/">← Running Helion Training on Race Engineering GPU </a><a href="../rolling_token_cache_and_pico_tokens/">Bounded Rolling Token Cache &amp; Pi-Co (512M) Token →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
