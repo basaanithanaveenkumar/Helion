@@ -7,6 +7,7 @@ from helion.metrics.diagnostics.domain_mix import DomainMix
 from helion.metrics.diagnostics.expected_loop_depth import ExpectedLoopDepth
 from helion.metrics.diagnostics.expert_load import ExpertLoad
 from helion.metrics.diagnostics.gradient_norm import GradientNorm
+from helion.metrics.diagnostics.gspo_telemetry_metric import GspoTelemetryMetric
 from helion.metrics.diagnostics.learning_rate import LearningRate
 from helion.metrics.diagnostics.loop_depth_loss_weight_metric import LoopDepthLossWeightMetric
 from helion.metrics.diagnostics.loss_spike import LossSpike
@@ -24,6 +25,7 @@ __all__ = [
     "ExpectedLoopDepth",
     "ExpertLoad",
     "GradientNorm",
+    "GspoTelemetryMetric",
     "LearningRate",
     "LoopDepthLossWeightMetric",
     "LossSpike",
