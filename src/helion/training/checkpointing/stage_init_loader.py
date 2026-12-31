@@ -1,5 +1,6 @@
 """Fresh-pod Stage 1 -> Stage 2 checkpoint seeding and dataloader restoration helpers."""
 
+import pickle
 import shutil
 from pathlib import Path
 from typing import Any
@@ -34,12 +35,25 @@ class StageInitLoader:
         if not source_path:
             logger.warning("init_from_hf_path is empty; skipping HF init pull.")
             return None
+        init_dir = Path(output_dir) / _INIT_DIRNAME
+        existing_ckpt = init_dir / "latest.pt"
+        if existing_ckpt.is_file():
+            logger.info(
+                "Reusing already-downloaded Stage 1 init checkpoint at '{}'.",
+                existing_ckpt,
+            )
+            return existing_ckpt
         try:
             from huggingface_hub import HfApi, snapshot_download
 
             api = HfApi()
             prefix = f"{source_path}/"
             remote_ckpt = f"{prefix}latest.pt"
+            logger.info(
+                "Checking Stage 1 init checkpoint at {}/{}...",
+                hf_sync.repo_id,
+                remote_ckpt,
+            )
             exists = (
                 api.file_exists(hf_sync.repo_id, remote_ckpt, repo_type="model")
                 if hasattr(api, "file_exists")
@@ -50,15 +64,21 @@ class StageInitLoader:
             )
             if not exists:
                 logger.warning(
-                    "No remote seed checkpoint found at {}/{}; starting fresh.",
+                    "No remote seed checkpoint found at {}/{}.",
                     hf_sync.repo_id,
                     remote_ckpt,
                 )
                 return None
 
-            init_dir = Path(output_dir) / _INIT_DIRNAME
             init_dir.mkdir(parents=True, exist_ok=True)
             allow = [f"{prefix}{pat}" for pat in _INIT_PULL_PATTERNS]
+            logger.info(
+                "Downloading Stage 1 init checkpoint from {}/{} "
+                "(latest.pt, dataloader_state.json) into {}...",
+                hf_sync.repo_id,
+                source_path,
+                init_dir,
+            )
             snapshot_download(
                 repo_id=hf_sync.repo_id,
                 repo_type="model",
@@ -82,7 +102,7 @@ class StageInitLoader:
                 return ckpt_path
         except Exception as exc:
             logger.warning(
-                "HF init pull failed for {}/{}: {} (continuing without Stage 1 init).",
+                "HF init pull failed for {}/{}: {}.",
                 hf_sync.repo_id,
                 source_path,
                 exc,
@@ -102,7 +122,10 @@ class StageInitLoader:
         if not ckpt_path.is_file():
             return None
         try:
-            payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            try:
+                payload = torch.load(ckpt_path, map_location="cpu", weights_only=True, mmap=True)
+            except (pickle.UnpicklingError, RuntimeError, TypeError):
+                payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         except Exception as exc:
             logger.warning("Failed to read embedded loader state from '{}': {}", ckpt_path, exc)
             return None
@@ -130,7 +153,7 @@ class StageInitLoader:
             wrapped
         )
         logger.info(
-            "Seeded rolling cache '{}' with Stage 1 producer_state from '{}'.",
+            "Seeded rolling cache '{}' with checkpoint producer_state from '{}'.",
             cache_dir,
             init_path,
         )

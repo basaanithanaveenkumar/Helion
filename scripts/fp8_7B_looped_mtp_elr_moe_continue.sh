@@ -60,7 +60,7 @@ if [[ "${SKIP_DEPS:-0}" != "1" ]]; then
             uv pip install --no-cache "flash-attn-4[cu13]" || log "WARNING: FA4 install failed; falling back to PyTorch SDPA."
           else
             log "Installing flash-attn-4>=4.0.0b1..."
-            uv pip install --no-build-isolation "flash-attn-4>=4.0.0b1" || log "WARNING: FA4 install failed; falling back to PyTorch SDPA."
+            (uv pip install packaging wheel setuptools ninja && uv pip install --no-build-isolation "flash-attn-4>=4.0.0b1") || log "WARNING: FA4 install failed; falling back to PyTorch SDPA."
           fi
         fi
         ;;
@@ -84,8 +84,17 @@ if [[ "${SKIP_DEPS:-0}" != "1" ]]; then
   fi
 fi
 
-# Verify required FP8 runtime imports before launching training.
-uv run --no-sync python -c "import torch, torchao; from torchao.float8 import Float8LinearConfig; print('Runtime OK:', torch.__version__, 'CUDA:', torch.version.cuda, 'torchao:', torchao.__version__)"
+# Verify required FP8 runtime imports (and soft-check MXFP8 availability) before launching training.
+uv run --no-sync python -c "
+import torch, torchao
+from torchao.float8 import Float8LinearConfig
+try:
+    from torchao.prototype.mx_formats import MXLinearConfig
+    mx_status = 'available'
+except Exception as exc:
+    mx_status = f'unavailable ({exc}; will fall back to dynamic rowwise FP8)'
+print('Runtime OK:', torch.__version__, 'CUDA:', torch.version.cuda, 'torchao:', torchao.__version__, 'MXLinearConfig:', mx_status)
+"
 
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 log "Stage 1 HF seed (untouched): basaanithanaveenkumar/helion/helion_7b_dense_looped_k1_8_fp8_rtx6000"

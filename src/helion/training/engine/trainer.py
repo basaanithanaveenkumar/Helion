@@ -99,7 +99,11 @@ class Trainer:
             if config.use_compile and not config.torch_titan_fp8.regional_compile:
                 ModelPreparer._apply_compile(self.model)
         self.train_loader, self.val_loader = train_loader, val_loader
-        self.domain_names = domain_names or self._infer_domain_names(train_loader)
+        self.domain_names = (
+            domain_names
+            or self._infer_domain_names(train_loader)
+            or (self._infer_domain_names(val_loader) if val_loader is not None else {})
+        )
         self.total_steps = self._resolve_total_steps(config, train_loader)
         self._stop_on_stream_eof = config.num_epochs is not None and not hasattr(
             train_loader, "__len__"
@@ -187,7 +191,7 @@ class Trainer:
     def _init_from_checkpoint(self, init_path: str | Path) -> None:
         """Partially load matching weights from ``init_path`` and arm new-param warmup."""
         report = PartialCheckpointLoader.load_from_file(
-            self.model, init_path, map_location=str(self.device)
+            self.model, init_path, map_location="cpu"
         )
         self._checkpoint_load_summary = {"mode": "init_from", "path": str(init_path), **report}
         unmatched = PartialCheckpointLoader.unmatched_parameter_names(self.model, report)
@@ -213,25 +217,32 @@ class Trainer:
             )
 
     def _restore(self, resume_path: str | Path) -> int:
-        ckpt = self.ckpt_manager.load(resume_path, map_location=str(self.device))
+        ckpt = self.ckpt_manager.load(resume_path, map_location="cpu")
         self.model.load_state_dict(ckpt["model"])
         self.optimizer.load_state_dict(ckpt["optimizer"])
         if "scheduler" in ckpt:
             self.scheduler.load_state_dict(ckpt["scheduler"])
         ckpt_step = int(ckpt.get("step", 0))
         sidecar = self.dataloader_state_store.load()
-        if sidecar is not None and int(sidecar.get("latest_step", -1)) == ckpt_step:
-            self.train_loader.load_state_dict(
-                self.dataloader_state_store.to_loader_state(sidecar)
-            )
-            logger.info(
-                "Restored dataloader state from sidecar '{}' (latest_step={}, loader_step={}).",
-                self.dataloader_state_store.path,
-                ckpt_step,
-                sidecar.get("loader_step", 0),
-            )
-        elif "loader" in ckpt:
-            self.train_loader.load_state_dict(ckpt["loader"])
+        use_sidecar = sidecar is not None and int(sidecar.get("latest_step", -1)) == ckpt_step
+        loader_state = (
+            dict(self.dataloader_state_store.to_loader_state(sidecar))
+            if use_sidecar and sidecar is not None
+            else (dict(ckpt["loader"]) if "loader" in ckpt else None)
+        )
+        if loader_state is not None:
+            if getattr(self.train_loader, "_helion_rebased_fresh_cache", False):
+                loader_state["step"] = 0
+                logger.info(
+                    "Rebased resumed loader cursor to step=0 for freshly seeded rolling cache."
+                )
+            self.train_loader.load_state_dict(loader_state)
+            if use_sidecar and sidecar is not None:
+                step_val = loader_state.get("step", sidecar.get("loader_step", 0))
+                logger.info(
+                    "Restored dataloader state from sidecar '{}' (latest_step={}, loader_step={}).",
+                    self.dataloader_state_store.path, ckpt_step, step_val,
+                )
         if self.progressive_scheduler is not None and "progressive_scheduler" in ckpt:
             self.progressive_scheduler.load_state_dict(ckpt["progressive_scheduler"])
         if "new_param_warmup" in ckpt:
@@ -239,12 +250,9 @@ class Trainer:
             self.new_param_warmup.load_state_dict(ckpt["new_param_warmup"])
         RngState.restore(ckpt.get("rng"))
         self._checkpoint_load_summary = {
-            "mode": "resume_from",
-            "path": str(resume_path),
+            "mode": "resume_from", "path": str(resume_path),
             "matched": sorted(self.model.state_dict().keys()),
-            "missing": [],
-            "shape_mismatch": [],
-            "unexpected": [],
+            "missing": [], "shape_mismatch": [], "unexpected": [],
         }
         return ckpt_step
 

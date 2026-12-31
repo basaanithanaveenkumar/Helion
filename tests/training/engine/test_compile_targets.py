@@ -155,3 +155,71 @@ def test_compile_leaves_elr_preserves_state_dict_and_avoids_recompile_limit_warn
 
     recompile_warnings = [w for w in caught if "recompile_limit" in str(w.message)]
     assert recompile_warnings == []
+
+
+def test_compile_leaves_passes_dynamic_true_only_for_routed_experts() -> None:
+    """Spec 2.10: compile_leaves calls compile(dynamic=True) only on '.routed_experts.' leaves."""
+    from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
+
+    class _MixModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.dense_ffn = SwiGLU(16, 32, use_fused_projections=True)
+            self.moe = DeepSeekMoE(
+                model_dim=16,
+                expert_hidden_dim=20,
+                num_routed_experts=2,
+                top_k=1,
+                num_shared_experts=1,
+            )
+
+    model = _MixModel()
+    recorded: dict[str, dict[str, object]] = {}
+    for fqn, mod in CompileTargets.find_leaves(model):
+
+        def _make_recorder(name: str) -> object:
+            def _record(**kwargs: object) -> None:
+                recorded[name] = dict(kwargs)
+
+            return _record
+
+        mod.compile = _make_recorder(fqn)  # type: ignore[method-assign]
+
+    count = CompileTargets.compile_leaves(model)
+    assert count == len(recorded)
+    assert "dense_ffn" in recorded
+    assert recorded["dense_ffn"].get("dynamic") is not True
+    routed_keys = [k for k in recorded if ".routed_experts." in k]
+    assert len(routed_keys) == 2
+    for key in routed_keys:
+        assert recorded[key].get("dynamic") is True, key
+
+
+def test_compile_leaves_root_deepseek_moe_sets_dynamic_only_on_routed_experts() -> None:
+    """Spec 2.11: root DeepSeekMoE compiles routed_experts.* with dynamic=True, shared static."""
+    from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
+
+    moe = DeepSeekMoE(
+        model_dim=16,
+        expert_hidden_dim=20,
+        num_routed_experts=2,
+        top_k=1,
+        num_shared_experts=1,
+    )
+    recorded: dict[str, dict[str, object]] = {}
+    for fqn, mod in CompileTargets.find_leaves(moe):
+
+        def _make_recorder(name: str) -> object:
+            def _record(**kwargs: object) -> None:
+                recorded[name] = dict(kwargs)
+
+            return _record
+
+        mod.compile = _make_recorder(fqn)  # type: ignore[method-assign]
+
+    count = CompileTargets.compile_leaves(moe)
+    assert count == 3
+    assert set(recorded.keys()) == {"routed_experts.0", "routed_experts.1", "shared_experts.0"}
+    assert recorded["routed_experts.0"] == {"dynamic": True}
+    assert recorded["routed_experts.1"] == {"dynamic": True}
+    assert recorded["shared_experts.0"] == {}

@@ -162,3 +162,15 @@ def test_token_byte_lengths_super_bpe_64k_utf8_exactness() -> None:
         ids = tok.encode(text)
         total_bytes = sum(int(byte_lut[tid]) for tid in ids)
         assert total_bytes == len(text.encode("utf-8")), f"Byte mismatch for {text!r}"
+
+
+def test_eos_id_and_pad_id_properties_match_special_tokens(
+    trained_tokenizer: HelionTokenizer,
+) -> None:
+    """Spec 2.12: eos_id and pad_id properties mirror special_tokens IDs."""
+    assert trained_tokenizer.eos_id == trained_tokenizer.special_tokens.eos_id
+    assert trained_tokenizer.pad_id == trained_tokenizer.special_tokens.pad_id
+    assert trained_tokenizer.eos_id == trained_tokenizer.encode_special("<|endoftext|>")
+    assert trained_tokenizer.pad_id == trained_tokenizer.encode_special("<|pad|>")
+    assert isinstance(trained_tokenizer.eos_id, int)
+    assert isinstance(trained_tokenizer.pad_id, int)

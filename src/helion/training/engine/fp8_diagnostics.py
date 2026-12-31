@@ -111,18 +111,20 @@ class Fp8Diagnostics:
     ) -> tuple[float, float, int, int, float, list[str]]:
         """Return ``(max_abs_w, max_abs_g, nf_w, nf_g, zero_grad_frac, dead_sample)``."""
         max_w = max_g = 0.0
-        nf_w = nf_g = zero_g = with_w = 0
+        nf_w = nf_g = zero_g = with_grad_w = 0
         dead: list[str] = []
         for fqn, mod in modules:
             w = getattr(mod, "weight", None)
             if not isinstance(w, torch.Tensor):
                 continue
-            with_w += 1
             wf = w.detach().float()
             if not bool(torch.isfinite(wf).all().item()):
                 nf_w += 1
             else:
                 max_w = max(max_w, float(wf.abs().max().item()) if wf.numel() else 0.0)
+            if not w.requires_grad:
+                continue
+            with_grad_w += 1
             if w.grad is None:
                 zero_g += 1
                 if len(dead) < 4:
@@ -138,7 +140,7 @@ class Fp8Diagnostics:
                 zero_g += 1
                 if len(dead) < 4:
                     dead.append(fqn)
-        return max_w, max_g, nf_w, nf_g, (zero_g / with_w if with_w > 0 else 0.0), dead
+        return max_w, max_g, nf_w, nf_g, (zero_g / with_grad_w if with_grad_w > 0 else 0.0), dead
 
     def _record_warnings(
         self, step: int, loss: float, grad_norm: float, grad_clip_norm: float,

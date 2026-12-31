@@ -135,3 +135,26 @@ def test_gradient_flow_step0_cond_proj_and_o_norm() -> None:
         assert param.grad is not None and param.grad.abs().sum().item() > 0.0, name
     for name, param in cond.norm.named_parameters():
         assert param.grad is not None and param.grad.abs().sum().item() > 0.0, name
+
+
+def test_eval_no_grad_autocast_cache_does_not_leak_bf16_to_fp32() -> None:
+    """Spec 2.11: eval+no_grad under CPU bf16 autocast then fp32 returns matching dtypes."""
+    torch.manual_seed(31)
+    cond = OffsetConditioner(offset_dim=16, d_cond=8, emb_dim=8)
+    cond.eval()
+
+    with torch.no_grad():
+        with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+            bf16_norm, bf16_cond = cond(0, 4)
+            bf16_norm_2, bf16_cond_2 = cond(0, 4)
+        fp32_norm, fp32_cond = cond(0, 4)
+        fp32_norm_2, fp32_cond_2 = cond(0, 4)
+
+    assert bf16_norm.dtype == torch.bfloat16
+    assert bf16_cond.dtype == torch.bfloat16
+    assert bf16_norm_2 is bf16_norm and bf16_cond_2 is bf16_cond
+    assert fp32_norm.dtype == torch.float32
+    assert fp32_cond.dtype == torch.float32
+    assert fp32_norm is not bf16_norm and fp32_cond is not bf16_cond
+    assert fp32_norm_2 is fp32_norm and fp32_cond_2 is fp32_cond
+    assert len(cond._cache) == 2

@@ -2,12 +2,16 @@
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch import Tensor
 
 from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import BLOCKS
 from helion.nn.layers.feedforward.swiglu import SwiGLU
 from helion.nn.layers.moe.top_k_router import TopKRouter
+
+_FP8_LINEAR_NAMES = ("Float8Linear", "MXLinear")
+_FP8_ROW_ALIGN = 32
 
 
 @BLOCKS.register("deepseek_moe")
@@ -83,6 +87,17 @@ class DeepSeekMoE(nn.Module):
         """Delegate auxiliary-loss-free bias update to the internal ``TopKRouter``."""
         self.router.update_bias(load, rate)
 
+    @staticmethod
+    def _run_routed_expert(expert: nn.Module, expert_in: Tensor) -> Tensor:
+        """Pad dynamic routed token rows to a multiple of 32 for FP8/MXFP8 kernels."""
+        needs_pad = any(type(mod).__name__ in _FP8_LINEAR_NAMES for mod in expert.modules())
+        num_tokens = expert_in.shape[0]
+        pad = (-num_tokens) % _FP8_ROW_ALIGN
+        if needs_pad and pad > 0:
+            padded = F.pad(expert_in, (0, 0, 0, pad))  # (M_pad, D)
+            return expert(padded)[:num_tokens]  # (M, D)
+        return expert(expert_in)  # (M, D)
+
     def _compute_seq_aux_loss(self, router_logits: Tensor, indices: Tensor) -> Tensor:
         """Compute sequence-level auxiliary load-balance loss E * sum_i(f_i * P_i)."""
         probs = torch.softmax(router_logits.float(), dim=-1)  # (B, T, E)
@@ -123,7 +138,7 @@ class DeepSeekMoE(nn.Module):
             if tok_pos.numel() == 0:
                 continue
             expert_in = flat_tokens.index_select(0, tok_pos)  # (M, D)
-            expert_y = expert(expert_in)  # (M, D)
+            expert_y = self._run_routed_expert(expert, expert_in)  # (M, D)
             weight = flat_gates[tok_pos, slot_pos].unsqueeze(-1)  # (M, 1)
             routed_out.index_add_(0, tok_pos, (expert_y * weight).to(dtype=routed_out.dtype))
         output = routed_out.view(batch_size, seq_len, model_dim)  # (B, T, D)

@@ -8,7 +8,7 @@ from torch import Tensor
 
 from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import LAYERS
-from helion.nn.layers.looping.loop_conditioner import _sinusoid
+from helion.nn.layers.looping.loop_conditioner import _autocast_dtype, _sinusoid
 from helion.nn.layers.normalization.rms_norm import RMSNorm
 
 
@@ -62,7 +62,9 @@ class OffsetConditioner(nn.Module):
         self.cond_proj = nn.Linear(offset_dim, d_cond, bias=False)
         # Zero-init so offset_cond starts as an exact no-op added to LoopConditioner output.
         nn.init.zeros_(self.cond_proj.weight)
-        self._cache: dict[tuple[int, int, torch.device, torch.dtype], tuple[Tensor, Tensor]] = {}
+        self._cache: dict[
+            tuple[int, int, torch.device, torch.dtype, torch.dtype | None], tuple[Tensor, Tensor]
+        ] = {}
 
     def clear_cache(self) -> None:
         """Clear cached eval/no_grad offset conditioning tensors."""
@@ -92,7 +94,8 @@ class OffsetConditioner(nn.Module):
         assert isinstance(first_linear, nn.Linear)
         weight = first_linear.weight
         use_cache = not self.training and not torch.is_grad_enabled()
-        cache_key = (offset_idx, num_offsets, weight.device, weight.dtype)
+        ac_dtype = _autocast_dtype(weight.device) if use_cache else None
+        cache_key = (offset_idx, num_offsets, weight.device, weight.dtype, ac_dtype)
         if use_cache and cache_key in self._cache:
             return self._cache[cache_key]
         # Step 3: encode normalized offset position with sinusoidal features.

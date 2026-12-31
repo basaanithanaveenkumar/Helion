@@ -51,8 +51,6 @@ class DeepSeekMtpHead(nn.Module):
     stages: nn.ModuleList | None
     shared_stage: DeepSeekMtpStage | None
     offset_embed: nn.Embedding | OffsetConditioner | None
-    last_aux_loss: Tensor | None
-    last_expert_loads: list[Tensor]
 
     def __init__(
         self, model_dim: int, num_heads: int, num_kv_heads: int, ffn_hidden_dim: int,
@@ -80,17 +78,19 @@ class DeepSeekMtpHead(nn.Module):
         self.offset_dim, self.offset_emb_dim, self.d_cond, self.low_rank = offset_dim, offset_emb_dim, d_cond, low_rank  # noqa: E501
         self.entry_shift, self.loop1_scale = bool(entry_shift), float(loop1_scale)
         self.loop_counts = _resolve_loop_counts(num_offsets, self.share_weights, loop_counts)
-        self.last_aux_loss, self.last_expert_loads = None, []
+        self.last_aux_loss: Tensor | None = None
+        self.last_expert_loads: list[Tensor] = []
         stage_kw: dict[str, Any] = dict(
             model_dim=model_dim, num_heads=num_heads, num_kv_heads=num_kv_heads,
-            ffn_hidden_dim=ffn_hidden_dim, num_layers=num_layers_per_stage,
-            use_qk_norm=use_qk_norm, use_rope=use_rope, max_seq_len=max_seq_len,
-            rope_base=rope_base, norm_eps=norm_eps, dropout=dropout, use_bias=use_bias,
+            ffn_hidden_dim=ffn_hidden_dim, num_layers=num_layers_per_stage, dropout=dropout,
+            use_qk_norm=use_qk_norm, use_rope=use_rope, max_seq_len=max_seq_len, rope=rope,
+            rope_base=rope_base, norm_eps=norm_eps, use_bias=use_bias, d_cond=d_cond,
             flash_attention=flash_attention, use_fused_projections=use_fused_projections,
-            rope=rope, use_elr_cond=self.use_elr, d_cond=d_cond, low_rank=low_rank,
-            offset_dim=offset_dim, use_moe=self.use_moe, num_routed_experts=num_routed_experts,
-            num_shared_experts=num_shared_experts, top_k=top_k,
-            expert_hidden_dim=expert_hidden_dim, moe_max_loops=max(self.loop_counts),
+            use_elr_cond=self.use_elr, low_rank=low_rank, offset_dim=offset_dim, top_k=top_k,
+            use_moe=self.use_moe, num_routed_experts=num_routed_experts,
+            num_shared_experts=num_shared_experts, expert_hidden_dim=expert_hidden_dim,
+            moe_max_loops=max(self.loop_counts),
+            use_gradient_checkpointing=self.use_gradient_checkpointing,
         )
         self._init_stages(stage_kw)
         self._init_conditioning()
@@ -108,9 +108,7 @@ class DeepSeekMtpHead(nn.Module):
         self.offset_embed, self.loop_embed = None, None
         if self.share_weights:
             if self.offset_dim > 0:
-                self.offset_embed = OffsetConditioner(
-                    self.offset_dim, self.d_cond, self.offset_emb_dim, self.norm_eps
-                )
+                self.offset_embed = OffsetConditioner(self.offset_dim, self.d_cond, self.offset_emb_dim, self.norm_eps)  # noqa: E501
             else:
                 self.offset_embed = nn.Embedding(self.num_offsets, self.model_dim)
                 nn.init.zeros_(self.offset_embed.weight)
@@ -137,20 +135,24 @@ class DeepSeekMtpHead(nn.Module):
             stage.set_rope(rope)  # type: ignore[operator]
 
     def set_mtp_gradient_checkpointing(self, enabled: bool) -> None:
-        """Enable or disable per-stage activation checkpointing inside this MTP head only."""
-        self.use_gradient_checkpointing = bool(enabled)
+        """Enable or disable activation checkpointing across this MTP head and its stage(s)."""
+        flag = bool(enabled)
+        self.use_gradient_checkpointing = flag
+        targets = (self.shared_stage,) if self.shared_stage is not None else tuple(self.stages or ())  # noqa: E501
+        for stage in targets:
+            if isinstance(stage, DeepSeekMtpStage):
+                stage.use_gradient_checkpointing = flag
 
     def _run_stage(
         self, stage: DeepSeekMtpStage, prev_hidden: Tensor, shifted_embed: Tensor,
         num_loops: int, offset_vec: Tensor | None, offset_cond: Tensor | None, stage_idx: int,
     ) -> Tensor | tuple[Tensor, Tensor]:
-        """Run one MTP stage with optional non-reentrant checkpointing preserving MoE aux."""
-        use_ckpt = self.use_gradient_checkpointing and self.training and torch.is_grad_enabled()
+        """Run one stage; checkpoint whole stage only if num_loops == 1 (else per-loop)."""
+        use_ckpt = self.use_gradient_checkpointing and self.training and torch.is_grad_enabled() and num_loops == 1  # noqa: E501
         st_kw: dict[str, Any] = dict(
-            num_loops=num_loops, loop_embed=self.loop_embed,
-            loop_conditioner=self.loop_conditioner, entry_modulation=self.entry_modulation,
-            adaptive_delta=self.adaptive_delta, stage_index=stage_idx,
-            total_stages=self.num_offsets, return_aux=self.use_moe,
+            num_loops=num_loops, loop_embed=self.loop_embed, loop_conditioner=self.loop_conditioner,
+            entry_modulation=self.entry_modulation, adaptive_delta=self.adaptive_delta,
+            stage_index=stage_idx, total_stages=self.num_offsets, return_aux=self.use_moe,
         )
         if use_ckpt:
             def _fn(h: Tensor, e: Tensor, ov: Tensor | None = None, oc: Tensor | None = None) -> Any:  # noqa: E501
@@ -176,19 +178,18 @@ class DeepSeekMtpHead(nn.Module):
                 break
             shifted_embed = _shift_embeddings(token_embeddings, shift)  # (B, T, D)
             stage: DeepSeekMtpStage = self.shared_stage if self.shared_stage is not None else self.stages[stage_idx]  # type: ignore[index,assignment]  # noqa: E501
-            offset_vec: Tensor | None = None
-            offset_cond: Tensor | None = None
             if isinstance(self.offset_embed, OffsetConditioner):
                 offset_vec, offset_cond = self.offset_embed(stage_idx, self.num_offsets)  # (1,1,O),(1,1,C)  # noqa: E501
             elif self.offset_embed is not None:
-                offset_vec = self.offset_embed.weight[stage_idx].view(1, 1, dim)  # (1, 1, D)
+                offset_vec, offset_cond = self.offset_embed.weight[stage_idx].view(1, 1, dim), None  # (1, 1, D)  # noqa: E501
+            else:
+                offset_vec, offset_cond = None, None
             res = self._run_stage(stage, prev_hidden, shifted_embed, self.loop_counts[stage_idx], offset_vec, offset_cond, stage_idx)  # noqa: E501
             cur_hidden, stage_aux = res if isinstance(res, tuple) else (res, None)  # (B, T, D), ()
             if stage_aux is not None:
                 aux_terms.append(stage_aux)
             if self.use_moe and stage.last_expert_loads:
-                if not load_lists:
-                    load_lists = [[] for _ in stage.last_expert_loads]
+                load_lists = load_lists or [[] for _ in stage.last_expert_loads]
                 for i, load_t in enumerate(stage.last_expert_loads):
                     load_lists[i].append(load_t)
             outputs[shift + 1], prev_hidden = cur_hidden, cur_hidden  # (B, T, D)

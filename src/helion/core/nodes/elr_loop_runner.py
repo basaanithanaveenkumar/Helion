@@ -55,6 +55,7 @@ class ElrLoopRunner(nn.Module):
         self.low_rank = low_rank
         self.route_replay = route_replay
         self.truncated_bptt_steps = truncated_bptt_steps
+        self._diagnostics: Any = None
         self._block_is_staged = SegmentCheckpointer.can_checkpoint(block)
         self._moe_modules: list[Any] = [
             m for m in block.modules() if hasattr(m, "set_route_replay")
@@ -262,7 +263,10 @@ class ElrLoopRunner(nn.Module):
                     )
                     if r_mode == "record":
                         recorded = self._snapshot_routes()
+                prev_state = state  # (B, T, D)
                 state = self.adaptive_delta(state, candidate, s_tilde, c_i, loop_idx=loop_idx)  # (B, T, D)  # noqa: E501
+                if self._diagnostics is not None:
+                    self._diagnostics.record_loop_state(state, prev_state)
                 if self.training and tbptt is not None and loop_idx <= k - tbptt:
                     state = state.detach()  # (B, T, D)
                 last_cond = c_i

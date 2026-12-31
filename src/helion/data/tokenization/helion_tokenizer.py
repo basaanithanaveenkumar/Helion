@@ -39,6 +39,16 @@ class HelionTokenizer:
         """Return total vocabulary size including the 256 special/reserved slots."""
         return self.special_tokens.vocab_size
 
+    @property
+    def eos_id(self) -> int:
+        """Return the ID of ``<|endoftext|>``."""
+        return self.special_tokens.eos_id
+
+    @property
+    def pad_id(self) -> int:
+        """Return the ID of ``<|pad|>``."""
+        return self.special_tokens.pad_id
+
     def encode(self, text: str, allow_special: bool = False) -> list[int]:
         """Encode ``text``. When ``allow_special=False``, literal special strings stay ordinary."""
         with self._lock:

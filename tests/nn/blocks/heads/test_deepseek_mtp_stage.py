@@ -447,3 +447,41 @@ def test_elr_offset_cond_and_moe_return_aux() -> None:
     )
     assert isinstance(plain_out, torch.Tensor)
     torch.testing.assert_close(plain_out, out_zero, atol=1e-6, rtol=1e-6)
+
+
+def test_stage_clears_layer_last_seq_aux_loss_while_aux_retains_grads() -> None:
+    """Spec 2.10: stage clears layer.last_seq_aux_loss after forward; aux still backprops."""
+    torch.manual_seed(47)
+    stage = DeepSeekMtpStage(
+        model_dim=32,
+        num_heads=4,
+        num_kv_heads=2,
+        ffn_hidden_dim=64,
+        num_layers=2,
+        max_seq_len=64,
+        flash_attention="off",
+        offset_dim=12,
+        use_moe=True,
+        num_routed_experts=4,
+        num_shared_experts=1,
+        top_k=2,
+        expert_hidden_dim=16,
+        moe_max_loops=2,
+    )
+    prev_h = torch.randn(2, 6, 32)
+    shifted = torch.randn(2, 6, 32)
+    offset_vec = torch.randn(1, 1, 12)
+
+    out, aux = stage(prev_h, shifted, num_loops=2, offset_vec=offset_vec, return_aux=True)
+    for layer in stage.layers:
+        assert layer.last_seq_aux_loss is None  # type: ignore[union-attr]
+
+    (out.sum() + aux).backward()
+    for layer in stage.layers:
+        ffn = layer.ffn  # type: ignore[union-attr]
+        assert ffn.router.gate.weight.grad is not None
+        assert ffn.router.gate.weight.grad.abs().sum().item() > 0.0
+        assert any(
+            p.grad is not None and p.grad.abs().sum().item() > 0.0
+            for p in ffn.routed_experts.parameters()
+        )

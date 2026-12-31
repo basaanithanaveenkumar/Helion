@@ -120,6 +120,8 @@ class TrainConfig(StrictModel):
         """Require a stop criterion and validate resume/init/loop-choice invariants."""
         if not math.isfinite(self.mtp_loss_coeff):
             raise ValueError(f"mtp_loss_coeff must be finite, got {self.mtp_loss_coeff!r}.")
+        if self.mtp is not None and self.seq_len < 2:
+            raise ValueError(f"seq_len must be >= 2 when mtp is enabled, got {self.seq_len}.")
         if self.max_steps is None and self.num_epochs is None:
             raise ValueError("At least one of max_steps or num_epochs must be set.")
         if self.init_from is not None and self.resume_from is not None:
