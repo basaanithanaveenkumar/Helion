@@ -8,6 +8,7 @@ from helion.data.preprocessing.canonical_sample_validator import (
     IM_START,
     CanonicalSampleValidator,
 )
+from helion.data.preprocessing.prompt_template_registry import PromptTemplateRegistry
 
 _PROMPT_KEYS = ("prompt", "instruction", "question", "problem", "input", "adversarial", "vanilla")
 _RESPONSE_KEYS = ("response", "completion", "output", "answer", "solution")
@@ -25,13 +26,26 @@ class ChatMessageFormatter:
         default_format: str = "auto",
         validate: bool = True,
         validator: CanonicalSampleValidator | None = None,
+        prompt_template: str | None = None,
+        domain: str = "english",
+        has_thinking: bool = False,
+        template_registry: PromptTemplateRegistry | None = None,
     ) -> None:
-        """Configure turn delimiters, schema mode, and canonical SFT validation."""
+        """Configure turn delimiters, schema mode, validation, and optional prompt template."""
         self.start_token = start_token
         self.end_token = end_token
         self.default_format = default_format
         self.validate = validate
         self.validator = validator if validator is not None else CanonicalSampleValidator()
+        self.prompt_template = prompt_template
+        self.domain = domain
+        self.has_thinking = has_thinking
+        if template_registry is not None:
+            self.template_registry: PromptTemplateRegistry | None = template_registry
+        elif prompt_template is not None:
+            self.template_registry = PromptTemplateRegistry.from_yaml()
+        else:
+            self.template_registry = None
 
     def format_turn(self, role: str, content: str) -> str:
         """Render one canonical role/content turn with sentinel delimiters."""
@@ -70,6 +84,17 @@ class ChatMessageFormatter:
             turns.append({"role": "assistant", "content": "\n".join(assistant_parts)})
         return turns
 
+    def _maybe_prepend_system(self, messages: list[dict[str, str]]) -> list[dict[str, str]]:
+        """Prepend default system prompt when configured and missing from ``messages``."""
+        if not messages or self.prompt_template is None or self.template_registry is None:
+            return messages
+        return self.template_registry.ensure_system_prompt(
+            messages,
+            self.prompt_template,
+            domain=self.domain,
+            has_thinking=self.has_thinking,
+        )
+
     def extract_messages(
         self,
         record: dict[str, Any],
@@ -79,17 +104,22 @@ class ChatMessageFormatter:
         """Extract canonical ``[{role, content}]`` turns shared with ``SftLossMask``."""
         fmt = (message_format or self.default_format).lower()
         if fmt == "messages" or (fmt == "auto" and isinstance(record.get("messages"), list)):
-            return self.validator.normalize_messages(record.get("messages"))
+            turns = self.validator.normalize_messages(record.get("messages"))
+            return self._maybe_prepend_system(turns)
         if fmt == "conversations" or (
             fmt == "auto" and isinstance(record.get("conversations"), list)
         ):
-            return self.validator.normalize_messages(record.get("conversations"))
+            turns = self.validator.normalize_messages(record.get("conversations"))
+            return self._maybe_prepend_system(turns)
         if fmt == "prompt_response":
-            return self._extract_prompt_response(record)
+            turns = self._extract_prompt_response(record)
+            return self._maybe_prepend_system(turns)
         if fmt == "auto":
             if isinstance(text_field, str) and isinstance(record.get(text_field), list):
-                return self.validator.normalize_messages(record[text_field])
-            return self._extract_prompt_response(record)
+                turns = self.validator.normalize_messages(record[text_field])
+                return self._maybe_prepend_system(turns)
+            turns = self._extract_prompt_response(record)
+            return self._maybe_prepend_system(turns)
         return []
 
     def format_record(

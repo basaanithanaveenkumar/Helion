@@ -40,6 +40,7 @@ class DatasetSpec(StrictModel):
     sft_category: str | None = None
     has_thinking: bool = False
     message_format: MessageFormat = "text"
+    prompt_template: str | None = None
     filters: dict[str, Any] = {}
     path: str | None = None
     rl_category: RlCategory | None = None

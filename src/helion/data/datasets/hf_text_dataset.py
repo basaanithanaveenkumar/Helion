@@ -33,7 +33,7 @@ class HfTextDataset:
         "name", "hf_repo", "license", "domain", "subset", "data_dir", "split",
         "text_field", "builder", "data_files", "requires_hf_token", "license_field",
         "requires_attribution", "enabled", "compliance_tier", "sft_category",
-        "has_thinking", "message_format", "filters",
+        "has_thinking", "message_format", "prompt_template", "filters",
     })
     spec: DatasetSpec
     policy: LicensePolicy
@@ -60,6 +60,7 @@ class HfTextDataset:
         message_format: Literal[
             "text", "messages", "conversations", "prompt_response", "auto"
         ] = "text",
+        prompt_template: str | None = None,
         filters: dict[str, Any] | None = None,
         policy: LicensePolicy | None = None,
         max_bytes: int | None = None,
@@ -73,7 +74,8 @@ class HfTextDataset:
             requires_hf_token=requires_hf_token, domain=domain, license=license,
             license_field=license_field, requires_attribution=requires_attribution,
             enabled=enabled, compliance_tier=compliance_tier, sft_category=sft_category,
-            has_thinking=has_thinking, message_format=message_format, filters=dict(filters or {}),
+            has_thinking=has_thinking, message_format=message_format,
+            prompt_template=prompt_template, filters=dict(filters or {}),
         )
         self._validate_spec()
         if skip_rows < 0:
@@ -91,7 +93,13 @@ class HfTextDataset:
         max_rep = self.spec.filters.get("max_ngram_repeats")
         self._ngram_filter = RepeatedNgramFilter(max_repeats=int(max_rep)) if max_rep else None
         self._chat_formatter = (
-            ChatMessageFormatter() if self.spec.message_format != "text" else None
+            ChatMessageFormatter(
+                prompt_template=self.spec.prompt_template,
+                domain=self.spec.domain,
+                has_thinking=self.spec.has_thinking,
+            )
+            if self.spec.message_format != "text"
+            else None
         )
 
     def _validate_spec(self) -> None:
