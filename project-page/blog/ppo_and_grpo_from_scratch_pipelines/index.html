@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Online RL Pipelines from Scratch in Pure PyTorch: PPO and GRPO · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/ppo_and_grpo_from_scratch_pipelines.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Online RL Pipelines from Scratch in Pure PyTorch: PPO and GRPO</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Online RL Pipelines from Scratch in Pure PyTorch: PPO and GRPO" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#starting-from-scratch-tiny-worked-examples">Starting from Scratch: Tiny Worked Examples</a></li><li><a href="#architecture-module-map">Architecture &amp; Module Map</a></li><li><a href="#verification-honest-limits">Verification &amp; Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Supervised Fine-Tuning (<strong>SFT</strong>) teaches a language model to imitate human or teacher responses token by token, but imitation alone cannot reward getting the <em>final answer</em> right when many reasoning paths are valid. Online <strong>Reinforcement Learning</strong> (<strong>RL</strong>) solves this by letting the model generate its own answers (rollouts), scoring them with a reward function, and nudging probabilities toward higher-reward trajectories.</p>
+<p>Most open-source stacks rely on heavy wrappers like <code>trl</code>, <code>transformers</code>, or <code>peft</code>, which hide causal shifts, clipping rules, and memory layout — and cannot run Helion&#x27;s looped <code>k=1..8</code> <strong>ELR</strong> / <strong>MoE</strong> <code>GraphModule</code> natively.</p>
+<h2 id="what">What</h2>
+<p>We built <strong>two complete, pure-PyTorch online RL pipelines</strong> — <strong>PPO</strong> (Proximal Policy Optimization with a learned critic + <strong>GAE</strong>) and <strong>GRPO</strong> (Group Relative Policy Optimization, extending Helion&#x27;s existing <code>GrpoLoss</code> / <code>GrpoConfig</code> / <code>RlvrStep</code>) — with step-by-step, one-operation-per-line code and tensor shape comments on every line:</p>
+<ul>
+<li><strong>12 modular pure-PyTorch files</strong> (<code>36–170</code> lines each, 1 class/file, <code>0</code> <code>trl</code>/<code>transformers</code> dependencies).</li>
+<li><strong>Shared <code>RolloutSampler</code>:</strong> pure-PyTorch autoregressive sampling (<code>temperature</code>, <code>top_p</code>, <code>stop_token_ids</code>), returning exact causally shifted <code>response_mask</code> and <code>old_log_probs</code>.</li>
+<li><strong>PPO Actor-Critic (<code>helion-ppo</code>):</strong> <code>ValueHead</code>, reverse-time <code>compute_gae</code>, clipped policy + value losses, entropy bonus, Schulman k3 KL penalty, <code>PpoMetrics</code>, <code>PpoStep</code>, <code>PpoRunner</code>.</li>
+<li><strong>GRPO Critic-Free (<code>helion-grpo</code>):</strong> extends <code>GrpoConfig</code> backward-compatibly and wraps <code>RlvrStep</code> with group rollouts (<code>G</code> completions/prompt), <code>ExactMatchReward</code>, frozen $\pi_{\text{ref}}$, <code>GrpoMetrics</code>, and <code>GrpoRunner</code>.</li>
+<li><strong>Commercial-clean defaults:</strong> both <code>configs/training/ppo/</code> and <code>configs/training/grpo/</code> default to <code>configs/data/mixes/rlvr_commercial_clean.yaml</code> (<code>allow_teacher_tos: false</code>).</li>
+</ul>
+<p><img src="../../assets/blog/ppo_and_grpo_from_scratch_diagram.jpg" alt="Helion Online RL Pipelines: PPO vs GRPO" loading="lazy"></p>
+<p><em>Figure 1 — Helion&#x27;s two pure-PyTorch online RL pipelines side-by-side. Notice how PPO trains a learned <code>ValueHead</code> critic to compute per-token GAE advantages, whereas GRPO drops the critic completely and normalizes outcome rewards across a group of <code>G</code> completions per prompt.</em></p>
+<hr>
+<h2 id="starting-from-scratch-tiny-worked-examples">Starting from Scratch: Tiny Worked Examples</h2>
+<h3>1. PPO + GAE (Generalized Advantage Estimation)</h3>
+<p>Suppose the critic predicts token values $V_0 = 0.2, V_1 = 0.5$ over a 2-token response, and the model receives reward $r_0 = 0.0, r_1 = 1.0$ (only at the final token), with $\gamma = 1.0$ and $\lambda = 0.95$:</p>
+<ul>
+<li><strong>At $t = 1$ (last token):</strong></li>
+</ul>
+<p>$$\delta_1 = r_1 + 0 - V_1 = 1.0 - 0.5 = +0.5 \implies A_1 = +0.5$$</p>
+<ul>
+<li><strong>At $t = 0$ (earlier token):</strong></li>
+</ul>
+<p>$$\delta_0 = r_0 + \gamma V_1 - V_0 = 0.0 + 0.5 - 0.2 = +0.3$$</p>
+<p>$$A_0 = \delta_0 + \gamma \lambda A_1 = 0.3 + 0.95(0.5) = +0.775$$</p>
+<ul>
+<li><strong>Critic targets:</strong> <code>returns = A + V</code> → <code>[0.975, 1.0]</code>.</li>
+</ul>
+<p>PPO then optimizes the <strong>clipped surrogate</strong> $-\min(r_t A_t, \text{clip}(r_t, 1-\varepsilon, 1+\varepsilon) A_t)$, where $r_t = \exp(\log \pi_\theta - \log \pi_{\text{old}})$, plus a clipped value loss so neither the actor nor the critic jumps too far in one step.</p>
+<h3>2. GRPO (Group Relative Policy Optimization)</h3>
+<p>Instead of training a critic network (which nearly doubles optimizer/activation memory), GRPO generates $G$ completions for the <strong>same</strong> prompt (e.g., $G = 4$) and scores them with a verifier (<code>ExactMatchReward</code>):</p>
+<ul>
+<li>Rewards: $r = [1.0, 0.0, 1.0, 0.0]$</li>
+<li>Group mean: $\bar{r} = 0.5$, std: $\sigma = 0.5$</li>
+<li>Group-relative advantages: $A_i = (r_i - \bar{r}) / (\sigma + \varepsilon) = [+1.0, -1.0, +1.0, -1.0]$</li>
+</ul>
+<p>Correct completions are pushed up; incorrect completions are pushed down — with <strong>zero critic parameters</strong>.</p>
+<hr>
+<h2 id="architecture-module-map">Architecture &amp; Module Map</h2>
+<table><thead><tr><th>Component</th><th>Path</th><th>Lines</th><th>Role</th></tr></thead><tbody>
+<tr><td><code>ValueHead</code></td><td><code>src/helion/nn/blocks/heads/value_head.py</code></td><td>36</td><td><code>@BLOCKS.register(&quot;value_head&quot;)</code>, <code>(B, T, D) → (B, T)</code></td></tr>
+<tr><td><code>RolloutSampler</code></td><td><code>src/helion/rl/policies/rollout_sampler.py</code></td><td>170</td><td>Autoregressive sampler + causal log-prob helper</td></tr>
+<tr><td><code>PpoConfig</code></td><td><code>src/helion/rl/config/ppo_config.py</code></td><td>61</td><td>Strict YAML config (<code>_StrictSafeLoader</code>)</td></tr>
+<tr><td><code>GrpoConfig</code></td><td><code>src/helion/rl/config/grpo_config.py</code></td><td>80</td><td>Backward-compatible optional pipeline fields + <code>from_yaml</code></td></tr>
+<tr><td><code>PpoLoss</code></td><td><code>src/helion/losses/objectives/ppo_loss.py</code></td><td>152</td><td><code>@LOSSES.register(&quot;ppo_loss&quot;)</code>, GAE + clip + value + KL</td></tr>
+<tr><td><code>PpoMetrics</code></td><td><code>src/helion/metrics/quality/ppo_metrics.py</code></td><td>52</td><td><code>@METRICS.register(&quot;ppo_metrics&quot;)</code>, 7 <code>ppo/*</code> scalars</td></tr>
+<tr><td><code>GrpoMetrics</code></td><td><code>src/helion/metrics/quality/grpo_metrics.py</code></td><td>50</td><td><code>@METRICS.register(&quot;grpo_metrics&quot;)</code>, 5 <code>grpo/*</code> scalars</td></tr>
+<tr><td><code>PpoStep</code></td><td><code>src/helion/rl/pipelines/ppo_step.py</code></td><td>166</td><td>Multi-epoch clipped actor-critic update</td></tr>
+<tr><td><code>PpoRunner</code></td><td><code>src/helion/rl/pipelines/ppo_runner.py</code></td><td>161</td><td>Online PPO loop, <code>train.log</code>, TensorBoard, save/resume</td></tr>
+<tr><td><code>GrpoRunner</code></td><td><code>src/helion/rl/pipelines/grpo_runner.py</code></td><td>158</td><td>Online GRPO loop wrapping <code>RlvrStep</code></td></tr>
+<tr><td><code>helion-ppo</code></td><td><code>src/helion/cli/ppo.py</code></td><td>133</td><td>Thin CLI wired to <code>RlStreamMixer</code> + <code>ExceptionHandler</code></td></tr>
+<tr><td><code>helion-grpo</code></td><td><code>src/helion/cli/grpo.py</code></td><td>124</td><td>Thin CLI wired to <code>RlStreamMixer</code> + <code>ExceptionHandler</code></td></tr>
+</tbody></table>
+<hr>
+<h2 id="verification-honest-limits">Verification &amp; Honest Limits</h2>
+<ul>
+<li><strong>Static checks:</strong> <code>ruff check</code> (<code>0</code> errors) and <code>mypy --follow-imports=silent</code> across all 12 files (<code>0</code> errors).</li>
+<li><strong>Tests:</strong> Verified with Section 10 blind tests (<code>tests/nn/blocks/heads/test_value_head.py</code>, <code>test_ppo_loss.py</code>, <code>test_ppo_metrics.py</code>, <code>test_grpo_metrics.py</code>, <code>test_rollout_sampler.py</code>, <code>test_ppo_pipeline.py</code>, <code>test_grpo_pipeline.py</code>) and Section 11 independent cold review (<code>NO BLOCKERS/MAJORS</code>).</li>
+<li><strong>Honest Limits:</strong></li>
+</ul>
+<ol>
+<li>Verified offline on CPU with deterministic small causal LMs — <strong>no live 7B GPU RLVR rollout run yet</strong>.</li>
+<li><code>RolloutSampler</code> recomputes full-sequence logits per generated token (no KV-cache yet); ideal for offline tests and short rollouts, with KV-cache decoding as a natural future speedup.</li>
+<li><code>tests/training/engine/test_hf_run_syncer.py::test_push_once_spawns_separate_cpu_subprocess</code> is a pre-existing failure on <code>origin/main</code> (<code>5d19f21</code>) left untouched outside scope.</li>
+</ol>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../permissive_data_licensing/">← Permissive Data Licensing, Offline Packing, and </a><a href="../progressive_layer_training/">Progressive Layer-by-Layer Training in Helion →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

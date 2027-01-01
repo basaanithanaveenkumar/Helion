@@ -5,6 +5,7 @@ from helion.nn.blocks.heads.deepseek_mtp_head import DeepSeekMtpHead
 from helion.nn.blocks.heads.deepseek_mtp_layer import DeepSeekMtpLayer
 from helion.nn.blocks.heads.deepseek_mtp_stage import DeepSeekMtpStage
 from helion.nn.blocks.heads.mtp_head import MtpHead
+from helion.nn.blocks.heads.value_head import ValueHead
 
 __all__ = [
     "CausalLmHead",
@@ -12,4 +13,5 @@ __all__ = [
     "DeepSeekMtpLayer",
     "DeepSeekMtpStage",
     "MtpHead",
+    "ValueHead",
 ]
