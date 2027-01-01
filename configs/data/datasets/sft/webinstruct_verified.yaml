@@ -1,0 +1,20 @@
+# SFT Catalog #112 (domain_safety_multilingual, clean): TIGER-Lab/WebInstruct-verified (apache-2.0).
+type: hf_text
+name: sft/webinstruct_verified
+hf_repo: TIGER-Lab/WebInstruct-verified
+subset: null
+split: train
+text_field:
+- question
+- answer
+domain: stem
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: domain_safety_multilingual
+has_thinking: true
+message_format: prompt_response
+filters: {}

@@ -120,6 +120,7 @@ class GraphModule(nn.Module):
             if cfg.get("loop_mode") == "elr":
                 block = self._instantiate_one(cfg, f"{self.node_path}.{name}.block", attach_hooks)
                 runner = ElrLoopRunner.from_node_cfg(block, cfg, loop_n)
+                runner._diagnostics = self.diagnostics
                 self.add_module(name, runner)
                 self.max_loops, self.num_loops = runner.max_loops, runner.num_loops
                 active_elr = (runner.model_dim, runner.d_cond, runner.low_rank)
@@ -153,6 +154,15 @@ class GraphModule(nn.Module):
         for mod in self.modules():
             if hasattr(mod, "set_mtp_gradient_checkpointing"):
                 mod.set_mtp_gradient_checkpointing(bool(enabled))  # type: ignore[operator]
+
+    @property
+    def collect_diagnostics(self) -> bool:
+        """Whether forward collects fp32 activation and attention diagnostics."""
+        return self.diagnostics.collect_diagnostics
+
+    @collect_diagnostics.setter
+    def collect_diagnostics(self, enabled: bool) -> None:
+        self.diagnostics.collect_diagnostics = bool(enabled)
 
     def detach_port_hooks(self) -> int:
         """Remove all attached PortValidator forward pre/post hooks across nested graphs."""
@@ -189,8 +199,22 @@ class GraphModule(nn.Module):
             kwargs = {**kwargs, "cond": cond}
         if use_ckpt and self.training and torch.is_grad_enabled() and kwargs:
             keys, vals = tuple(kwargs.keys()), tuple(kwargs[k] for k in kwargs)
-            raw = checkpoint(lambda *vs, m=mod, ks=keys: m(**dict(zip(ks, vs, strict=True))),
-                             *vals, use_reentrant=False)
+            recomputing = [False]
+
+            def _run_ckpt(*vs: Any) -> Any:
+                kw = dict(zip(keys, vs, strict=True))
+                if recomputing[0]:
+                    prev = self.diagnostics.recording
+                    self.diagnostics.recording = False
+                    try:
+                        return mod(**kw)
+                    finally:
+                        self.diagnostics.recording = prev
+                out = mod(**kw)
+                recomputing[0] = True
+                return out
+
+            raw = checkpoint(_run_ckpt, *vals, use_reentrant=False)
         else:
             raw = mod(**kwargs)
         if not isinstance(mod, GraphModule):

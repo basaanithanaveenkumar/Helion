@@ -19,6 +19,14 @@ def _sinusoid(value: float, dim: int, device: torch.device) -> Tensor:
     return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)  # (dim,)
 
 
+def _autocast_dtype(device: torch.device) -> torch.dtype | None:
+    """Return active autocast dtype for ``device``, or ``None`` when autocast is off."""
+    dev_type = device.type
+    if torch.amp.is_autocast_available(dev_type) and torch.is_autocast_enabled(dev_type):
+        return torch.get_autocast_dtype(dev_type)
+    return None
+
+
 @LAYERS.register("loop_conditioner")
 class LoopConditioner(nn.Module):
     """Maps sinusoidal ``(i / k, k / K_max)`` encodings to ``(1, 1, d_cond)``."""
@@ -48,7 +56,9 @@ class LoopConditioner(nn.Module):
             nn.SiLU(),
             nn.Linear(d_cond, d_cond),
         )
-        self._cond_cache: dict[tuple[int, int, int, torch.device, torch.dtype], Tensor] = {}
+        self._cond_cache: dict[
+            tuple[int, int, int, torch.device, torch.dtype, torch.dtype | None], Tensor
+        ] = {}
 
     def clear_cache(self) -> None:
         """Clear cached inference conditioning vectors."""
@@ -74,9 +84,12 @@ class LoopConditioner(nn.Module):
                 f"got loop_idx={loop_idx}, total_loops={total_loops}."
             )
         # Step 1: reuse cached conditioning vector during eval/no_grad inference.
-        weight = self.net[0].weight
+        first_linear = self.net[0]
+        assert isinstance(first_linear, nn.Linear)
+        weight = first_linear.weight
         use_cache = not self.training and not torch.is_grad_enabled()
-        cache_key = (loop_idx, total_loops, k_max, weight.device, weight.dtype)
+        ac_dtype = _autocast_dtype(weight.device) if use_cache else None
+        cache_key = (loop_idx, total_loops, k_max, weight.device, weight.dtype, ac_dtype)
         if use_cache and cache_key in self._cond_cache:
             return self._cond_cache[cache_key]
         # Step 2: encode relative step (i / k) and normalized budget (k / K_max).

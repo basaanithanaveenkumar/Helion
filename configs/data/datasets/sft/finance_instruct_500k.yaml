@@ -1,0 +1,21 @@
+# SFT Catalog #117 (domain_safety_multilingual, clean): Josephgflowers/Finance-Instruct-500k (apache-2.0).
+type: hf_text
+name: sft/finance_instruct_500k
+hf_repo: Josephgflowers/Finance-Instruct-500k
+subset: null
+split: train
+text_field:
+- system
+- user
+- assistant
+domain: finance
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: domain_safety_multilingual
+has_thinking: false
+message_format: prompt_response
+filters: {}

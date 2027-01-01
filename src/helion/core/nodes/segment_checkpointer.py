@@ -105,7 +105,26 @@ class SegmentCheckpointer:
         return steps, last_name, last_primary
 
     @staticmethod
+    def _exec_steps(
+        graph: Any,
+        seg: list[tuple[Any, ...]],
+        h: Tensor,
+        seg_cond: Tensor | None,
+    ) -> Tensor | tuple[Tensor, ...]:
+        captured: list[Tensor] = []
+        cur = h  # (B, T, D)
+        for _name, sub, in_port, primary, extras, _is_coll, keep_prim in seg:
+            raw = graph._call_mod(sub, {in_port: cur}, use_ckpt=False, cond=seg_cond)
+            raw_map = raw if isinstance(raw, Mapping) else {primary: raw}
+            cur = raw_map[primary]  # (B, T, D)
+            captured.extend(raw_map[port] for port in extras)
+            if keep_prim:
+                captured.append(cur)
+        return (cur, *captured) if captured else cur
+
+    @classmethod
     def _run_segment(
+        cls,
         graph: Any,
         seg: list[tuple[Any, ...]],
         hidden: Tensor,
@@ -118,19 +137,21 @@ class SegmentCheckpointer:
             slots.extend((name, port, is_coll) for port in extras)
             if keep_prim:
                 slots.append((name, primary, False))
+        recomputing = [False]
 
         def _exec_seg(h: Tensor, *cond_args: Tensor) -> Tensor | tuple[Tensor, ...]:
             seg_cond = cond_args[0] if cond_args else None
-            captured: list[Tensor] = []
-            cur = h  # (B, T, D)
-            for _name, sub, in_port, primary, extras, _is_coll, keep_prim in seg:
-                raw = graph._call_mod(sub, {in_port: cur}, use_ckpt=False, cond=seg_cond)
-                raw_map = raw if isinstance(raw, Mapping) else {primary: raw}
-                cur = raw_map[primary]  # (B, T, D)
-                captured.extend(raw_map[port] for port in extras)
-                if keep_prim:
-                    captured.append(cur)
-            return (cur, *captured) if captured else cur
+            diag = getattr(graph, "diagnostics", None)
+            if recomputing[0] and diag is not None and hasattr(diag, "recording"):
+                prev_rec = diag.recording
+                diag.recording = False
+                try:
+                    return cls._exec_steps(graph, seg, h, seg_cond)
+                finally:
+                    diag.recording = prev_rec
+            out_seg = cls._exec_steps(graph, seg, h, seg_cond)
+            recomputing[0] = True
+            return out_seg
 
         args: tuple[Tensor, ...] = (hidden, cond) if cond is not None else (hidden,)
         out = checkpoint(_exec_seg, *args, use_reentrant=False)

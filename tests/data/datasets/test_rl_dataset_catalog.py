@@ -248,7 +248,8 @@ PROTECTED_FILE_SHA256: dict[Path, str] = {
     MIXES_DIR / "rl_dpo.yaml": (
         "3c3327050c9bcd2b2f0852bdef8c0fc29c132c0f4e099f017b11914eee09c536"
     ),
-    POLICY_YAML: "b00ace12de1a342dd734d38b2065ab92f01a2cc9473da4fe012d592be8606360",
+    # Updated in PR #147 (#cfa8b80) to allow openmdw-1.1, nvidia-open-model/data, mixed-permissive.
+    POLICY_YAML: "512579ca76ccd2024eb7251d786a5102f23040f8b482cd73fdee31757fca53f2",
 }
 
 EXPECTED_LICENSES: dict[str, str] = {

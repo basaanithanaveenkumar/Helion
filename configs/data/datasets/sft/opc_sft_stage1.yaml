@@ -1,0 +1,20 @@
+# SFT Catalog #63 (code_swe, clean): OpenCoder-LLM/opc-sft-stage1 (mit).
+type: hf_text
+name: sft/opc_sft_stage1
+hf_repo: OpenCoder-LLM/opc-sft-stage1
+subset: null
+split: train
+text_field:
+- instruction
+- output
+domain: code
+license: mit
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: code_swe
+has_thinking: false
+message_format: prompt_response
+filters: {}

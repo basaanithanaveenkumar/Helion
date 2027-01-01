@@ -404,3 +404,117 @@ def test_trainer_keeps_port_hooks_during_step_1_and_detaches_after_step_1(tmp_pa
     assert hook_counts_per_forward[0] >= 8
     assert hook_counts_per_forward[1] < hook_counts_per_forward[0]
     assert gm.detach_port_hooks() == 0
+
+
+def test_graph_module_collect_diagnostics_false_preserves_expert_load() -> None:
+    """Spec 2.11: GraphModule.collect_diagnostics=False skips act_rms while keeping expert_load."""
+    torch.manual_seed(81)
+    spec = _tiny_model_spec(repeat=2, share_weights=False, use_moe_and_mtp=True)
+    gm = GraphModule(spec, block_defs=_tiny_block_defs(), attach_hooks=False)
+    ids = torch.randint(0, 32, (2, 6), dtype=torch.int64)
+
+    gm.collect_diagnostics = False
+    assert gm.collect_diagnostics is False
+    gm(ids)
+    assert gm.last_diagnostics["act_rms"] == []
+    assert gm.last_diagnostics["act_max_over_rms"] == []
+    assert gm.last_diagnostics["attention_logit_max"] == []
+    assert len(gm.last_diagnostics["expert_load"]) == 2
+
+
+def test_graph_module_checkpoint_backward_does_not_double_record_diagnostics() -> None:
+    """Spec 2.11: checkpointed backward recomputation never double-records GraphDiagnostics."""
+    from helion.core.nodes.sequential_model_expander import SequentialModelExpander
+
+    torch.manual_seed(83)
+    blocks = _tiny_block_defs()
+    spec = _tiny_model_spec(repeat=2, share_weights=False, use_moe_and_mtp=True)
+    plain = GraphModule(
+        spec, block_defs=blocks, attach_hooks=False, use_gradient_checkpointing=False
+    )
+    ckpt = GraphModule(spec, block_defs=blocks, attach_hooks=False, use_gradient_checkpointing=True)
+    ckpt.load_state_dict(plain.state_dict())
+    plain.train()
+    ckpt.train()
+
+    ids = torch.randint(0, 32, (2, 6), dtype=torch.int64)
+    plain(ids)["logits"].sum().backward()
+    out_ckpt = ckpt(ids)
+    fwd_act_len = len(ckpt.diagnostics.act_rms)
+    fwd_load_len = len(ckpt.diagnostics.expert_load)
+    assert fwd_act_len == len(plain.diagnostics.act_rms) > 0
+    assert fwd_load_len == len(plain.diagnostics.expert_load) == 2
+
+    out_ckpt["logits"].sum().backward()
+    assert len(ckpt.diagnostics.act_rms) == fwd_act_len
+    assert len(ckpt.diagnostics.act_max_over_rms) == fwd_act_len
+    assert len(ckpt.diagnostics.expert_load) == fwd_load_len
+
+    # Also verify SegmentCheckpointer backward recomputation does not double-record diagnostics.
+    io = {"shape": ["B", "T", "D"], "dtype": "floating"}
+    raw: dict[str, Any] = {
+        "defaults": {
+            "model_dim": 16,
+            "vocab_size": 32,
+            "max_seq_len": 16,
+            "num_layers": 2,
+            "effective_depth": 2,
+            "positional_encoding": {"type": "rope", "theta": 10000.0},
+        },
+        "blocks": {
+            "layer": {
+                "type": "transformer_layer",
+                "operation_order": ["norm", "self_attn", "norm", "ffn"],
+                "ops": {
+                    "norm": {"type": "rms_norm", "eps": 1e-6},
+                    "self_attn": {
+                        "type": "grouped_query_attention",
+                        "num_heads": 2,
+                        "num_kv_heads": 2,
+                        "is_causal": True,
+                        "bias": False,
+                        "dropout": 0.0,
+                    },
+                    "ffn": {"type": "swiglu_ffn", "hidden_dim": 32, "bias": False, "dropout": 0.0},
+                },
+            },
+            "stage": {
+                "inputs": {"tokens": io},
+                "sequence": [{"name": "layers", "type": "layer", "stack": 2}],
+                "outputs": {"tokens": {"from": "layers.tokens", **io}},
+            },
+        },
+        "models": {
+            "tiny_stage": {
+                "inputs": {"token_ids": {"shape": ["B", "T"], "dtype": "int64"}},
+                "sequence": [
+                    {"name": "embed", "type": "token_embedding_block"},
+                    {"name": "prelude", "type": "stage"},
+                    {"name": "final_norm", "type": "output_norm", "eps": 1e-6},
+                    {"name": "lm_head", "type": "causal_lm_head", "tie_embeddings": False},
+                ],
+                "outputs": {
+                    "logits": {
+                        "from": "lm_head.logits",
+                        "shape": ["B", "T", "V"],
+                        "dtype": "floating",
+                    }
+                },
+            }
+        },
+    }
+    _, seg_spec, seg_blocks = SequentialModelExpander().expand(raw)
+    seg_plain = GraphModule(seg_spec, level="model", block_defs=seg_blocks, attach_hooks=False)
+    seg_ckpt = GraphModule(seg_spec, level="model", block_defs=seg_blocks, attach_hooks=False)
+    seg_ckpt.load_state_dict(seg_plain.state_dict())
+    seg_ckpt.set_gradient_checkpointing(True, every_n_layers=1)
+    seg_plain.train()
+    seg_ckpt.train()
+
+    seg_plain(ids)["logits"].sum().backward()
+    seg_out = seg_ckpt(ids)
+    seg_fwd_len = len(seg_ckpt.diagnostics.act_rms)
+    assert seg_fwd_len == len(seg_plain.diagnostics.act_rms) > 0
+    seg_out["logits"].sum().backward()
+    assert len(seg_ckpt.diagnostics.act_rms) == seg_fwd_len
+    assert len(seg_ckpt.diagnostics.act_max_over_rms) == seg_fwd_len

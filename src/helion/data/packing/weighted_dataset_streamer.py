@@ -133,19 +133,38 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         return in_cooldown if phase == "cooldown" else not in_cooldown
 
     def _iter_dataset_split(
-        self, dataset_name: str, want_val: bool, phase: str = "stable"
+        self,
+        dataset_name: str,
+        want_val: bool,
+        phase: str = "stable",
+        *,
+        skip_docs: int = 0,
+        raw_rows_ref: list[int] | None = None,
     ) -> Iterable[str]:
-        """Yield split docs for ``phase`` with disjoint hash partitioning and code dedup."""
+        """Yield split docs for ``phase`` with raw-row hash partitioning and code dedup."""
         ds_yaml = self.datasets_dir / f"{dataset_name}.yaml"
         dedup = self.dedup_code and not want_val and self._is_code_dataset(ds_yaml)
-        factory = (
-            self._source_factory if self._source_factory is not None else self._default_factory
-        )
-        for doc_index, record in enumerate(factory(dataset_name, ds_yaml)):
-            in_val = self.is_validation_doc(dataset_name, doc_index, self.held_out_fraction)
+        if self._source_factory is not None:
+            records = self._source_factory(dataset_name, ds_yaml)
+            start_idx = 0
+        else:
+            records = self._default_factory(dataset_name, ds_yaml, skip_rows=skip_docs)
+            start_idx = skip_docs
+        if raw_rows_ref is not None:
+            raw_rows_ref[0] = start_idx
+        has_raw = hasattr(records, "rows_consumed")
+        for doc_index, record in enumerate(records, start=start_idx):
+            if has_raw:
+                raw_consumed = int(records.rows_consumed)  # type: ignore[attr-defined]
+                raw_idx = raw_consumed - 1
+                if raw_rows_ref is not None:
+                    raw_rows_ref[0] = raw_consumed
+            else:
+                raw_idx = doc_index
+            in_val = self.is_validation_doc(dataset_name, raw_idx, self.held_out_fraction)
             if in_val != want_val:
                 continue
-            if not want_val and not self._is_in_phase(dataset_name, doc_index, phase):
+            if not want_val and not self._is_in_phase(dataset_name, raw_idx, phase):
                 continue
             text = record.get("text")
             if not (isinstance(text, str) and text.strip()):
@@ -169,9 +188,25 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         for name, weight, budget in zip(
             self.dataset_names, self.weights, self.token_budgets, strict=True
         ):
-            def _source(_temp_dir: Path, ds_name: str = name) -> Iterable[str]:
-                yield from self._iter_dataset_split(ds_name, want_val)
+            raw_rows_ref = [0]
+            has_filters = self._has_yaml_filters(self.datasets_dir / f"{name}.yaml")
 
+            def _source(
+                _temp_dir: Path,
+                skip_docs: int = 0,
+                ds_name: str = name,
+                ref: list[int] = raw_rows_ref,
+            ) -> Iterable[str]:
+                yield from self._iter_dataset_split(
+                    ds_name, want_val, skip_docs=skip_docs, raw_rows_ref=ref
+                )
+
+            def _get_raw_rows(ref: list[int] = raw_rows_ref) -> int:
+                return ref[0]
+
+            _source.supports_fast_skip = self._source_factory is None  # type: ignore[attr-defined]
+            _source.get_raw_rows = _get_raw_rows  # type: ignore[attr-defined]
+            _source.has_filters = has_filters  # type: ignore[attr-defined]
             if not want_val:
                 _source.source_name = name  # type: ignore[attr-defined]
                 if budget is not None:
@@ -190,9 +225,26 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         """Return Phase 2 cooldown callbacks (empty list when no ``stages.cooldown``)."""
         sources: list[Callable[[Path], Iterable[str]]] = []
         for name, weight in zip(self.cooldown_names, self.cooldown_weights, strict=True):
-            def _source(_temp_dir: Path, ds_name: str = name) -> Iterable[str]:
-                yield from self._iter_dataset_split(ds_name, want_val=False, phase="cooldown")
+            raw_rows_ref = [0]
+            has_filters = self._has_yaml_filters(self.datasets_dir / f"{name}.yaml")
 
+            def _source(
+                _temp_dir: Path,
+                skip_docs: int = 0,
+                ds_name: str = name,
+                ref: list[int] = raw_rows_ref,
+            ) -> Iterable[str]:
+                yield from self._iter_dataset_split(
+                    ds_name, want_val=False, phase="cooldown",
+                    skip_docs=skip_docs, raw_rows_ref=ref,
+                )
+
+            def _get_raw_rows(ref: list[int] = raw_rows_ref) -> int:
+                return ref[0]
+
+            _source.supports_fast_skip = self._source_factory is None  # type: ignore[attr-defined]
+            _source.get_raw_rows = _get_raw_rows  # type: ignore[attr-defined]
+            _source.has_filters = has_filters  # type: ignore[attr-defined]
             _source.source_name = name  # type: ignore[attr-defined]
             if self.interleave:
                 _source.interleave_weight = weight  # type: ignore[attr-defined]

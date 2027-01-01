@@ -68,7 +68,13 @@ class PartialCheckpointLoader:
         ckpt_path = Path(path)
         if not ckpt_path.is_file():
             raise FileNotFoundError(f"init_from checkpoint not found: {ckpt_path}")
-        payload = torch.load(ckpt_path, map_location=map_location, weights_only=True)
+        if map_location == "cpu":
+            try:
+                payload = torch.load(ckpt_path, map_location="cpu", weights_only=True, mmap=True)
+            except (TypeError, RuntimeError):
+                payload = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+        else:
+            payload = torch.load(ckpt_path, map_location=map_location, weights_only=True)
         if not isinstance(payload, Mapping):
             raise ValueError(f"Unsupported checkpoint payload type in {ckpt_path}: {type(payload)}")
         state_dict = payload["model"] if "model" in payload else payload

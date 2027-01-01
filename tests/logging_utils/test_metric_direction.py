@@ -38,3 +38,26 @@ def test_annotate_tb_tag_appends_direction_idempotently() -> None:
     annotated_na = annotate_tb_tag("train/learning_rate")
     assert annotated_na == "train/learning_rate [NA]"
     assert annotate_tb_tag(annotated_na) == annotated_na
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected_dir", "expected_suffix"),
+    [
+        ("train/loop_depth_loss_weight/mean", "NA", " [NA]"),
+        ("loop_depth_loss_weight/max", "NA", " [NA]"),
+        ("train/loop/k1_minus_kmax_loss", "higher_better", " [higher_better]"),
+        ("val/loop_gain/k1_minus_kmax_loss", "higher_better", " [higher_better]"),
+        ("train/loop/kmax_over_k1_ppl", "lower_better", " [lower_better]"),
+        ("val/loop_gain/kmax_over_k1_ppl", "lower_better", " [lower_better]"),
+        ("train/expert_load/entropy_norm", "higher_better", " [higher_better]"),
+        ("train/mtp/ppl_by_loop/k8", "lower_better", " [lower_better]"),
+    ],
+)
+def test_metric_direction_round3_overrides_and_keywords(
+    tag: str,
+    expected_dir: str,
+    expected_suffix: str,
+) -> None:
+    """Round-3: overrides tag loop_depth_loss_weight as NA and loop-gain/entropy correctly."""
+    assert metric_direction(tag) == expected_dir
+    assert annotate_tb_tag(tag) == f"{tag}{expected_suffix}"

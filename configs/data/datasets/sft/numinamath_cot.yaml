@@ -1,0 +1,18 @@
+# SFT Catalog #34 (math, clean): project-numina/NuminaMath-CoT (apache-2.0).
+type: hf_text
+name: sft/numinamath_cot
+hf_repo: project-numina/NuminaMath-CoT
+subset: null
+split: train
+text_field: messages
+domain: math
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: messages
+filters: {}

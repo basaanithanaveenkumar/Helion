@@ -1,0 +1,20 @@
+# SFT Catalog #36 (math, clean): AI-MO/NuminaMath-LEAN (apache-2.0).
+type: hf_text
+name: sft/numinamath_lean
+hf_repo: AI-MO/NuminaMath-LEAN
+subset: null
+split: train
+text_field:
+- problem
+- formal_proof
+domain: math
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: prompt_response
+filters: {}

@@ -1,0 +1,21 @@
+# SFT Catalog #67 (code_swe, teacher_tos): m-a-p/CodeFeedback-Filtered-Instruction (apache-2.0).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_text
+name: sft/codefeedback_filtered_instruction
+hf_repo: m-a-p/CodeFeedback-Filtered-Instruction
+subset: null
+split: train
+text_field:
+- query
+- answer
+domain: code
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: code_swe
+has_thinking: false
+message_format: prompt_response
+filters: {}

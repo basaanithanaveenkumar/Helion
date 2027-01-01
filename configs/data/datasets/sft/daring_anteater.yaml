@@ -1,0 +1,18 @@
+# SFT Catalog #97 (instruct_chat, clean): nvidia/Daring-Anteater (cc-by-4.0).
+type: hf_text
+name: sft/daring_anteater
+hf_repo: nvidia/Daring-Anteater
+subset: null
+split: train
+text_field: conversations
+domain: english
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: instruct_chat
+has_thinking: false
+message_format: conversations
+filters: {}

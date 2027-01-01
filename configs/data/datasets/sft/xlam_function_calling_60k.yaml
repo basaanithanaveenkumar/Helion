@@ -1,0 +1,20 @@
+# SFT Catalog #78 (agentic_tool, gated): Salesforce/xlam-function-calling-60k (cc-by-4.0).
+type: hf_text
+name: sft/xlam_function_calling_60k
+hf_repo: Salesforce/xlam-function-calling-60k
+subset: null
+split: train
+text_field:
+- query
+- answers
+domain: agentic
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: true
+enabled: true
+compliance_tier: gated
+sft_category: agentic_tool
+has_thinking: false
+message_format: prompt_response
+filters: {}

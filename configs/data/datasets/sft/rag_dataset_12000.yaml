@@ -1,0 +1,21 @@
+# SFT Catalog #121 (domain_safety_multilingual, clean): neural-bridge/rag-dataset-12000 (apache-2.0).
+type: hf_text
+name: sft/rag_dataset_12000
+hf_repo: neural-bridge/rag-dataset-12000
+subset: null
+split: train
+text_field:
+- context
+- question
+- answer
+domain: rag
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: domain_safety_multilingual
+has_thinking: false
+message_format: prompt_response
+filters: {}

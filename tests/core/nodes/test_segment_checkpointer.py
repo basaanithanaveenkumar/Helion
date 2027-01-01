@@ -212,8 +212,12 @@ def test_single_level_checkpointing_dense_elr_depth_and_call_count(
     out = model(token_ids=ids, num_loops=num_loops)
     out["logits"].sum().backward()
 
+    wrapper_calls = 2 * num_loops - 1  # (num_loops - 1) entry_modulation + num_loops adaptive_delta
     expected_calls = (
-        math.ceil(3 / every_n) + num_loops * math.ceil(4 / every_n) + math.ceil(3 / every_n)
+        math.ceil(3 / every_n)
+        + num_loops * math.ceil(4 / every_n)
+        + wrapper_calls
+        + math.ceil(3 / every_n)
     )
     assert stats["max_depth"] == 1
     assert stats["calls"] == expected_calls
@@ -242,11 +246,13 @@ def test_single_level_checkpointing_moe_elr_depth_and_call_count(
     )
     loss.backward()
 
-    # With route_replay=False, core segments are checkpointed (ceil(4/2)=2 per loop -> 6 total).
-    # With route_replay=True, each loop step is a single checkpoint (1 per loop -> 4 total)
+    # With route_replay=False, core segments are checkpointed (ceil(4/2)=2 per loop -> 4 core).
+    # With route_replay=True, each loop step is a single checkpoint (1 per loop -> 2 core)
     # while inner segment checkpointing is suppressed so max_depth stays 1.
+    # Plus (2 * num_loops - 1) = 3 ELR wrapper checkpoints (1 entry for loop 2 + 2 adaptive_delta).
     core_calls = 2 if route_replay else 2 * math.ceil(4 / 2)
-    expected_calls = math.ceil(2 / 2) + core_calls + math.ceil(2 / 2)
+    wrapper_calls = 2 * 2 - 1
+    expected_calls = math.ceil(2 / 2) + core_calls + wrapper_calls + math.ceil(2 / 2)
     assert stats["max_depth"] == 1
     assert stats["calls"] == expected_calls
 

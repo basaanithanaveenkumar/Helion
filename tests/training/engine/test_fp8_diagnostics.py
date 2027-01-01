@@ -299,3 +299,39 @@ def test_mx_linear_recognized_in_startup_audit_and_inspect_step() -> None:
         bad_audit = bad_diag.log_startup_audit()
     assert "adaptive_delta" in bad_audit["bad_skipped_converted"]
     assert any(lvl == "ERROR" and "converted to FP8" in msg for lvl, msg in bad_logs)
+
+
+def test_fp8_diagnostics_ignores_frozen_grads_but_checks_frozen_weights() -> None:
+    """Spec 2.10: frozen Float8Linear skips grad checks; weight max_abs_w & finiteness stay on."""
+
+    class _FrozenAndTrainable(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.frozen_proj = Float8Linear(4, 4, bias=False)
+            self.train_proj = Float8Linear(4, 4, bias=False)
+            self.frozen_proj.weight.requires_grad_(False)
+
+    model = _FrozenAndTrainable()
+    with torch.no_grad():
+        model.frozen_proj.weight.fill_(3.0)
+        model.train_proj.weight.fill_(1.0)
+        model.train_proj.weight.grad = torch.full_like(model.train_proj.weight, 0.25)
+    model.frozen_proj.weight.grad = None
+
+    cfg = TorchTitanFp8Config(enabled=True, debug_steps=5, fail_on_non_finite=True)
+    diag = Fp8Diagnostics(model, cfg, torch.device("cpu"), start_step=0)
+    batch_out = {"grad_norm": 1.0, "weight_norm": 2.0}
+
+    with _capture_logs() as logs:
+        scalars = diag.inspect_step(2, 2.0, batch_out, grad_clip_norm=1.0)
+
+    assert scalars["fp8_debug/fp8_zero_grad_frac"] == pytest.approx(0.0)
+    assert scalars["fp8_debug/fp8_max_abs_w"] == pytest.approx(3.0)
+    warn_msgs = [msg for lvl, msg in logs if lvl == "WARNING"]
+    assert not any("fp8_zero_grad_frac=" in m for m in warn_msgs)
+
+    # Non-finite weight on the frozen module is still caught.
+    with torch.no_grad():
+        model.frozen_proj.weight[0, 0] = float("nan")
+    with pytest.raises(RuntimeError, match="fail_on_non_finite"):
+        diag.inspect_step(3, 2.0, batch_out, grad_clip_norm=1.0)

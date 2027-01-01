@@ -78,8 +78,8 @@ def test_dataset_spec_backward_compatible_defaults_and_new_rl_fields() -> None:
     assert legacy.license_field is None
     assert legacy.path is None
 
-    # New RL fields default cleanly to None for existing YAMLs.
-    assert legacy.compliance_tier is None
+    # New SFT/RL fields use backward-compatible defaults for existing YAMLs.
+    assert legacy.compliance_tier == "clean"
     assert legacy.rl_category is None
     assert legacy.rl_stream_type is None
     assert legacy.prompt_field is None
@@ -100,7 +100,7 @@ def test_dataset_spec_backward_compatible_defaults_and_new_rl_fields() -> None:
     for yaml_path in sorted(PRETRAIN_DATASETS_DIR.glob("*.yaml")):
         raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
         spec = DatasetSpec(**raw)
-        assert spec.compliance_tier is None
+        assert spec.compliance_tier == "clean"
         assert spec.rl_category is None
 
 

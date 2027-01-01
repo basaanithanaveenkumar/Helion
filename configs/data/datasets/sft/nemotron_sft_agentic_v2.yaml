@@ -1,0 +1,18 @@
+# SFT Catalog #73 (agentic_tool, clean): nvidia/Nemotron-SFT-Agentic-v2 (cc-by-4.0).
+type: hf_text
+name: sft/nemotron_sft_agentic_v2
+hf_repo: nvidia/Nemotron-SFT-Agentic-v2
+subset: null
+split: train
+text_field: messages
+domain: agentic
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: agentic_tool
+has_thinking: true
+message_format: messages
+filters: {}

@@ -1,0 +1,31 @@
+# SFT Catalog #69 (code_swe, filter_rows): bigcode/commitpackft (mixed-permissive).
+type: hf_text
+name: sft/commitpackft
+hf_repo: bigcode/commitpackft
+subset: null
+split: train
+text_field: text
+domain: code
+license: mixed-permissive
+license_field: license
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: filter_rows
+sft_category: code_swe
+has_thinking: false
+message_format: auto
+filters:
+  allowed_record_licenses:
+  - cc0
+  - public-domain
+  - mit
+  - apache-2.0
+  - bsd-2-clause
+  - bsd-3-clause
+  - isc
+  - unlicense
+  - 0bsd
+  - zlib
+  - odc-by
+  - cc-by-4.0

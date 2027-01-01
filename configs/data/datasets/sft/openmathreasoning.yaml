@@ -1,0 +1,20 @@
+# SFT Catalog #25 (math, clean): nvidia/OpenMathReasoning (cc-by-4.0).
+type: hf_text
+name: sft/openmathreasoning
+hf_repo: nvidia/OpenMathReasoning
+subset: null
+split: train
+text_field:
+- problem
+- generated_solution
+domain: math
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: prompt_response
+filters: {}

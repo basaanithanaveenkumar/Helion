@@ -1,0 +1,31 @@
+# SFT Catalog #92 (instruct_chat, filter_rows): nvidia/Nemotron-Post-Training-Dataset-v2 (cc-by-4.0).
+type: hf_text
+name: sft/nemotron_post_training_dataset_v2
+hf_repo: nvidia/Nemotron-Post-Training-Dataset-v2
+subset: null
+split: train
+text_field: messages
+domain: english
+license: cc-by-4.0
+license_field: license
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: filter_rows
+sft_category: instruct_chat
+has_thinking: true
+message_format: messages
+filters:
+  allowed_record_licenses:
+  - cc0
+  - public-domain
+  - mit
+  - apache-2.0
+  - bsd-2-clause
+  - bsd-3-clause
+  - isc
+  - unlicense
+  - 0bsd
+  - zlib
+  - odc-by
+  - cc-by-4.0

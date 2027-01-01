@@ -1,0 +1,18 @@
+# SFT Catalog #83 (agentic_tool, clean): RUC-NLPIR/Omnimodal-Agent-SFT-2K (apache-2.0).
+type: hf_text
+name: sft/omnimodal_agent_sft_2k
+hf_repo: RUC-NLPIR/Omnimodal-Agent-SFT-2K
+subset: null
+split: train
+text_field: messages
+domain: agentic
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: agentic_tool
+has_thinking: true
+message_format: messages
+filters: {}

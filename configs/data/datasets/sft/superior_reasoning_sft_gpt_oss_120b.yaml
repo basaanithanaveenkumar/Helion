@@ -1,0 +1,18 @@
+# SFT Catalog #12 (general_reasoning, clean): Alibaba-Apsara/Superior-Reasoning-SFT-gpt-oss-120b (cc-by-4.0).
+type: hf_text
+name: sft/superior_reasoning_sft_gpt_oss_120b
+hf_repo: Alibaba-Apsara/Superior-Reasoning-SFT-gpt-oss-120b
+subset: null
+split: train
+text_field: messages
+domain: reasoning
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: general_reasoning
+has_thinking: true
+message_format: messages
+filters: {}

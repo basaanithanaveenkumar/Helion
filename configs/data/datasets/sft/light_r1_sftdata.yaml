@@ -1,0 +1,18 @@
+# SFT Catalog #37 (math, clean): qihoo360/Light-R1-SFTData (apache-2.0).
+type: hf_text
+name: sft/light_r1_sftdata
+hf_repo: qihoo360/Light-R1-SFTData
+subset: null
+split: train
+text_field: conversations
+domain: math
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: conversations
+filters: {}

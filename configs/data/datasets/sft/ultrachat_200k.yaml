@@ -1,0 +1,19 @@
+# SFT Catalog #105 (instruct_chat, teacher_tos): HuggingFaceH4/ultrachat_200k (mit).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_text
+name: sft/ultrachat_200k
+hf_repo: HuggingFaceH4/ultrachat_200k
+subset: null
+split: train_sft
+text_field: messages
+domain: english
+license: mit
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: instruct_chat
+has_thinking: false
+message_format: messages
+filters: {}

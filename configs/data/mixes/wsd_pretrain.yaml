@@ -3,7 +3,7 @@
 name: wsd_pretrain
 mode: weighted
 interleave: true
-interleave_unit_tokens: 8192
+interleave_unit_tokens: 8193
 total_tokens: null
 on_exhaust: finish
 dedup_code: true

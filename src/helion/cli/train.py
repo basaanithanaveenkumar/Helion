@@ -108,10 +108,11 @@ def _run_rolling_producer(
     poll_seconds: float,
     seed: int,
     stop_event: MpEvent,
+    seq_len: int | None = None,
 ) -> None:
     """Entry point for the isolated OS process running ``RollingProducer``."""
     logger.remove()
-    logger.add(sys.stderr, level="WARNING")
+    logger.add(sys.stderr, level="INFO")
     tok = HelionTokenizer.load(tokenizer_path)
     mix_raw = yaml.load(Path(data_mix_config).read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
     mode = mix_raw.get("mode") if isinstance(mix_raw, dict) else None
@@ -125,6 +126,9 @@ def _run_rolling_producer(
         else FullDatasetStreamer
     )
     streamer = streamer_cls(data_mix_config)
+    if seq_len is not None and getattr(streamer, "interleave_unit_tokens", None) == seq_len:
+        # Match RollingTokenDataset's (seq_len + 1) window stride so windows stay single-source.
+        streamer.interleave_unit_tokens = seq_len + 1  # type: ignore[attr-defined]
     sources = streamer.build_sources(split="train")
     producer = RollingProducer(
         cache_dir=cache_dir,
@@ -133,7 +137,7 @@ def _run_rolling_producer(
         poll_seconds=poll_seconds,
         seed=seed,
     )
-    eos_id = getattr(tok, "eos_id", None)
+    eos_id = tok.special_tokens.eos_id
     phase1_done = Path(cache_dir) / "phase1.done"
     if phase1_done.is_file():
         logger.info("Skipping Phase 1 (found '{}'); resuming directly at Phase 2.", phase1_done)
@@ -155,26 +159,12 @@ def _run_rolling_producer(
             )
 
 
-def _seed_rolling_cache_from_checkpoint(cfg: TrainConfig) -> None:
-    """Restore embedded ``producer_state`` before spawning producer on a wiped/new cache dir."""
+def _seed_rolling_cache_from_checkpoint(cfg: TrainConfig) -> bool:
+    """Restore embedded ``producer_state`` before spawning producer on an empty cache dir."""
     if not cfg.resume_from:
-        return
-    cache_dir = Path(cfg.train_cache_dir)
-    if (cache_dir / "manifest.json").is_file():
-        return
-    ckpt_path = Path(cfg.resume_from)
-    if not ckpt_path.is_file():
-        return
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    loader_state = ckpt.get("loader") if isinstance(ckpt, dict) else None
-    producer_state = loader_state.get("producer_state") if isinstance(loader_state, dict) else None
-    if not isinstance(producer_state, dict) or not producer_state:
-        return
-    RollingTokenDataset(cache_dir=cache_dir, seq_len=cfg.seq_len + 1).restore_producer_state(
-        producer_state
-    )
-    logger.info(
-        "Restored embedded rolling producer state from '{}' into '{}'.", ckpt_path, cache_dir
+        return False
+    return StageInitLoader.seed_rolling_cache(
+        cfg.resume_from, cfg.train_cache_dir, cfg.seq_len, batch_size=cfg.batch_size
     )
 
 
@@ -182,11 +172,13 @@ def _build_rolling_train_loader(
     cfg: TrainConfig,
 ) -> tuple[RollingBatchLoader, MpEvent, BaseProcess]:
     """Start an independent ``RollingProducer`` process and paired ``RollingBatchLoader``."""
-    _seed_rolling_cache_from_checkpoint(cfg)
-    rebased_fresh = False
+    rebased_fresh = _seed_rolling_cache_from_checkpoint(cfg)
     if cfg.init_from and cfg.init_restore_loader:
-        rebased_fresh = StageInitLoader.seed_rolling_cache(
-            cfg.init_from, cfg.train_cache_dir, cfg.seq_len
+        rebased_fresh = (
+            StageInitLoader.seed_rolling_cache(
+                cfg.init_from, cfg.train_cache_dir, cfg.seq_len, batch_size=cfg.batch_size
+            )
+            or rebased_fresh
         )
     ctx = mp.get_context("spawn")
     stop_event = ctx.Event()
@@ -206,6 +198,7 @@ def _build_rolling_train_loader(
             cfg.rolling_poll_seconds,
             cfg.seed,
             stop_event,
+            cfg.seq_len,
         ),
         daemon=True,
     )
@@ -240,7 +233,10 @@ def _build_rolling_train_loader(
 
 def _should_resume_hf_checkpoint(ckpt_path: Path, model: torch.nn.Module) -> bool:
     """Return True when ``ckpt_path`` already contains every key in ``model.state_dict()``."""
-    payload = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    try:
+        payload = torch.load(ckpt_path, map_location="cpu", weights_only=True, mmap=True)
+    except (TypeError, RuntimeError):
+        payload = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     if not isinstance(payload, dict):
         return False
     state_dict = payload.get("model", payload)
@@ -253,9 +249,12 @@ def _resolve_checkpoint_source(
     cfg: TrainConfig, model: torch.nn.Module | None
 ) -> TrainConfig:
     """Resolve checkpoint source: explicit > local Stage 2 > remote Stage 2 > Stage 1 HF seed."""
-    has_local_stage2 = cfg.auto_resume and (Path(cfg.output_dir) / "latest.pt").is_file()
-    if cfg.resume_from is not None or cfg.init_from is not None or has_local_stage2:
-        return cfg
+    if cfg.resume_from is not None or cfg.init_from is not None:
+        return cfg.model_copy(update={"init_from_hf_path": None})
+    if cfg.auto_resume and (local_latest := Path(cfg.output_dir) / "latest.pt").is_file():
+        return cfg.model_copy(
+            update={"resume_from": str(local_latest), "init_from_hf_path": None}
+        )
     if cfg.auto_resume_from_hf:
         pulled = HfCheckpointPuller(cfg.output_dir, cfg.hf_sync).pull_latest()
         if pulled is not None:
@@ -263,15 +262,20 @@ def _resolve_checkpoint_source(
                 model is not None and _should_resume_hf_checkpoint(pulled, model)
             )
             key = "resume_from" if is_full else "init_from"
-            return cfg.model_copy(update={key: str(pulled)})
+            return cfg.model_copy(update={key: str(pulled), "init_from_hf_path": None})
     if cfg.init_from_hf_path:
         pulled_seed = StageInitLoader.pull_hf_init(
             cfg.output_dir, cfg.hf_sync, cfg.init_from_hf_path
         )
-        if pulled_seed is not None:
-            return cfg.model_copy(
-                update={"init_from": str(pulled_seed), "init_from_hf_path": None}
+        if pulled_seed is None:
+            source_path = cfg.init_from_hf_path.strip("/")
+            raise FileNotFoundError(
+                f"Failed to download Stage 1 init checkpoint "
+                f"'{cfg.hf_sync.repo_id}/{source_path}/latest.pt'. "
+                "Verify the repository path and that HF_TOKEN is set for private repos, "
+                "or pass --init-from / --resume explicitly."
             )
+        return cfg.model_copy(update={"init_from": str(pulled_seed), "init_from_hf_path": None})
     return cfg
 
 
@@ -282,8 +286,10 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     overrides: dict[str, object] = {}
     if args.resume is not None:
         overrides["resume_from"] = args.resume
+        overrides["init_from_hf_path"] = None
     if args.init_from is not None:
         overrides["init_from"] = args.init_from
+        overrides["init_from_hf_path"] = None
     if args.new_param_warmup_steps is not None:
         overrides["new_param_warmup_steps"] = args.new_param_warmup_steps
     if args.resume_from_hf:
@@ -330,13 +336,21 @@ def _run_train_cli(argv: Sequence[str] | None = None) -> int:
     val_loader = None
     if cfg.val_cache_dir:
         val_dir = Path(cfg.val_cache_dir)
-        if val_dir.is_dir():
+        if (val_dir / "manifest.json").is_file():
             val_ds = PackedTokenDataset(val_dir)
             val_loader = PretrainLoader(
                 val_ds, batch_size=cfg.batch_size, seed=cfg.seed, shuffle=False, drop_last=False
             )
         elif not cfg.use_rolling_cache:
-            raise FileNotFoundError(f"Validation cache directory not found: {val_dir}")
+            raise FileNotFoundError(
+                f"Validation cache directory or manifest.json not found: {val_dir}"
+            )
+        else:
+            logger.warning(
+                "Validation cache '{}' has no packed manifest.json yet; periodic validation "
+                "and best_metrics tracking are disabled until pretrain_val is prepared.",
+                val_dir,
+            )
     metrics_path = Path(cfg.metrics_config)
     suite = MetricSuite.from_yaml(metrics_path) if metrics_path.is_file() else None
     trainer = Trainer(

@@ -41,3 +41,28 @@ def test_expert_load_imbalanced_with_dead_experts_and_reset() -> None:
 
     metric.reset()
     assert metric.compute() == {}
+
+
+def test_expert_load_entropy_norm_share_bounds_and_moe_aux_loss() -> None:
+    """Round-3: ExpertLoad reports entropy_norm (1 uniform, 0 one-hot), shares, and aux loss."""
+    metric = ExpertLoad(dead_threshold=1e-4)
+    uniform = torch.tensor([0.25, 0.25, 0.25, 0.25], dtype=torch.float32)
+    metric.update({"expert_load": [uniform], "moe_aux_loss": 0.12})
+    metric.update({"expert_load": [uniform], "moe_aux_loss": 0.04})
+    res_uniform = metric.compute()
+    assert res_uniform["expert_load/entropy_norm"] == pytest.approx(1.0, abs=1e-5)
+    assert res_uniform["expert_load/min_share"] == pytest.approx(0.25, abs=1e-5)
+    assert res_uniform["expert_load/max_share"] == pytest.approx(0.25, abs=1e-5)
+    assert res_uniform["moe/aux_loss"] == pytest.approx(0.08, abs=1e-6)
+
+    metric.reset()
+    one_hot = torch.tensor([1.0, 0.0, 0.0, 0.0], dtype=torch.float32)
+    metric.update({"expert_load": [one_hot], "moe_aux_loss": torch.tensor(0.25)})
+    res_one_hot = metric.compute()
+    assert res_one_hot["expert_load/entropy_norm"] == pytest.approx(0.0, abs=1e-6)
+    assert res_one_hot["expert_load/min_share"] == pytest.approx(0.0, abs=1e-6)
+    assert res_one_hot["expert_load/max_share"] == pytest.approx(1.0, abs=1e-6)
+    assert res_one_hot["moe/aux_loss"] == pytest.approx(0.25, abs=1e-6)
+
+    metric.reset()
+    assert metric.compute() == {}

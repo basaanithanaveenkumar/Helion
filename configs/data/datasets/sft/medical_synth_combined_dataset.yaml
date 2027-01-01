@@ -1,0 +1,18 @@
+# SFT Catalog #114 (domain_safety_multilingual, clean): PleIAs/medical-synth-combined-dataset (cc-by-4.0).
+type: hf_text
+name: sft/medical_synth_combined_dataset
+hf_repo: PleIAs/medical-synth-combined-dataset
+subset: null
+split: train
+text_field: text
+domain: medical
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: domain_safety_multilingual
+has_thinking: true
+message_format: auto
+filters: {}

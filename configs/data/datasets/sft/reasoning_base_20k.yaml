@@ -1,0 +1,18 @@
+# SFT Catalog #20 (general_reasoning, clean): KingNish/reasoning-base-20k (apache-2.0).
+type: hf_text
+name: sft/reasoning_base_20k
+hf_repo: KingNish/reasoning-base-20k
+subset: null
+split: train
+text_field: text
+domain: reasoning
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: general_reasoning
+has_thinking: true
+message_format: auto
+filters: {}

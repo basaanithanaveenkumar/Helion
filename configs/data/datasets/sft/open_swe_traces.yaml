@@ -1,0 +1,18 @@
+# SFT Catalog #55 (code_swe, clean): nvidia/Open-SWE-Traces (apache-2.0).
+type: hf_text
+name: sft/open_swe_traces
+hf_repo: nvidia/Open-SWE-Traces
+subset: null
+split: train
+text_field: messages
+domain: code
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: code_swe
+has_thinking: true
+message_format: messages
+filters: {}

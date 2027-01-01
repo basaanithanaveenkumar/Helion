@@ -1,0 +1,72 @@
+# Commercial-clean SFT mix spanning all 6 curated categories (clean + filter_rows only).
+# Strictly excludes Teacher-ToS (enabled: false) and Gated (requires_hf_token: true) datasets.
+name: sft_commercial_clean
+seed: 42
+anneal_start_fraction: 0.0
+stages:
+  stable:
+    # 1. General Reasoning & Long-CoT (0.22)
+    - dataset: sft/openthoughts3_1_2m
+      weight: 0.08
+    - dataset: sft/mixture_of_thoughts
+      weight: 0.06
+    - dataset: sft/acereason_1_1_sft
+      weight: 0.04
+    - dataset: sft/intellect_3_sft
+      weight: 0.04
+    # 2. Math (0.18)
+    - dataset: sft/openmathreasoning
+      weight: 0.06
+    - dataset: sft/nemotron_sft_math_v4
+      weight: 0.05
+    - dataset: sft/openr1_math_220k
+      weight: 0.04
+    - dataset: sft/numinamath_1_5
+      weight: 0.03
+    # 3. Code & SWE (0.22)
+    - dataset: sft/opencodeinstruct
+      weight: 0.05
+    - dataset: sft/opencodereasoning_2
+      weight: 0.05
+    - dataset: sft/nemotron_sft_swe_v3
+      weight: 0.05
+    - dataset: sft/opc_sft_stage2
+      weight: 0.04
+    - dataset: sft/commitpackft
+      weight: 0.03
+    # 4. Agentic & Tool-Use (0.12)
+    - dataset: sft/toucan_1_5m
+      weight: 0.04
+    - dataset: sft/nemotron_sft_agentic_v2
+      weight: 0.04
+    - dataset: sft/dolci_instruct_sft_tool_use
+      weight: 0.04
+    # 5. Instruction-Following & Chat (0.16)
+    - dataset: sft/smoltalk2
+      weight: 0.05
+    - dataset: sft/nemotron_sft_instruction_following_chat_v4
+      weight: 0.04
+    - dataset: sft/nemotron_post_training_dataset_v2
+      weight: 0.04
+    - dataset: sft/dolci_think_sft_7b
+      weight: 0.03
+    # 6. Domain, Safety & Multilingual (0.10)
+    - dataset: sft/nemotron_sft_science_v2
+      weight: 0.02
+    - dataset: sft/medical_o1_reasoning_sft
+      weight: 0.02
+    - dataset: sft/nemotron_sft_safety_v2
+      weight: 0.02
+    - dataset: sft/nemotron_sft_multilingual_v2
+      weight: 0.02
+    - dataset: sft/llm_jp_4_2_thinking_sft_data
+      weight: 0.02
+validation:
+  split: validation
+  held_out_fraction: 0.08
+  cache_dir: data/cache/tokens/pretrain_val
+  domains: [english, code, math]
+  sources:
+    - {dataset: fineweb_edu, domain: english}
+    - {dataset: stackv2_edu_python, domain: code}
+    - {dataset: finemath_3plus, domain: math}

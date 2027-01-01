@@ -5,6 +5,7 @@ from typing import Any, Literal
 from helion.core.strict_model import StrictModel
 
 ComplianceTier = Literal["clean", "filter_rows", "gated", "teacher_tos"]
+MessageFormat = Literal["text", "messages", "conversations", "prompt_response", "auto"]
 RlCategory = Literal[
     "math_rlvr",
     "code_swe_rlvr",
@@ -35,9 +36,12 @@ class DatasetSpec(StrictModel):
     license_field: str | None = None
     requires_attribution: bool = False
     enabled: bool = True
+    compliance_tier: ComplianceTier = "clean"
+    sft_category: str | None = None
+    has_thinking: bool = False
+    message_format: MessageFormat = "text"
     filters: dict[str, Any] = {}
     path: str | None = None
-    compliance_tier: ComplianceTier | None = None
     rl_category: RlCategory | None = None
     rl_stream_type: RlStreamType | None = None
     prompt_field: str | None = None

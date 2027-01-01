@@ -75,3 +75,32 @@ def test_adaptive_delta_update_invalid_args_raise() -> None:
             torch.randn(1, 1, 8),
             loop_idx=0,
         )
+
+
+@pytest.mark.parametrize("loop_idx", [1, 2])
+def test_adaptive_delta_update_autocast_preserves_bf16_residual_and_fp32_gamma_grad(
+    loop_idx: int,
+) -> None:
+    """Under bf16 autocast with fp32 gamma, output stays bf16 and gamma.grad stays fp32."""
+    torch.manual_seed(77)
+    gate = AdaptiveDeltaUpdate(model_dim=16, d_cond=8)
+    with torch.no_grad():
+        for p in gate.parameters():
+            p.normal_(mean=0.0, std=0.1)
+    assert gate.gamma.dtype == torch.float32
+
+    s_prev = torch.randn(2, 4, 16, dtype=torch.bfloat16, requires_grad=True)
+    candidate = torch.randn(2, 4, 16, dtype=torch.bfloat16, requires_grad=True)
+    s_tilde = torch.randn(2, 4, 16, dtype=torch.bfloat16, requires_grad=True)
+    cond = torch.randn(1, 1, 8, dtype=torch.bfloat16, requires_grad=True)
+
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        out = gate(s_prev, candidate, s_tilde, cond, loop_idx=loop_idx)
+    assert out.dtype == torch.bfloat16
+
+    out.float().pow(2).sum().backward()
+    assert gate.gamma.grad is not None
+    assert gate.gamma.grad.dtype == torch.float32
+    assert torch.isfinite(gate.gamma.grad).all()
+    assert gate.gamma.grad.abs().sum().item() > 0.0
+    assert s_prev.grad is not None and s_prev.grad.dtype == torch.bfloat16

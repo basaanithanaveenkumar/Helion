@@ -60,7 +60,7 @@ training:
   schedule:
     type: wsd
     warmup_fraction: 0.01
-    warmup_steps: 2000
+    warmup_steps: 800
     decay_type: minus_sqrt
     decay_fraction: 0.15
     min_lr_ratio: 0.01
@@ -74,7 +74,7 @@ training:
   z_loss_coeff: 1.0e-05
   fused_linear_ce: true
   use_gradient_checkpointing: true
-  checkpoint_every_n_layers: 4
+  checkpoint_every_n_layers: 7
   use_mixed_depth_loops: true
   fixed_num_loops: null
   mixed_depth_mode: warmup_then_sample
@@ -126,7 +126,7 @@ training:
     num_shared_experts: 1
     top_k: 2
     expert_hidden_dim: 1024
-    loss_coeff: 0.3
+    loss_coeff: 0.5
     use_qk_norm: true
     norm_eps: 1.0e-06
     dropout: 0.0
@@ -139,7 +139,7 @@ training:
   use_compile: false
   strict_grad_flow: false
   eval_every_steps: 8000
-  save_every_steps: 1000
+  save_every_steps: 500
   histogram_every_steps: 0
   save_only_best: false
   hf_sync:
@@ -164,7 +164,7 @@ training:
   tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
   data_mix_config: configs/data/mixes/wsd_pretrain.yaml
   use_rolling_cache: true
-  rolling_budget_gb: 70.0
+  rolling_budget_gb: 8.0
   rolling_shard_tokens: 4000000
   auto_prepare_data: true
   seq_len: 8192
@@ -173,8 +173,8 @@ training:
   auto_resume_from_hf: true
   resume_from: null
   task_evals: []
-  mtp_loss_coeff: 0.3
-  new_param_warmup_steps: 500
+  mtp_loss_coeff: 0.5
+  new_param_warmup_steps: 0
   init_from: null
-  init_from_hf_path: helion_7b_dense_looped_k1_8_fp8_rtx6000
+  init_from_hf_path: null
   init_restore_loader: true
