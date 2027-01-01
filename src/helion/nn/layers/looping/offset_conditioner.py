@@ -99,11 +99,12 @@ class OffsetConditioner(nn.Module):
         if use_cache and cache_key in self._cache:
             return self._cache[cache_key]
         # Step 3: encode normalized offset position with sinusoidal features.
-        features = _sinusoid(
-            (offset_idx + 1) / num_offsets, self.emb_dim, weight.device
-        ).to(dtype=weight.dtype)  # (emb_dim,)
+        norm_pos = (offset_idx + 1) / num_offsets  # scalar in (0, 1]
+        raw_features = _sinusoid(norm_pos, self.emb_dim, weight.device)  # (emb_dim,)
+        features = raw_features.to(dtype=weight.dtype)  # (emb_dim,)
         # Step 4: apply SiLU MLP, RMSNorm, and zero-init LoopConditioner projection.
-        raw_offset = self.net(features).view(1, 1, self.offset_dim)  # (1, 1, O)
+        mlp_out = self.net(features)  # (O,)
+        raw_offset = mlp_out.view(1, 1, self.offset_dim)  # (1, 1, O)
         o_norm = self.norm(raw_offset)  # (1, 1, O)
         o_cond = self.cond_proj(o_norm)  # (1, 1, C)
         if use_cache:

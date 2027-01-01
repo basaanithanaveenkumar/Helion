@@ -103,32 +103,51 @@ class MultiHeadLatentAttention(AttentionBase):
 
     def _project_query(self, tokens: Tensor) -> Tensor:
         """Project tokens to decoupled RoPE queries of shape ``(B, H, T, d_nope + d_rope)``."""
+        # Step 1: optional low-rank Q compression before projecting to head space.
         if self.q_down_projection is not None and self.q_norm is not None:
-            q_raw = self.q_projection(self.q_norm(self.q_down_projection(tokens)))  # (B,T,H*d_qk)
+            q_latent = self.q_down_projection(tokens)  # (B, T, q_lora_rank)
+            q_normed = self.q_norm(q_latent)  # (B, T, q_lora_rank)
+            q_raw = self.q_projection(q_normed)  # (B, T, H * qk_head_dim)
         else:
             q_raw = self.q_projection(tokens)  # (B, T, H * qk_head_dim)
+        # Step 2: split into attention heads and apply optional per-head Q-RMSNorm.
         q_heads = self._split_heads(q_raw, self.num_heads, self.qk_head_dim)  # (B, H, T, d_qk)
         if self.q_head_norm is not None:
-            q_heads = self.q_head_norm(q_heads)  # (B, H, T, d_qk) per-head Q-RMSNorm
+            q_heads = self.q_head_norm(q_heads)  # (B, H, T, d_qk)
         if self.rope is None:
             return q_heads  # (B, H, T, d_nope) pure NoPE
-        q_nope, q_rope = torch.split(q_heads, [self.qk_nope_head_dim, self.qk_rope_head_dim], dim=-1)  # noqa: E501
-        return torch.cat([q_nope, self.rope(q_rope)], dim=-1)  # (B, H, T, d_nope + d_rope)
+        # Step 3: apply RoPE only to the rotary slice and re-concatenate.
+        q_nope, q_rope = torch.split(
+            q_heads, [self.qk_nope_head_dim, self.qk_rope_head_dim], dim=-1
+        )  # (B, H, T, d_nope), (B, H, T, d_rope)
+        q_rope_rot = self.rope(q_rope)  # (B, H, T, d_rope)
+        return torch.cat([q_nope, q_rope_rot], dim=-1)  # (B, H, T, d_nope + d_rope)
 
     def _project_kv(self, tokens: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         """Project tokens to normalized ``kv_latent``, ``key``, and ``value`` tensors."""
+        # Step 1: compress tokens into KV latent plus decoupled rotary key slice.
         kv_raw = self.kv_down_projection(tokens)  # (B, T, kv_lora_rank + d_rope)
-        kv_latent, k_rope_raw = torch.split(kv_raw, [self.kv_lora_rank, self.qk_rope_head_dim], dim=-1)  # noqa: E501
+        kv_latent, k_rope_raw = torch.split(
+            kv_raw, [self.kv_lora_rank, self.qk_rope_head_dim], dim=-1
+        )  # (B, T, kv_lora_rank), (B, T, d_rope)
         kv_latent = self.kv_norm(kv_latent)  # (B, T, kv_lora_rank)
+        # Step 2: expand KV latent back to per-head keys (NoPE) and values.
         kv_up = self.kv_up_projection(kv_latent)  # (B, T, H * (d_nope + d_v))
-        kv_heads = self._split_heads(kv_up, self.num_heads, self.qk_nope_head_dim + self.v_head_dim)  # noqa: E501
-        k_nope, value = torch.split(kv_heads, [self.qk_nope_head_dim, self.v_head_dim], dim=-1)
+        kv_dim = self.qk_nope_head_dim + self.v_head_dim
+        kv_heads = self._split_heads(kv_up, self.num_heads, kv_dim)  # (B, H, T, d_nope + d_v)
+        k_nope, value = torch.split(
+            kv_heads, [self.qk_nope_head_dim, self.v_head_dim], dim=-1
+        )  # (B, H, T, d_nope), (B, H, T, d_v)
         if self.rope is None:
             return kv_latent, k_nope, value
+        # Step 3: apply optional RMSNorm + RoPE to shared rotary key and broadcast across heads.
         if self.k_rope_norm is not None:
-            k_rope_raw = self.k_rope_norm(k_rope_raw)  # (B, T, d_rope) RMSNorm on k^R
-        k_rope = self.rope(k_rope_raw.unsqueeze(1)).expand(-1, self.num_heads, -1, -1)  # (B,H,T,d)
-        return kv_latent, torch.cat([k_nope, k_rope], dim=-1), value
+            k_rope_raw = self.k_rope_norm(k_rope_raw)  # (B, T, d_rope)
+        k_rope_in = k_rope_raw.unsqueeze(1)  # (B, 1, T, d_rope)
+        k_rope_rot = self.rope(k_rope_in)  # (B, 1, T, d_rope)
+        k_rope = k_rope_rot.expand(-1, self.num_heads, -1, -1)  # (B, H, T, d_rope)
+        key = torch.cat([k_nope, k_rope], dim=-1)  # (B, H, T, d_nope + d_rope)
+        return kv_latent, key, value
 
     def forward(
         self,
@@ -165,9 +184,13 @@ class MultiHeadLatentAttention(AttentionBase):
             scale = 1.0 / math.sqrt(self.qk_head_dim)
             attended, weights = self._compute_attention(query, key, value, scale, mask=combined_mask)  # noqa: E501
         # Step 4: merge heads, apply optional sigmoid gate, and project output.
-        merged = attended.transpose(1, 2).contiguous().view(batch_size, seq_len, -1)  # (B,T,H*d_v)
+        transposed = attended.transpose(1, 2)  # (B, T, H, d_v)
+        contig = transposed.contiguous()  # (B, T, H, d_v)
+        merged = contig.view(batch_size, seq_len, -1)  # (B, T, H * d_v)
         if self.output_gate is not None:
-            merged = merged * torch.sigmoid(self.output_gate(tokens))  # (B, T, H*d_v) sigmoid gate
+            gate_logits = self.output_gate(tokens)  # (B, T, H * d_v)
+            gate_weights = torch.sigmoid(gate_logits)  # (B, T, H * d_v)
+            merged = merged * gate_weights  # (B, T, H * d_v)
         output = self.output_projection(merged)  # (B, T, model_dim)
         return {
             "output": output, "weights": weights, "kv_latent": kv_latent,
