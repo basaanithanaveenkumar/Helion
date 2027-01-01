@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stratified SFT Domain Balancing (40 / 15 / 45) &amp; Unified Prompt Templates · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/stratified_sft_and_prompt_templates.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Stratified SFT Domain Balancing (40 / 15 / 45) &amp; Unified Prompt Templates</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Stratified SFT Domain Balancing (40 / 15 / 45) &amp; Unified Prompt Templates" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#1-how-stratified-deficit-interleaving-works-beginner-walkthrough">1. How Stratified Deficit Interleaving Works (Beginner Walkthrough)</a></li><li><a href="#2-unified-sft-rl-prompt-templates">2. Unified SFT &amp; RL Prompt Templates</a></li><li><a href="#3-limits-what-is-not-run-yet">3. Limits &amp; What Is Not Run Yet</a></li></ol></nav>
+      <p><img src="../../assets/blog/stratified_sft_and_prompt_templates.jpg" alt="Helion Stratified SFT Balancing &amp; Unified Prompt Templates" loading="lazy"></p>
+<p><em>What to notice: Left — 14 granular SFT domain tags collapse into 3 macro buckets (40% English, 15% Math, 45% Code) and flow through <code>StratifiedDomainMixer</code>, which picks whichever domain has the largest cumulative deficit so every 20-sample window matches 8 English / 3 Math / 9 Code. Right — a single <code>PromptTemplateRegistry</code> serves both SFT and RL, prepending a domain-aware <code>system</code> turn only when the record does not already provide one.</em></p>
+<h2 id="why">Why</h2>
+<p>During pretraining, Helion protects every batch from random domain drift using deficit-interleaved mixing across English, Code, and Math. In Supervised Fine-Tuning (SFT), plain random sampling over 20+ datasets produces noisy micro-batches—sometimes overloaded with chat, sometimes starved of code or math—and inconsistent prompt formatting between datasets that ship a <code>system</code> prompt and datasets that omit one. Reinforcement Learning (RL) faces the same formatting gap when transitioning from SFT checkpoints to verifiable rewards (RLVR), preference optimization, or safety tuning.</p>
+<h2 id="what">What</h2>
+<ol>
+<li><strong><code>StratifiedDomainMixer</code></strong> (<a href="../../src/helion/data/mixing/stratified_domain_mixer.py"><code>stratified_domain_mixer.py</code></a>, registered under <code>LOADERS[&quot;stratified_domain_mixer&quot;]</code>) maps all 14 granular SFT domain tags into three macro domains and enforces a <strong>40% English / 15% Math / 45% Code</strong> balance via cumulative deficit scheduling.</li>
+<li><strong><code>sft_stratified_commercial_clean.yaml</code></strong> (<a href="../../configs/data/mixes/sft_stratified_commercial_clean.yaml"><code>configs/data/mixes/sft_stratified_commercial_clean.yaml</code></a>) combines 21 commercial-clean (<code>clean</code> / <code>filter_rows</code>, zero gated, zero Teacher-ToS) SFT datasets summing strictly to <code>0.40</code> English, <code>0.15</code> Math, and <code>0.45</code> Code.</li>
+<li><strong><code>PromptTemplateRegistry</code></strong> (<a href="../../src/helion/data/preprocessing/prompt_template_registry.py"><code>prompt_template_registry.py</code></a>, registered under <code>PROCESSORS[&quot;prompt_template_registry&quot;]</code>) backed by <a href="../../configs/data/prompt_templates.yaml"><code>configs/data/prompt_templates.yaml</code></a> injects concise, format-explicit <code>system</code> prompts <strong>only when missing</strong>, keeping native dataset system turns untouched across both <code>ChatMessageFormatter</code> (SFT) and <code>RlRecordFormatter</code> (RL).</li>
+<li><strong>Headline result:</strong> Across deterministic draws (<code>seed=42</code>, verified in unit tests), <code>StratifiedDomainMixer</code> holds every 20-sample window within <strong>±1 sample</strong> of <code>8 English / 3 Math / 9 Code</code>, and <code>PromptTemplateRegistry</code> keeps SFT (<code>SftLossMask</code> masking <code>system</code> tokens with <code>-100</code>) and RL prompts byte-for-byte aligned.</li>
+</ol>
+<hr>
+<h2 id="1-how-stratified-deficit-interleaving-works-beginner-walkthrough">1. How Stratified Deficit Interleaving Works (Beginner Walkthrough)</h2>
+<p>Imagine you want every 20 flashcards you study to contain <strong>8 English</strong>, <strong>3 Math</strong>, and <strong>9 Code</strong> cards. If you flip a weighted coin each time, you can easily draw 14 English cards and 0 Math cards in a row.</p>
+<p>Instead, <strong>deficit interleaving</strong> keeps a simple running scoreboard:</p>
+<p>$$\text{deficit}(d) = \text{target}(d) - \frac{\text{count}(d)}{\max(1, \text{total})}$$</p>
+<p>At every draw:</p>
+<ol>
+<li>Compute <code>deficit(d)</code> for each active macro domain (<code>english</code>, <code>math</code>, <code>code</code>).</li>
+<li>Pick the domain with the <strong>largest deficit</strong> (ties break deterministically: <code>english → math → code</code>).</li>
+<li>Draw one example from that domain&#x27;s dataset pool weighted by its dataset sub-weights.</li>
+<li>Increment <code>count(d)</code> and <code>total</code>.</li>
+</ol>
+<p>Because any domain that falls behind immediately jumps to the top of the scoreboard, the mixture stays tight inside every short window instead of only converging after millions of samples.</p>
+<h3>Macro-Domain Mapping</h3>
+<table><thead><tr><th>Macro Domain</th><th>Target Share</th><th>Granular Dataset <code>domain</code> Tags</th></tr></thead><tbody>
+<tr><td><strong>English</strong></td><td><code>40%</code> (<code>0.40</code>)</td><td><code>english</code>, <code>reasoning</code>, <code>safety</code>, <code>science</code>, <code>medical</code>, <code>finance</code>, <code>multilingual</code>, <code>rag</code>, <code>tables</code></td></tr>
+<tr><td><strong>Math</strong></td><td><code>15%</code> (<code>0.15</code>)</td><td><code>math</code>, <code>stem</code></td></tr>
+<tr><td><strong>Code</strong></td><td><code>45%</code> (<code>0.45</code>)</td><td><code>code</code>, <code>sql</code>, <code>agentic</code></td></tr>
+</tbody></table>
+<hr>
+<h2 id="2-unified-sft-rl-prompt-templates">2. Unified SFT &amp; RL Prompt Templates</h2>
+<p>Modern post-training recipes (Qwen3, DeepSeek-R1, Tulu 3, Nemotron) favor <strong>short, literal system prompts</strong> that avoid persona fluff and clearly state output contracts for reasoning (<code>&lt;think&gt;...&lt;/think&gt;</code>), tool use (<code>&lt;tool_call&gt;...&lt;/tool_call&gt;</code>), and deterministic RLVR extraction (<code>\boxed{...}</code>).</p>
+<p><code>configs/data/prompt_templates.yaml</code> defines 8 reusable templates:</p>
+<table><thead><tr><th>Template Key</th><th>Used For</th><th>Key Output Contract</th></tr></thead><tbody>
+<tr><td><code>english_default</code></td><td>Chat, QA, RAG, tables, multilingual</td><td>Clear, accurate, concise answer</td></tr>
+<tr><td><code>english_thinking</code></td><td>Reasoning / science / <code>has_thinking=true</code></td><td>Reason inside <code>&lt;think&gt;...&lt;/think&gt;</code> first</td></tr>
+<tr><td><code>math_sft</code></td><td>Math &amp; STEM SFT</td><td>Step-by-step derivation, verify calculations</td></tr>
+<tr><td><code>math_rlvr</code></td><td>Math &amp; STEM RLVR</td><td><code>&lt;think&gt;...&lt;/think&gt;</code> + final answer in <code>\boxed{...}</code></td></tr>
+<tr><td><code>code_sft</code></td><td>Code &amp; SQL SFT</td><td>Clean, idiomatic fenced code handling edge cases</td></tr>
+<tr><td><code>code_rlvr</code></td><td>Code &amp; SQL RLVR</td><td><code>&lt;think&gt;...&lt;/think&gt;</code> + single runnable fenced code block</td></tr>
+<tr><td><code>agentic_tool</code></td><td>SWE / tool-calling SFT &amp; RL</td><td>Valid JSON inside <code>&lt;tool_call&gt;...&lt;/tool_call&gt;</code>, grounded in <code>&lt;tool_response&gt;</code></td></tr>
+<tr><td><code>safety_default</code></td><td>Safety &amp; refusal tuning</td><td>Clear, concise refusal without lecturing</td></tr>
+</tbody></table>
+<h3>Deduplication &amp; Backward-Compatibility Rule</h3>
+<p>When <code>prompt_template</code> is enabled (<code>&quot;auto&quot;</code> or an explicit template key):</p>
+<ol>
+<li>If the record <strong>already contains any <code>role == &quot;system&quot;</code> turn</strong>, keep the dataset&#x27;s native system turn unchanged—never duplicate or overwrite it.</li>
+<li>Otherwise, prepend <code>{&quot;role&quot;: &quot;system&quot;, &quot;content&quot;: resolved_prompt}</code> before validation and ChatML rendering.</li>
+<li>Bare <code>ChatMessageFormatter()</code> and <code>RlRecordFormatter()</code> constructors default to <code>prompt_template=None</code> so existing callers and unit tests keep identical behavior until opted in via dataset or mix YAML.</li>
+<li>In SFT, <code>SftLossMask</code> masks the prepended <code>&lt;|im_start|&gt;system ... &lt;|im_end|&gt;\n</code> turn with <code>-100</code>, so gradients train only on assistant responses.</li>
+</ol>
+<hr>
+<h2 id="3-limits-what-is-not-run-yet">3. Limits &amp; What Is Not Run Yet</h2>
+<ul>
+<li><strong>No live GPU SFT run measured yet:</strong> All checks in this PR are deterministic CPU unit/integration tests and schema/license audits against the 21 dataset YAMLs in <code>sft_stratified_commercial_clean.yaml</code>.</li>
+<li><strong>Single-record vs. token-length balance:</strong> <code>StratifiedDomainMixer</code> balances <strong>record counts</strong> across the 3 macro domains; because long-CoT math/code traces can be longer than short chat turns, token-weighted loss monitoring per domain (<code>train/domain_loss/{english,code,math}</code>) should still be tracked during full SFT runs.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../sft_130_datasets_commercial_pipeline/">← 130 Curated Commercial-Permissive SFT &amp; Mid-Trai</a><a href="../stratified_wsd_data_mixing/">Stratified WSD Data Mixing in Helion: Pure Seque →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

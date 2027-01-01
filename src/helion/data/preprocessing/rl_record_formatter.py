@@ -9,6 +9,7 @@ from helion.core.registry import PROCESSORS
 from helion.data.licensing.license_filter import LicenseFilter
 from helion.data.licensing.license_policy import LicensePolicy
 from helion.data.preprocessing.canonical_sample_validator import CanonicalSampleValidator
+from helion.data.preprocessing.prompt_template_registry import PromptTemplateRegistry
 
 VALID_RL_STREAM_TYPES: frozenset[str] = frozenset({"rlvr", "preference", "reward_model", "safety"})
 _RLVR_PROMPTS = ("prompt", "problem", "problem_statement", "question", "messages")
@@ -31,6 +32,8 @@ class RlRecordFormatter:
         solve_rate_field: str | None = None, license_field: str | None = None,
         filters: dict[str, Any] | None = None, policy: LicensePolicy | None = None,
         validator: CanonicalSampleValidator | None = None,
+        prompt_template: str | None = None,
+        template_registry: PromptTemplateRegistry | None = None,
     ) -> None:
         """Validate stream type, filter bounds, and optional record-level filters."""
         if rl_stream_type not in VALID_RL_STREAM_TYPES:
@@ -40,6 +43,13 @@ class RlRecordFormatter:
         self.chosen_field, self.rejected_field = chosen_field, rejected_field
         self.solve_rate_field, self.filters = solve_rate_field, dict(filters or {})
         self.validator = validator if validator is not None else CanonicalSampleValidator()
+        self.prompt_template = prompt_template
+        if template_registry is not None:
+            self.template_registry: PromptTemplateRegistry | None = template_registry
+        elif prompt_template is not None:
+            self.template_registry = PromptTemplateRegistry.from_yaml()
+        else:
+            self.template_registry = None
         self._min_rate, self._max_rate = self._parse_band(self.filters)
         self._license_filter = self._build_license_filter(license_field, self.filters, policy)
         self._source_field = str(self.filters.get("source_field", "source"))
@@ -172,6 +182,13 @@ class RlRecordFormatter:
         return [{"role": "user", "content": text}] if text else []
 
     def _emit_prompt(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+        if self.prompt_template is not None and self.template_registry is not None:
+            messages = self.template_registry.ensure_system_prompt(
+                messages,
+                self.prompt_template,
+                domain=self.domain,
+                stream_type=self.rl_stream_type,
+            )
         rendered = self.validator.render_messages(messages, add_generation_prompt=True)
         return {"domain": self.domain, "messages": messages, "prompt": rendered}
 

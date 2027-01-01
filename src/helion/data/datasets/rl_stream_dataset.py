@@ -36,7 +36,7 @@ class RlStreamDataset:
         "builder", "data_files", "requires_hf_token", "license_field",
         "requires_attribution", "enabled", "filters", "compliance_tier",
         "rl_category", "rl_stream_type", "prompt_field", "target_field",
-        "chosen_field", "rejected_field", "solve_rate_field",
+        "chosen_field", "rejected_field", "solve_rate_field", "prompt_template",
     }
     spec: DatasetSpec
     policy: LicensePolicy
@@ -53,7 +53,8 @@ class RlStreamDataset:
         rl_category: RlCategory | None = None, rl_stream_type: RlStreamType = "rlvr",
         prompt_field: str | None = None, target_field: str | None = None,
         chosen_field: str | None = None, rejected_field: str | None = None,
-        solve_rate_field: str | None = None, policy: LicensePolicy | None = None,
+        solve_rate_field: str | None = None, prompt_template: str | None = None,
+        policy: LicensePolicy | None = None,
         max_records: int | None = None, skip_rows: int = 0, allow_teacher_tos: bool = False,
     ) -> None:
         """Validate compliance tier, license policy, row-filter declarations, and bounds."""
@@ -68,7 +69,7 @@ class RlStreamDataset:
             rl_category=rl_category, rl_stream_type=rl_stream_type,
             prompt_field=prompt_field, target_field=target_field,
             chosen_field=chosen_field, rejected_field=rejected_field,
-            solve_rate_field=solve_rate_field,
+            solve_rate_field=solve_rate_field, prompt_template=prompt_template,
         )
         self._validate_compliance(allow_teacher_tos)
         self._validate_bounds(skip_rows, max_records)
@@ -78,6 +79,7 @@ class RlStreamDataset:
             target_field=target_field, chosen_field=chosen_field,
             rejected_field=rejected_field, solve_rate_field=solve_rate_field,
             license_field=license_field, filters=flt, policy=self.policy,
+            prompt_template=prompt_template,
         )
 
     @staticmethod
