@@ -110,7 +110,7 @@ shifted_embed = torch.cat([token_embeddings[:, shift:, :], pad], dim=1)  # (B, T
 <li><strong>Unrolled parameter growth:</strong> full <code>FFN = 8192</code> width adds <code>~119.55M</code> params per <code>1</code>-layer stage (you can still override <code>ffn_hidden_dim: 4096</code> in YAML if you want a smaller compact stage). For constant parameter overhead across deeper horizons, see <a href="../deepseek_mtp_looped_shared_7b/">Variant B: Looped Shared-Block MTP</a> or <a href="../deepseek_mtp_elr_conditioned_7b/">Variant C1: ELR-Conditioned Looped MTP</a>.</li>
 <li><strong>Single-GPU compute cost:</strong> running 5 extra full-width blocks per step adds forward/backward compute on top of the 7B trunk (<code>seq_len = 8192</code>); expect slightly lower <code>tok/s</code> than <code>mtp: null</code> (exact delta must be benchmarked on the RTX PRO 6000).</li>
 </ul>
-      <nav class="post-nav" aria-label="Post navigation"><a href="../deepseek_mtp_looped_shared_7b/">← Variant B: Looped Shared-Block DeepSeek-V3 MTP o</a><a href="../dynamic_loop_depth_loss_weighting/">Dynamic Loop-Depth (`k`) Loss Weighting in Helio →</a></nav>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../deepseek_mtp_looped_shared_7b/">← Variant B: Looped Shared-Block DeepSeek-V3 MTP o</a><a href="../dpo_preference_alignment_pipeline/">End-to-End DPO Preference Alignment Pipeline in  →</a></nav>
     </article>
   </main>
 </body>

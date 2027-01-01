@@ -1,0 +1,24 @@
+# Direct Preference Optimization (DPO) config for Helion 700M dense looped model.
+model_config: configs/models/helion_700m/dense_looped_k1_8.yaml
+init_from: null
+ref_model_path: null
+tokenizer_path: artifacts/tokenizer/super_bpe_64k
+data_mix: configs/data/mixes/rl_preference_commercial_clean.yaml
+metrics_config: configs/metrics/dpo.yaml
+output_dir: outputs/runs/dpo/helion_700m_dpo
+beta: 0.1
+loss_type: sigmoid
+label_smoothing: 0.0
+sft_loss_weight: 0.0
+reference_free: false
+max_seq_len: 2048
+batch_size: 2
+grad_accum_steps: 4
+lr: 5.0e-7
+weight_decay: 0.0
+grad_clip_norm: 1.0
+max_steps: 1000
+log_every_steps: 10
+save_every_steps: 250
+allow_teacher_tos: false
+seed: 42
