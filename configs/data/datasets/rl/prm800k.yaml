@@ -1,0 +1,15 @@
+# #121 (reward_modeling / clean): 800K human step-level mathematical process-reward annotations in Parquet
+type: hf_rl
+name: prm800k
+hf_repo: tasksource/PRM800K
+subset: null
+split: train
+domain: reward_model
+license: mit
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

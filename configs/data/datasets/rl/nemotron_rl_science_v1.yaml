@@ -1,0 +1,15 @@
+# #51 (agentic_tool_rlvr / clean): 151K verifiable STEM & scientific reasoning RLVR tasks
+type: hf_rl
+name: nemotron_rl_science_v1
+hf_repo: nvidia/Nemotron-RL-Science-v1
+subset: null
+split: train
+domain: agentic
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

@@ -1,0 +1,15 @@
+# #133 (safety_guardrail / clean): 515K multilingual safety-guardrail classification & RL reward training data
+type: hf_rl
+name: nemotron_safety_guard_dataset_v3
+hf_repo: nvidia/Nemotron-Safety-Guard-Dataset-v3
+subset: null
+split: train
+domain: safety
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: safety_guardrail
+rl_stream_type: safety
+filters: {}

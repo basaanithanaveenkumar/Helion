@@ -1,0 +1,15 @@
+# #27 (code_swe_rlvr / clean): 110K agentless SWE repair prompts (16K–32K context, decontaminated vs. SWE-bench Verified)
+type: hf_rl
+name: nemotron_cascade_rl_swe
+hf_repo: nvidia/Nemotron-Cascade-RL-SWE
+subset: null
+split: train
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

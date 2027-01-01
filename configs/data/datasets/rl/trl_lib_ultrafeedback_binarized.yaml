@@ -1,0 +1,15 @@
+# #101 (preference_dpo / teacher_tos): 63.1K TRL conversational Parquet UltraFeedback DPO split
+type: hf_rl
+name: trl_lib_ultrafeedback_binarized
+hf_repo: trl-lib/ultrafeedback_binarized
+subset: null
+split: train
+domain: preference
+license: mit
+requires_attribution: false
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}

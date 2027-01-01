@@ -1,0 +1,15 @@
+# #124 (reward_modeling / clean): Financial reasoning & Fin-PRM dense step-level reward signal collection
+type: hf_rl
+name: cflue
+hf_repo: DianJin/CFLUE
+subset: null
+split: train
+domain: reward_model
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

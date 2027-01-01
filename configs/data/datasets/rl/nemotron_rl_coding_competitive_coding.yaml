@@ -1,0 +1,15 @@
+# #25 (code_swe_rlvr / clean): 16.1K competitive programming prompts + executable unit tests (NeMo Gym)
+type: hf_rl
+name: nemotron_rl_coding_competitive_coding
+hf_repo: nvidia/Nemotron-RL-coding-competitive_coding
+subset: null
+split: train
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

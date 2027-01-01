@@ -1,0 +1,15 @@
+# #108 (preference_dpo / teacher_tos): 50.2K code preference pairs rated on correctness & readability
+type: hf_rl
+name: codeultrafeedback_standard
+hf_repo: RLHFlow/CodeUltraFeedback-standard
+subset: null
+split: train
+domain: preference
+license: apache-2.0
+requires_attribution: false
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}

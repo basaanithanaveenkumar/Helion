@@ -1,0 +1,15 @@
+# #37 (code_swe_rlvr / clean): Procedurally synthesized repository-level SWE RL environments
+type: hf_rl
+name: r2e_gym_v1
+hf_repo: R2E-Gym/R2E-Gym-V1
+subset: null
+split: train
+domain: code
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

@@ -1,0 +1,15 @@
+# #32 (code_swe_rlvr / clean): 10K–100K verified SWE RL environment tasks tagged for `verifiers`
+type: hf_rl
+name: scale_swe_verified
+hf_repo: PrimeIntellect/Scale-SWE-Verified
+subset: null
+split: train
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

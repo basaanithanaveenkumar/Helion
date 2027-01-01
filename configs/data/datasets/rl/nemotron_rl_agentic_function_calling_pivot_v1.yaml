@@ -1,0 +1,15 @@
+# #44 (agentic_tool_rlvr / clean): 9.62K single-step tool-use & argument-comparison RL tasks (NeMo Gym)
+type: hf_rl
+name: nemotron_rl_agentic_function_calling_pivot_v1
+hf_repo: nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1
+subset: null
+split: train
+domain: agentic
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

@@ -1,0 +1,15 @@
+# #97 (preference_dpo / clean): 70K reasoning DPO pairs with `rejection_reason` and step-indexing fields
+type: hf_rl
+name: dpo_reasoning_70k
+hf_repo: stindardlogic/dpo-reasoning-70k
+subset: null
+split: train
+domain: preference
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}

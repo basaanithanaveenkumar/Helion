@@ -1,0 +1,15 @@
+# #70 (if_logic_rlvr / clean): 9.04K free-form layout & stylistic constraint RLVR tasks
+type: hf_rl
+name: nemotron_rl_instruction_following_free_form_formatting_v1
+hf_repo: nvidia/Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1
+subset: null
+split: train
+domain: instruction_following
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: if_logic_rlvr
+rl_stream_type: rlvr
+filters: {}

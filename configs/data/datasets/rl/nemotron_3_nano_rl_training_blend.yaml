@@ -1,0 +1,15 @@
+# #54 (agentic_tool_rlvr / clean): 58K unified multi-domain RLVR blend used for Nemotron-3-Nano
+type: hf_rl
+name: nemotron_3_nano_rl_training_blend
+hf_repo: nvidia/Nemotron-3-Nano-RL-Training-Blend
+subset: null
+split: train
+domain: agentic
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

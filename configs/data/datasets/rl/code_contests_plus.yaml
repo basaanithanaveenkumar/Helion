@@ -1,0 +1,15 @@
+# #31 (code_swe_rlvr / clean): 11.69K competitive problems with validated 1x–5x tests, generators & multi-answer checkers
+type: hf_rl
+name: code_contests_plus
+hf_repo: ByteDance-Seed/Code-Contests-Plus
+subset: null
+split: train
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

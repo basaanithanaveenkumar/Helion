@@ -1,0 +1,15 @@
+# #127 (reward_modeling / teacher_tos): 200K Prometheus2 judge critiques in standardized preference format
+type: hf_rl
+name: prometheus2_preference_standard
+hf_repo: RLHFlow/Prometheus2-preference-standard
+subset: null
+split: train
+domain: reward_model
+license: apache-2.0
+requires_attribution: false
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

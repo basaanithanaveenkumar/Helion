@@ -1,0 +1,15 @@
+# #130 (safety_guardrail / clean): 1.27K agentic indirect prompt-injection defense RL tasks
+type: hf_rl
+name: nemotron_rl_agentic_indirect_prompt_injection_v1
+hf_repo: nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1
+subset: null
+split: train
+domain: safety
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: safety_guardrail
+rl_stream_type: rlvr
+filters: {}

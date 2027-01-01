@@ -1,0 +1,15 @@
+# #9 (math_rlvr / clean): 40K competition math problems (AIME, AMC, Omni-MATH, Still) with ground truth
+type: hf_rl
+name: deepscaler_preview_dataset
+hf_repo: agentica-org/DeepScaleR-Preview-Dataset
+subset: null
+split: train
+domain: math
+license: mit
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: math_rlvr
+rl_stream_type: rlvr
+filters: {}

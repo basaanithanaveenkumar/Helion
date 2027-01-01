@@ -1,0 +1,15 @@
+# #128 (reward_modeling / clean): Coding LLM-as-a-Judge reward & critique calibration dataset
+type: hf_rl
+name: llm_judge_teammate_coding
+hf_repo: ai4he/llm-judge-teammate-coding
+subset: null
+split: train
+domain: reward_model
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

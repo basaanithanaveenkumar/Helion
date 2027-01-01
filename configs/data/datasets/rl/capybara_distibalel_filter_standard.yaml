@@ -1,0 +1,15 @@
+# #107 (preference_dpo / teacher_tos): 14.8K filtered multi-turn Capybara preference pairs in standard schema
+type: hf_rl
+name: capybara_distibalel_filter_standard
+hf_repo: RLHFlow/Capybara-distibalel-Filter-standard
+subset: null
+split: train
+domain: preference
+license: apache-2.0
+requires_attribution: false
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}

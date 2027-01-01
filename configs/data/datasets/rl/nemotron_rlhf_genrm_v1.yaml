@@ -1,0 +1,15 @@
+# #116 (reward_modeling / clean): 199K Generative Reward Model (critique + verdict) training trajectories
+type: hf_rl
+name: nemotron_rlhf_genrm_v1
+hf_repo: nvidia/Nemotron-RLHF-GenRM-v1
+subset: null
+split: train
+domain: reward_model
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

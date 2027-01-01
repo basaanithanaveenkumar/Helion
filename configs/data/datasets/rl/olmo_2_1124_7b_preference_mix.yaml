@@ -1,0 +1,24 @@
+# #112 (preference_dpo / filter_rows): 378K OLMo 2 preference pairs; filter `chosen_model`/`rejected_model` to Apache/MIT generators
+type: hf_rl
+name: olmo_2_1124_7b_preference_mix
+hf_repo: allenai/olmo-2-1124-7b-preference-mix
+subset: null
+split: train
+domain: preference
+license: odc-by
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: filter_rows
+rl_category: preference_dpo
+rl_stream_type: preference
+filters:
+  model_fields:
+  - chosen_model
+  - rejected_model
+  exclude_models:
+  - gpt-4
+  - gpt-4o
+  - gpt-4-turbo
+  - claude-3
+  - claude-3.5

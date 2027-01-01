@@ -1,0 +1,18 @@
+# #10 (math_rlvr / gated): 251K uniquely verifiable open-ended math prompts with `llama8b_solve_rate` difficulty tags
+type: hf_rl
+name: big_math_rl_verified
+hf_repo: SynthLabsAI/Big-Math-RL-Verified
+subset: null
+split: train
+domain: math
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: true
+compliance_tier: gated
+rl_category: math_rlvr
+rl_stream_type: rlvr
+solve_rate_field: llama8b_solve_rate
+filters:
+  min_solve_rate: 0.05
+  max_solve_rate: 0.85

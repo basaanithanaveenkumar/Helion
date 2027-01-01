@@ -1,0 +1,15 @@
+# #55 (agentic_tool_rlvr / clean): 6-stage RLVR/SWE/RLHF blend used for Nemotron-3-Super
+type: hf_rl
+name: nemotron_rl_super_training_blends
+hf_repo: nvidia/Nemotron-RL-Super-Training-Blends
+subset: null
+split: train
+domain: agentic
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

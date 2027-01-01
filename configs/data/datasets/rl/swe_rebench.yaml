@@ -1,0 +1,21 @@
+# #39 (code_swe_rlvr / filter_rows): Continuous real-world GitHub SWE RL tasks; filter `license_name` to MIT/Apache/BSD
+type: hf_rl
+name: swe_rebench
+hf_repo: nebius/SWE-rebench
+subset: null
+split: train
+domain: code
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: filter_rows
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+license_field: license_name
+filters:
+  allowed_record_licenses:
+  - mit
+  - apache-2.0
+  - bsd-2-clause
+  - bsd-3-clause

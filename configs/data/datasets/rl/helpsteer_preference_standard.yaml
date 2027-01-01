@@ -1,0 +1,15 @@
+# #118 (reward_modeling / clean): 37.1K HelpSteer converted directly into pairwise chosen/rejected RM schema
+type: hf_rl
+name: helpsteer_preference_standard
+hf_repo: RLHFlow/Helpsteer-preference-standard
+subset: null
+split: train
+domain: reward_model
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

@@ -1,0 +1,15 @@
+# #113 (reward_modeling / clean): 37.1K human-annotated 5-attribute SteerLM helpfulness/correctness ratings
+type: hf_rl
+name: helpsteer
+hf_repo: nvidia/HelpSteer
+subset: null
+split: train
+domain: reward_model
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

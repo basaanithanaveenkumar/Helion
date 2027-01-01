@@ -1,0 +1,15 @@
+# #58 (agentic_tool_rlvr / clean): 250K executable agentic tool-calling RLVR/GRPO samples
+type: hf_rl
+name: openagent_toolcall_rlvr_250k
+hf_repo: moonlight54/OpenAgent-ToolCall-RLVR-250K
+subset: null
+split: train
+domain: agentic
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+filters: {}

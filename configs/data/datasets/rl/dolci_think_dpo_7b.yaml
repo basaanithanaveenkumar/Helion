@@ -1,0 +1,24 @@
+# #110 (preference_dpo / filter_rows): OLMo 3 7B Think long-CoT DPO preference mixture
+type: hf_rl
+name: dolci_think_dpo_7b
+hf_repo: allenai/Dolci-Think-DPO-7B
+subset: null
+split: train
+domain: preference
+license: odc-by
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: filter_rows
+rl_category: preference_dpo
+rl_stream_type: preference
+filters:
+  source_field: source
+  model_fields:
+  - chosen_model
+  - rejected_model
+  exclude_models:
+  - gpt-4
+  - gpt-4o
+  - claude-3
+  - claude-3.5

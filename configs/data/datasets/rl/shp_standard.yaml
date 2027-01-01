@@ -1,0 +1,15 @@
+# #92 (preference_dpo / clean): 93.3K high-confidence filtered SHP preference pairs in chat schema
+type: hf_rl
+name: shp_standard
+hf_repo: RLHFlow/SHP-standard
+subset: null
+split: train
+domain: preference
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}

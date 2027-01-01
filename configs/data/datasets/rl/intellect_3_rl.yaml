@@ -1,0 +1,18 @@
+# #57 (agentic_tool_rlvr / clean): Multi-domain RLVR prompts with model pass-rate difficulty metadata (`avg@8_*`)
+type: hf_rl
+name: intellect_3_rl
+hf_repo: PrimeIntellect/INTELLECT-3-RL
+subset: null
+split: train
+domain: agentic
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: agentic_tool_rlvr
+rl_stream_type: rlvr
+solve_rate_field: avg@8_qwen3_4b
+filters:
+  min_solve_rate: 0.05
+  max_solve_rate: 0.85

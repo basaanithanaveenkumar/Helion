@@ -1,0 +1,15 @@
+# #30 (code_swe_rlvr / clean): Codeforces problem archive with generated Parquet test suites (`generated_tests/*.parquet`)
+type: hf_rl
+name: codeforces
+hf_repo: open-r1/codeforces
+subset: null
+split: train
+domain: code
+license: odc-by
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: code_swe_rlvr
+rl_stream_type: rlvr
+filters: {}

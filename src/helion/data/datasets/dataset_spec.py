@@ -1,4 +1,4 @@
-"""Validated configuration model for registered text datasets."""
+"""Validated configuration model for registered text and RL datasets."""
 
 from typing import Any, Literal
 
@@ -6,6 +6,16 @@ from helion.core.strict_model import StrictModel
 
 ComplianceTier = Literal["clean", "filter_rows", "gated", "teacher_tos"]
 MessageFormat = Literal["text", "messages", "conversations", "prompt_response", "auto"]
+RlCategory = Literal[
+    "math_rlvr",
+    "code_swe_rlvr",
+    "agentic_tool_rlvr",
+    "if_logic_rlvr",
+    "preference_dpo",
+    "reward_modeling",
+    "safety_guardrail",
+]
+RlStreamType = Literal["rlvr", "preference", "reward_model", "safety"]
 
 
 class DatasetSpec(StrictModel):
@@ -32,3 +42,10 @@ class DatasetSpec(StrictModel):
     message_format: MessageFormat = "text"
     filters: dict[str, Any] = {}
     path: str | None = None
+    rl_category: RlCategory | None = None
+    rl_stream_type: RlStreamType | None = None
+    prompt_field: str | None = None
+    target_field: str | None = None
+    chosen_field: str | None = None
+    rejected_field: str | None = None
+    solve_rate_field: str | None = None

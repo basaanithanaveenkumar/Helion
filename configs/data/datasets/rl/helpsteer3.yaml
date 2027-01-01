@@ -1,0 +1,15 @@
+# #115 (reward_modeling / clean): 133K human-annotated General, STEM, Code & Multilingual preference + edit RM set
+type: hf_rl
+name: helpsteer3
+hf_repo: nvidia/HelpSteer3
+subset: preference
+split: train
+domain: reward_model
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

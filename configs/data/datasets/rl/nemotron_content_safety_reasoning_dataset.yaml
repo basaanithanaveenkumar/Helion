@@ -1,0 +1,15 @@
+# #135 (safety_guardrail / clean): Policy-deliberation & safety-reasoning reward traces
+type: hf_rl
+name: nemotron_content_safety_reasoning_dataset
+hf_repo: nvidia/Nemotron-Content-Safety-Reasoning-Dataset
+subset: null
+split: train
+domain: safety
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: safety_guardrail
+rl_stream_type: safety
+filters: {}

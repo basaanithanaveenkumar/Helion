@@ -1,0 +1,15 @@
+# #117 (reward_modeling / clean): 81.8K multi-domain scalar & pairwise Reward Model training pairs
+type: hf_rl
+name: nemotron_cascade_rm_training
+hf_repo: nvidia/Nemotron-Cascade-RM-Training
+subset: null
+split: train
+domain: reward_model
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

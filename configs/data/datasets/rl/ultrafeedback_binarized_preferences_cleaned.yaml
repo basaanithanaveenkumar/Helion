@@ -1,0 +1,15 @@
+# #103 (preference_dpo / teacher_tos): Deduplicated, TruthfulQA-cleaned UltraFeedback preference pairs
+type: hf_rl
+name: ultrafeedback_binarized_preferences_cleaned
+hf_repo: argilla/ultrafeedback-binarized-preferences-cleaned
+subset: null
+split: train
+domain: preference
+license: mit
+requires_attribution: false
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}

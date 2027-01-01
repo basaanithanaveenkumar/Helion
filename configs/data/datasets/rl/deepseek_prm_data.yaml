@@ -1,0 +1,15 @@
+# #123 (reward_modeling / clean): Step-level mathematical process-reward training trajectories
+type: hf_rl
+name: deepseek_prm_data
+hf_repo: RLHFlow/Deepseek-PRM-Data
+subset: null
+split: train
+domain: reward_model
+license: mit
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

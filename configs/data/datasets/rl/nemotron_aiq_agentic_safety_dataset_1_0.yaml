@@ -1,0 +1,15 @@
+# #134 (safety_guardrail / clean): 10.8K agentic workflow safety & policy-violation scenarios
+type: hf_rl
+name: nemotron_aiq_agentic_safety_dataset_1_0
+hf_repo: nvidia/Nemotron-AIQ-Agentic-Safety-Dataset-1.0
+subset: null
+split: train
+domain: safety
+license: cc-by-4.0
+requires_attribution: true
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: safety_guardrail
+rl_stream_type: safety
+filters: {}

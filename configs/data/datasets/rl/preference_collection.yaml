@@ -1,0 +1,15 @@
+# #126 (reward_modeling / teacher_tos): 200K pairwise rubric-based judge preference critiques
+type: hf_rl
+name: preference_collection
+hf_repo: prometheus-eval/Preference-Collection
+subset: null
+split: train
+domain: reward_model
+license: apache-2.0
+requires_attribution: false
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: reward_modeling
+rl_stream_type: reward_model
+filters: {}

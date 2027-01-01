@@ -1,0 +1,15 @@
+# #94 (preference_dpo / clean): 135K multilingual human-ranked conversation trees with quality scores
+type: hf_rl
+name: oasst2
+hf_repo: OpenAssistant/oasst2
+subset: null
+split: train
+domain: preference
+license: apache-2.0
+requires_attribution: false
+enabled: true
+requires_hf_token: false
+compliance_tier: clean
+rl_category: preference_dpo
+rl_stream_type: preference
+filters: {}
