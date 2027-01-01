@@ -46,11 +46,14 @@ class DepthDistillRunner:
     def _valid_count(self, batch: dict[str, Tensor]) -> float:
         """Count valid target tokens in a micro-batch for exact token-weighted averaging."""
         if "labels" in batch:
-            valid = (batch["labels"] != -100).float()
+            valid = (batch["labels"] != -100).float()  # (B, T)
             mask = batch.get("loss_mask")
-            return float((valid * mask.to(valid) if mask is not None else valid).sum().item())
+            if mask is not None:
+                valid = valid * mask.to(valid)  # (B, T)
+            return float(valid.sum().item())
         if "loss_mask" in batch:
-            return float(batch["loss_mask"].float().sum().item())
+            mask_fp32 = batch["loss_mask"].float()  # (B, T)
+            return float(mask_fp32.sum().item())
         return float(batch["input_ids"].numel())
 
     def _generate_on_policy(self, prompt_ids: Tensor) -> Tensor:
@@ -65,7 +68,8 @@ class DepthDistillRunner:
                 if max_len is not None and seq.shape[1] >= int(max_len):
                     break
                 out = self.model(seq, num_loops=self.config.student_loops)
-                next_tok = out["logits"][:, -1, :].argmax(dim=-1, keepdim=True)  # (B, 1)
+                last_logits = out["logits"][:, -1, :]  # (B, V)
+                next_tok = last_logits.argmax(dim=-1, keepdim=True)  # (B, 1)
                 seq = torch.cat([seq, next_tok], dim=1)  # (B, T + k)
         return seq
 
@@ -74,20 +78,27 @@ class DepthDistillRunner:
     ) -> tuple[Tensor | None, Tensor | None, Tensor | None]:
         """Keep CE masked on generated tokens while enabling KL on all generated tokens."""
         extra = input_ids.shape[1]
-        base_len = labels.shape[1] if labels is not None else (
-            mask.shape[1] if mask is not None else extra
-        )
+        if labels is not None:
+            base_len = labels.shape[1]
+        elif mask is not None:
+            base_len = mask.shape[1]
+        else:
+            base_len = extra
         distill_mask = mask
         if extra > base_len:
             pad_len = extra - base_len
             if labels is not None:
-                valid_prompt = (labels != -100).float()
+                valid_prompt = (labels != -100).float()  # (B, T_prompt)
                 if mask is not None:
-                    valid_prompt = valid_prompt * mask.to(valid_prompt)
-                distill_mask = torch.nn.functional.pad(valid_prompt, (0, pad_len), value=1.0)
-                labels = torch.nn.functional.pad(labels, (0, pad_len), value=-100)
+                    valid_prompt = valid_prompt * mask.to(valid_prompt)  # (B, T_prompt)
+                distill_mask = torch.nn.functional.pad(
+                    valid_prompt, (0, pad_len), value=1.0
+                )  # (B, T_total)
+                labels = torch.nn.functional.pad(labels, (0, pad_len), value=-100)  # (B, T_total)
             elif mask is not None:
-                distill_mask = torch.nn.functional.pad(mask, (0, pad_len), value=1.0)
+                distill_mask = torch.nn.functional.pad(
+                    mask, (0, pad_len), value=1.0
+                )  # (B, T_total)
         return labels, mask, distill_mask
 
     def _forward_losses(
@@ -98,34 +109,38 @@ class DepthDistillRunner:
         distill_mask: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, dict[str, Any]]:
         """Compute teacher logits (eval, no_grad), student logits (train), and combined losses."""
+        # Step 1: run teacher forward pass in eval mode without gradients.
         self.model.eval()
         with torch.no_grad():
             teacher_out = self.model(input_ids, num_loops=self.config.teacher_loops)
             teacher_logits = teacher_out["logits"]  # (B, T, V)
+        # Step 2: run student forward pass in train mode.
         self.model.train()
         student_out = self.model(input_ids, num_loops=self.config.student_loops)
         student_logits = student_out["logits"]  # (B, T, V)
-        d_labels = None if (self.config.on_policy_generate and distill_mask is not None) else labels
+        # Step 3: compute distillation loss, optional CE loss, and optional MoE aux loss.
+        is_on_policy_masked = self.config.on_policy_generate and distill_mask is not None
+        d_labels = None if is_on_policy_masked else labels
         d_mask = distill_mask if distill_mask is not None else mask
-        distill_loss = self.distill_loss(
+        distill_out = self.distill_loss(
             student_logits, teacher_logits, labels=d_labels, loss_mask=d_mask
-        )["loss"]  # ()
+        )
+        distill_loss = distill_out["loss"]  # ()
         ce_loss = distill_loss.new_zeros(())  # ()
         if self.config.ce_weight > 0.0:
             if labels is None:
                 raise ValueError("labels are required in batch when ce_weight > 0.0.")
-            ce_loss = self.ce_loss(student_logits, labels, loss_mask=mask)["loss"]  # ()
+            ce_out = self.ce_loss(student_logits, labels, loss_mask=mask)
+            ce_loss = ce_out["loss"]  # ()
         raw_moe_aux = student_out.get("aux_losses", {}).get("moe_balance")
-        moe_aux = (
-            raw_moe_aux * self.config.moe_aux_coeff
-            if raw_moe_aux is not None and self.config.moe_aux_coeff > 0.0
-            else distill_loss.new_zeros(())
-        )  # ()
-        total_loss = (
-            self.config.distill_weight * distill_loss
-            + self.config.ce_weight * ce_loss
-            + moe_aux
-        )  # ()
+        if raw_moe_aux is not None and self.config.moe_aux_coeff > 0.0:
+            moe_aux = raw_moe_aux * self.config.moe_aux_coeff  # ()
+        else:
+            moe_aux = distill_loss.new_zeros(())  # ()
+        # Step 4: combine weighted loss terms.
+        weighted_distill = self.config.distill_weight * distill_loss  # ()
+        weighted_ce = self.config.ce_weight * ce_loss  # ()
+        total_loss = weighted_distill + weighted_ce + moe_aux  # ()
         diag = student_out.get("diagnostics") or {}
         return total_loss, distill_loss, ce_loss, moe_aux, diag
 
@@ -158,17 +173,22 @@ class DepthDistillRunner:
         seqs: list[list[Tensor]] = [d["expert_load"] for d in diags if d.get("expert_load")]
         if not seqs:
             return []
-        return [
-            torch.stack([s[i].detach().float() for s in seqs]).mean(dim=0)
-            for i in range(len(seqs[0]))
-        ]
+        num_layers = len(seqs[0])
+        averaged: list[Tensor] = []
+        for layer_idx in range(num_layers):
+            layer_loads = [s[layer_idx].detach().float() for s in seqs]
+            stacked = torch.stack(layer_loads)  # (num_micro_batches, E)
+            mean_load = stacked.mean(dim=0)  # (E,)
+            averaged.append(mean_load)
+        return averaged
 
     def _finish_optimizer_step(self, diags: list[dict[str, Any]]) -> float:
         """Unscale, clip gradients, step optimizer, and update MoE router biases."""
         if self.scaler.is_enabled():
             self.scaler.unscale_(self.optimizer)
         clip = self.config.grad_clip_norm if self.config.grad_clip_norm > 0 else float("inf")
-        grad_norm = float(torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip).item())
+        grad_norm_tensor = torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip)
+        grad_norm = float(grad_norm_tensor.item())
         self.scaler.step(self.optimizer)
         self.scaler.update()
         avg_loads = self._aggregate_expert_loads(diags)

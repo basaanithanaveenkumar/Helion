@@ -12,17 +12,24 @@ from torch.optim import Optimizer
 
 def _quantize_blockwise(tensor: Tensor, block_size: int) -> tuple[Tensor, Tensor]:
     """Quantize a tensor to symmetric int8 with fp32 per-block absmax scales."""
+    # Step 1: flatten to fp32 and pad to a whole number of blocks.
     flat = tensor.detach().float().reshape(-1)  # (N,)
     numel = flat.numel()
     num_blocks = (numel + block_size - 1) // block_size
     pad_size = num_blocks * block_size - numel
     if pad_size > 0:
         flat = F.pad(flat, (0, pad_size))  # (num_blocks * block_size,)
+    # Step 2: compute per-block absmax scales and inverse multipliers.
     blocks = flat.view(num_blocks, block_size)  # (num_blocks, block_size)
     scales = blocks.abs().amax(dim=1)  # (num_blocks,)
-    inv_scales = torch.where(scales > 0.0, 127.0 / scales, torch.zeros_like(scales))
-    quant = (blocks * inv_scales.unsqueeze(1)).round().clamp(-127.0, 127.0).to(torch.int8)
-    quant = quant.reshape(-1)[:numel].view_as(tensor).contiguous()  # same shape as tensor
+    zeros = torch.zeros_like(scales)  # (num_blocks,)
+    inv_scales = torch.where(scales > 0.0, 127.0 / scales, zeros)  # (num_blocks,)
+    # Step 3: scale, round, clamp to int8 range, and restore original shape.
+    scaled = blocks * inv_scales.unsqueeze(1)  # (num_blocks, block_size)
+    rounded = scaled.round()  # (num_blocks, block_size)
+    clamped = rounded.clamp(-127.0, 127.0)  # (num_blocks, block_size)
+    quant_flat = clamped.to(torch.int8).reshape(-1)  # (num_blocks * block_size,)
+    quant = quant_flat[:numel].view_as(tensor).contiguous()  # same shape as tensor
     return quant, scales
 
 
@@ -35,23 +42,32 @@ def _dequantize_blockwise(quant: Tensor, scales: Tensor, block_size: int) -> Ten
     if pad_size > 0:
         flat = F.pad(flat, (0, pad_size))  # (num_blocks * block_size,)
     blocks = flat.view(num_blocks, block_size)  # (num_blocks, block_size)
-    dequant = blocks * (scales.float() / 127.0).unsqueeze(1)  # (num_blocks, block_size)
+    unit_scales = (scales.float() / 127.0).unsqueeze(1)  # (num_blocks, 1)
+    dequant = blocks * unit_scales  # (num_blocks, block_size)
     return dequant.reshape(-1)[:numel].view_as(quant)  # same shape as quant
 
 
 def _quantize_v_uint8(tensor: Tensor, block_size: int) -> tuple[Tensor, Tensor]:
     """Quantize non-negative ``v`` via sqrt-compressed uint8 (2x levels, resists outlier g^2)."""
-    flat = tensor.detach().float().clamp_min(0.0).sqrt().reshape(-1)  # (N,)
-    numel = flat.numel()
+    # Step 1: take sqrt in fp32, flatten, and pad to block boundary.
+    root_flat = tensor.detach().float().clamp_min(0.0).sqrt().reshape(-1)  # (N,)
+    numel = root_flat.numel()
     num_blocks = (numel + block_size - 1) // block_size
     pad_size = num_blocks * block_size - numel
     if pad_size > 0:
-        flat = F.pad(flat, (0, pad_size))  # (num_blocks * block_size,)
-    blocks = flat.view(num_blocks, block_size)  # (num_blocks, block_size)
+        root_flat = F.pad(root_flat, (0, pad_size))  # (num_blocks * block_size,)
+    # Step 2: compute per-block max scales and inverse multipliers.
+    blocks = root_flat.view(num_blocks, block_size)  # (num_blocks, block_size)
     scales = blocks.amax(dim=1)  # (num_blocks,)
-    inv_scales = torch.where(scales > 0.0, 255.0 / scales, torch.zeros_like(scales))
-    quant = (blocks * inv_scales.unsqueeze(1)).round().clamp(0.0, 255.0).to(torch.uint8)
-    return quant.reshape(-1)[:numel].view_as(tensor).contiguous(), scales
+    zeros = torch.zeros_like(scales)  # (num_blocks,)
+    inv_scales = torch.where(scales > 0.0, 255.0 / scales, zeros)  # (num_blocks,)
+    # Step 3: scale, round, clamp to uint8 range, and restore original shape.
+    scaled = blocks * inv_scales.unsqueeze(1)  # (num_blocks, block_size)
+    rounded = scaled.round()  # (num_blocks, block_size)
+    clamped = rounded.clamp(0.0, 255.0)  # (num_blocks, block_size)
+    quant_flat = clamped.to(torch.uint8).reshape(-1)  # (num_blocks * block_size,)
+    quant = quant_flat[:numel].view_as(tensor).contiguous()  # same shape as tensor
+    return quant, scales
 
 
 def _dequantize_v_uint8(quant: Tensor, scales: Tensor, block_size: int) -> Tensor:
@@ -63,8 +79,10 @@ def _dequantize_v_uint8(quant: Tensor, scales: Tensor, block_size: int) -> Tenso
     if pad_size > 0:
         flat = F.pad(flat, (0, pad_size))  # (num_blocks * block_size,)
     blocks = flat.view(num_blocks, block_size)  # (num_blocks, block_size)
-    root = blocks * (scales.float() / 255.0).unsqueeze(1)  # (num_blocks, block_size)
-    return (root * root).reshape(-1)[:numel].view_as(quant)  # same shape as quant
+    unit_scales = (scales.float() / 255.0).unsqueeze(1)  # (num_blocks, 1)
+    root = blocks * unit_scales  # (num_blocks, block_size)
+    squared = root * root  # (num_blocks, block_size)
+    return squared.reshape(-1)[:numel].view_as(quant)  # same shape as quant
 
 
 class AdamW8Bit(Optimizer):
@@ -146,15 +164,22 @@ class AdamW8Bit(Optimizer):
         state["step"] += 1
         step = state["step"]
         beta1, beta2 = group["betas"]
-        grad_f = grad.detach().float()
+        # Step 1: dequantize first and second moments into fp32.
+        grad_f = grad.detach().float()  # same shape as param
         exp_avg = _dequantize_blockwise(state["m_q"], state["m_scale"], block_size)
         exp_avg_sq = _dequantize_v_uint8(state["v_q"], state["v_scale"], block_size)
+        # Step 2: update moments and re-quantize back to int8 / sqrt-uint8.
         exp_avg = beta1 * exp_avg + (1.0 - beta1) * grad_f
-        exp_avg_sq = beta2 * exp_avg_sq + (1.0 - beta2) * (grad_f * grad_f)
+        grad_sq = grad_f * grad_f
+        exp_avg_sq = beta2 * exp_avg_sq + (1.0 - beta2) * grad_sq
         state["m_q"], state["m_scale"] = _quantize_blockwise(exp_avg, block_size)
         state["v_q"], state["v_scale"] = _quantize_v_uint8(exp_avg_sq, block_size)
-        step_size = group["lr"] / (1.0 - beta1**step)
-        denom = exp_avg_sq.clamp_min(0.0).sqrt() / math.sqrt(1.0 - beta2**step) + group["eps"]
+        # Step 3: apply bias correction and compute parameter delta.
+        bias_correction1 = 1.0 - beta1**step
+        bias_correction2 = math.sqrt(1.0 - beta2**step)
+        step_size = group["lr"] / bias_correction1
+        sqrt_v = exp_avg_sq.clamp_min(0.0).sqrt()
+        denom = sqrt_v / bias_correction2 + group["eps"]
         delta = -step_size * (exp_avg / denom)
         self._apply_update(param, state, delta, group["lr"], group["weight_decay"], use_kahan)
 
