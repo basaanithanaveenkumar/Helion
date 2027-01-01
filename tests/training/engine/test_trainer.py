@@ -22,6 +22,7 @@ from helion.core.registry import MODELS
 from helion.data.loaders.pretrain_loader import PretrainLoader
 from helion.logging_utils.metric_suite import MetricSuite
 from helion.training.checkpointing.partial_checkpoint_loader import PartialCheckpointLoader
+from helion.training.engine.hf_sync_config import HfSyncConfig
 from helion.training.engine.train_config import TrainConfig
 from helion.training.engine.trainer import Trainer
 
@@ -365,3 +366,43 @@ def test_trainer_init_from_checkpoint_passes_cpu_map_location(
     assert captured["map_location"] == "cpu"
     assert trainer._checkpoint_load_summary is not None
     assert trainer._checkpoint_load_summary["mode"] == "init_from"
+
+
+@pytest.mark.parametrize("push_on_save", [True, False])
+def test_trainer_scheduled_save_respects_hf_push_on_save(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    push_on_save: bool,
+) -> None:
+    """Spec: scheduled saves trigger hf_syncer.trigger_push iff hf_sync.push_on_save is True."""
+    torch.manual_seed(42)
+    train_loader = _build_synthetic_loader(tmp_path / f"cache_{push_on_save}", "train")
+    cfg = TrainConfig(
+        precision="fp32",
+        max_steps=2,
+        batch_size=2,
+        save_every_steps=1,
+        output_dir=str(tmp_path / f"out_{push_on_save}"),
+        hf_sync=HfSyncConfig(
+            enabled=True,
+            repo_id="org/helion",
+            push_on_save=push_on_save,
+        ),
+    )
+    trainer = Trainer(config=cfg, model=_build_tiny_lm(), train_loader=train_loader, device="cpu")
+    push_calls: list[bool] = []
+    monkeypatch.setattr(trainer.hf_syncer, "start", lambda: True)
+    monkeypatch.setattr(trainer.hf_syncer, "push_configs_async", lambda: True)
+    monkeypatch.setattr(trainer.hf_syncer, "stop", lambda final_push=True: None)
+    monkeypatch.setattr(
+        trainer.hf_syncer,
+        "trigger_push",
+        lambda: push_calls.append(True) or True,
+    )
+
+    trainer.train()
+
+    if push_on_save:
+        assert len(push_calls) >= 2
+    else:
+        assert push_calls == []

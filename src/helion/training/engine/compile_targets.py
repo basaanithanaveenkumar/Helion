@@ -26,6 +26,7 @@ _LEAF_TYPES: tuple[type[nn.Module], ...] = (
     EntryModulation,
     LoopConditionedSublayer,
 )
+_FP8_LINEAR_NAMES: tuple[str, ...] = ("Float8Linear", "MXLinear")
 _MIN_RECOMPILE_LIMIT = 32
 
 
@@ -38,7 +39,7 @@ class CompileTargets:
         selected: list[tuple[str, nn.Module]] = []
         selected_prefixes: list[str] = []
         for fqn, mod in model.named_modules():
-            if not isinstance(mod, _LEAF_TYPES):
+            if not (isinstance(mod, _LEAF_TYPES) or type(mod).__name__ in _FP8_LINEAR_NAMES):
                 continue
             if any(fqn.startswith(p) for p in selected_prefixes):
                 continue
@@ -53,9 +54,18 @@ class CompileTargets:
         leaves = CompileTargets.find_leaves(model)
         if not leaves:
             return 0
-        # Leaves of one class share a code object; window size / train-eval adds a few variants.
+        counts: dict[str, int] = {}
+        for _, mod in leaves:
+            counts[type(mod).__name__] = counts.get(type(mod).__name__, 0) + 1
+        # Scale Dynamo limits with model depth so deep models never silently fall back to eager.
         cfg = torch._dynamo.config
-        cfg.recompile_limit = max(int(cfg.recompile_limit), _MIN_RECOMPILE_LIMIT)
+        max_per_class = max(counts.values())
+        target_limit = max(_MIN_RECOMPILE_LIMIT, max_per_class * 2 + 16)
+        cfg.recompile_limit = max(int(cfg.recompile_limit), target_limit)
+        if hasattr(cfg, "accumulated_recompile_limit"):
+            cfg.accumulated_recompile_limit = max(
+                int(cfg.accumulated_recompile_limit), len(leaves) * 4
+            )
         for fqn, mod in leaves:
             if isinstance(mod, LoopConditionedSublayer):
                 mod.compile_modulation()
@@ -63,8 +73,5 @@ class CompileTargets:
                 mod.compile(dynamic=True)
             else:
                 mod.compile()
-        counts: dict[str, int] = {}
-        for _, mod in leaves:
-            counts[type(mod).__name__] = counts.get(type(mod).__name__, 0) + 1
         logger.info("Compiled {} leaf modules with torch.compile: {}", len(leaves), counts)
         return len(leaves)

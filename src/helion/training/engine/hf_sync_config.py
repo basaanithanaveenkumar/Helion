@@ -12,7 +12,8 @@ class HfSyncConfig(BaseModel):
     repo_id: str | None = "basaanithanaveenkumar/helion"
     interval_hours: float = Field(default=2.0, gt=0.0)
     push_on_best: bool = True
-    private: bool = True
+    push_on_save: bool = True
+    private: bool = False
     path_in_repo: str | None = None
     allow_patterns: list[str] = Field(
         default_factory=lambda: [

@@ -242,3 +242,46 @@ def test_muon_8bit_kernels_dispatch_compile_failure_falls_back_to_eager(
         Muon8BitKernels._warmed.update(saved_warmed)
         Muon8BitKernels._failed.clear()
         Muon8BitKernels._failed.update(saved_failed)
+
+
+def test_inplace_apply_kernels_match_functional_and_preserve_storage() -> None:
+    """muon_apply_inplace_fn and adamw_apply_inplace_fn mutate nn.Parameter storage in-place."""
+    torch.manual_seed(31)
+    p_m = nn.Parameter(torch.randn(16, 8))
+    g_m = torch.randn(16, 8)
+    bq, bs = _quantize_blockwise(torch.randn(16, 8) * 0.2, 32)
+    scale = math.sqrt(2.0)
+    m_scalars = Muon8BitKernels.muon_scalars(
+        {"lr": 0.02, "momentum": 0.95, "weight_decay": 0.01}, scale, p_m.device
+    )
+    ref_p, ref_q, ref_s = Muon8BitKernels.muon_apply_fn(
+        p_m.detach(), g_m, bq, bs, m_scalars, 32, True, 5, True
+    )
+    p_ptr, q_ptr, s_ptr = p_m.data_ptr(), bq.data_ptr(), bs.data_ptr()
+    with torch.no_grad():
+        Muon8BitKernels.muon_apply_inplace_fn(
+            p_m.detach(), g_m, bq, bs, m_scalars, 32, True, 5, True
+        )
+    assert (p_m.data_ptr(), bq.data_ptr(), bs.data_ptr()) == (p_ptr, q_ptr, s_ptr)
+    assert torch.equal(p_m, ref_p) and torch.equal(bq, ref_q) and torch.equal(bs, ref_s)
+
+    p_a = nn.Parameter(torch.randn(32))
+    g_a = torch.randn(32)
+    mq, ms = _quantize_blockwise(torch.randn(32) * 0.1, 16)
+    vq, vs = _quantize_v_uint8(torch.rand(32) * 0.2, 16)
+    a_scalars = Muon8BitKernels.adamw_scalars(
+        {"lr": 1e-3, "adamw_lr": 1e-3, "betas": (0.9, 0.95), "eps": 1e-8, "weight_decay": 0.01},
+        2,
+        p_a.device,
+    )
+    r_pa, r_mq, r_ms, r_vq, r_vs = Muon8BitKernels.adamw_apply_fn(
+        p_a.detach(), g_a, mq, ms, vq, vs, a_scalars, 16
+    )
+    ptrs = (p_a.data_ptr(), mq.data_ptr(), ms.data_ptr(), vq.data_ptr(), vs.data_ptr())
+    with torch.no_grad():
+        Muon8BitKernels.adamw_apply_inplace_fn(
+            p_a.detach(), g_a, mq, ms, vq, vs, a_scalars, 16
+        )
+    assert (p_a.data_ptr(), mq.data_ptr(), ms.data_ptr(), vq.data_ptr(), vs.data_ptr()) == ptrs
+    assert torch.equal(p_a, r_pa) and torch.equal(mq, r_mq) and torch.equal(ms, r_ms)
+    assert torch.equal(vq, r_vq) and torch.equal(vs, r_vs)

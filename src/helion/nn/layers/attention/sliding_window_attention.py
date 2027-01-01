@@ -4,7 +4,6 @@ import math
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch import Tensor
 
 from helion.core.kv_cache_context import get_active_kv_cache
@@ -33,8 +32,8 @@ class SlidingWindowAttention(AttentionBase):
         PortSpec("output", ("B", "T", "D"), "floating"),
         PortSpec("weights", ("B", "H", "T", "T"), "floating", optional=True),
         PortSpec("query", ("B", "H", "T", "d"), "floating"),
-        PortSpec("key", ("B", "H", "T", "d"), "floating"),
-        PortSpec("value", ("B", "H", "T", "d"), "floating"),
+        PortSpec("key", ("B", "H_kv", "T", "d"), "floating"),
+        PortSpec("value", ("B", "H_kv", "T", "d"), "floating"),
     )
 
     num_kv_heads: int
@@ -153,23 +152,21 @@ class SlidingWindowAttention(AttentionBase):
         batch_size, seq_len, _ = tokens.shape
         kv_cache = get_active_kv_cache()
         pos_offset = kv_cache.seq_len if kv_cache is not None else 0
-        # Step 2: project tokens into query and key/value heads (compact H_kv when cached).
+        # Step 2: project tokens into query and compact key/value heads (avoid K/V copy for GQA).
         query, key_kv, value_kv = self._project_qkv_raw(tokens, position_offset=pos_offset)
-        key = key_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_q, d)
-        value = value_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_q, d)
-        # Step 3: attend over cached or current K/V.
+        # Step 3: attend over cached or current K/V (native GQA on CUDA Flash/SDPA paths).
         if kv_cache is not None:
             full_k_kv, full_v_kv = kv_cache.update(
                 id(self), key_kv, value_kv, window_size=self.window_size
             )
-            attn_k = full_k_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
-            attn_v = full_v_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
             if seq_len == 1 and attention_mask is None:
-                attended = F.scaled_dot_product_attention(
-                    query, attn_k, attn_v, attn_mask=None, dropout_p=0.0, is_causal=False
+                attended = FlashAttentionDispatch.sdpa_attention(
+                    query, full_k_kv, full_v_kv, attn_mask=None, dropout_p=0.0, is_causal=False
                 )  # (B, H_q, 1, d)
                 weights = query.new_empty(0)
             else:
+                attn_k = full_k_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
+                attn_v = full_v_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
                 off_mask = self._build_offset_mask(
                     seq_len, attn_k.shape[2], tokens.device, tokens.dtype,
                     window_size=self.window_size,
@@ -198,15 +195,17 @@ class SlidingWindowAttention(AttentionBase):
             )  # (1, 1, T, T) bool or None
             attended = self.fa_dispatch.forward(
                 query,
-                key,
-                value,
+                key_kv,
+                value_kv,
                 is_causal=self.is_causal,
                 dropout_p=drop_p,
                 window_size=self.window_size,
                 attn_mask=attn_mask,
-            )  # (B, H_q, T, d)
+            )  # (B, H_q, T, d) native GQA without repeating K/V
             weights = query.new_empty(0)  # placeholder; fused kernel does not materialize (B,H,T,T)
         else:
+            key = key_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
+            value = value_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
             window_mask = self._build_window_mask(seq_len, tokens.device, tokens.dtype)  # (1,1,T,T)
             user_mask = self._prepare_mask(
                 attention_mask, batch_size, seq_len, tokens.device, tokens.dtype
@@ -224,4 +223,6 @@ class SlidingWindowAttention(AttentionBase):
             gate = torch.sigmoid(self.output_gate(tokens))  # (B, T, D) post-SDPA sigmoid gate
             merged = merged * gate  # (B, T, D)
         output = self.output_projection(merged)  # (B, T, model_dim)
-        return {"output": output, "weights": weights, "query": query, "key": key, "value": value}
+        return {
+            "output": output, "weights": weights, "query": query, "key": key_kv, "value": value_kv,
+        }

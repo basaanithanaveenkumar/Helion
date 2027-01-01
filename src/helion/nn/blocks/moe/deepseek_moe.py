@@ -88,12 +88,24 @@ class DeepSeekMoE(nn.Module):
         self.router.update_bias(load, rate)
 
     @staticmethod
-    def _run_routed_expert(expert: nn.Module, expert_in: Tensor) -> Tensor:
+    def _needs_fp8_pad(expert: nn.Module) -> bool:
+        """Return True when ``expert`` contains an FP8/MXFP8 linear requiring 32-row alignment."""
+        if isinstance(expert, SwiGLU):
+            mods = (
+                getattr(expert, "gate_up", None),
+                getattr(expert, "gate", None),
+                getattr(expert, "up", None),
+                getattr(expert, "down", None),
+            )
+            return any(type(m).__name__ in _FP8_LINEAR_NAMES for m in mods if m is not None)
+        return any(type(mod).__name__ in _FP8_LINEAR_NAMES for mod in expert.modules())
+
+    @classmethod
+    def _run_routed_expert(cls, expert: nn.Module, expert_in: Tensor) -> Tensor:
         """Pad dynamic routed token rows to a multiple of 32 for FP8/MXFP8 kernels."""
-        needs_pad = any(type(mod).__name__ in _FP8_LINEAR_NAMES for mod in expert.modules())
         num_tokens = expert_in.shape[0]
         pad = (-num_tokens) % _FP8_ROW_ALIGN
-        if needs_pad and pad > 0:
+        if pad > 0 and cls._needs_fp8_pad(expert):
             padded = F.pad(expert_in, (0, 0, 0, pad))  # (M_pad, D)
             return expert(padded)[:num_tokens]  # (M, D)
         return expert(expert_in)  # (M, D)
@@ -124,13 +136,19 @@ class DeepSeekMoE(nn.Module):
             offset = end
         return routed_out  # (N, D)
 
-    def _compute_seq_aux_loss(self, router_logits: Tensor, indices: Tensor) -> Tensor:
+    def _compute_seq_aux_loss(
+        self, router_logits: Tensor, indices: Tensor, expert_load: Tensor | None = None
+    ) -> Tensor:
         """Compute sequence-level auxiliary load-balance loss E * sum_i(f_i * P_i)."""
         probs = torch.softmax(router_logits.float(), dim=-1)  # (B, T, E)
         mean_prob = probs.mean(dim=(0, 1))  # (E,)
-        one_hot = torch.zeros_like(probs)  # (B, T, E)
-        one_hot.scatter_add_(2, indices, torch.ones_like(indices, dtype=probs.dtype))
-        frac = one_hot.mean(dim=(0, 1)) / self.top_k  # (E,)
+        if expert_load is not None:
+            frac = expert_load.to(device=mean_prob.device, dtype=mean_prob.dtype)  # (E,)
+        else:
+            counts = torch.bincount(
+                indices.reshape(-1), minlength=self.num_routed_experts
+            ).to(dtype=mean_prob.dtype)  # (E,)
+            frac = counts / counts.sum().clamp_min(1.0)  # (E,)
         return self.num_routed_experts * (frac * mean_prob).sum()  # ()
 
     def forward(self, tokens: Tensor) -> dict[str, Tensor]:
@@ -166,7 +184,7 @@ class DeepSeekMoE(nn.Module):
         if replaying:
             seq_aux_loss = tokens.new_zeros(())  # () already accounted for on loop 1
         else:
-            seq_aux_loss = self._compute_seq_aux_loss(router_logits, indices)  # ()
+            seq_aux_loss = self._compute_seq_aux_loss(router_logits, indices, expert_load)  # ()
             seq_aux_loss = seq_aux_loss + self.router.compute_router_z_loss(router_logits)
             if self._replay_mode == "record":
                 seq_aux_loss = seq_aux_loss * self._replay_scale  # () paper §3.4 scale by k

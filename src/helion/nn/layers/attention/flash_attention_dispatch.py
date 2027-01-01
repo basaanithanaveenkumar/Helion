@@ -26,15 +26,29 @@ def _log_once(level: str, message: str) -> None:
     getattr(logger, level)(message)
 
 
-def _accepts_dropout_p(fn: Callable[..., Any]) -> bool:
-    """Return True if ``fn`` accepts ``dropout_p`` (or ``**kwargs``)."""
+def _accepts_kwarg(fn: Callable[..., Any], kwarg: str) -> bool:
+    """Return True if ``fn`` accepts ``kwarg`` (or ``**kwargs``)."""
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
-        return True
-    return "dropout_p" in params or any(
+        return kwarg == "dropout_p"
+    return kwarg in params or any(
         p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
     )
+
+
+def _probe_sdpa_gqa() -> bool:
+    """Return True if ``F.scaled_dot_product_attention`` accepts ``enable_gqa`` (PyTorch 2.5+)."""
+    try:
+        t = torch.empty((1, 1, 1, 1), dtype=torch.float32)
+        kw: dict[str, Any] = {"enable_gqa": False}
+        F.scaled_dot_product_attention(t, t, t, **kw)
+        return True
+    except TypeError:
+        return False
+
+
+_SDPA_SUPPORTS_GQA: bool = _probe_sdpa_gqa()
 
 
 class FlashAttentionDispatch:
@@ -157,7 +171,7 @@ class FlashAttentionDispatch:
         kw: dict[str, Any] = {"causal": is_causal}
         if fn is not self._cached_flash_fn:
             self._cached_flash_fn = fn
-            self._cached_accepts_dropout = _accepts_dropout_p(fn)
+            self._cached_accepts_dropout = _accepts_kwarg(fn, "dropout_p")
         if self._cached_accepts_dropout:
             kw["dropout_p"] = dropout_p
         elif dropout_p > 0.0:
@@ -170,6 +184,32 @@ class FlashAttentionDispatch:
         if isinstance(res, tuple):
             res = res[0]
         return res.transpose(1, 2)  # (B, H, T, d)
+
+    @staticmethod
+    def sdpa_attention(
+        query: Tensor,
+        key: Tensor,
+        value: Tensor,
+        *,
+        attn_mask: Tensor | None = None,
+        dropout_p: float = 0.0,
+        is_causal: bool = False,
+    ) -> Tensor:
+        """Run PyTorch SDPA using native GQA on PyTorch 2.5+ and repeat fallback on 2.4."""
+        use_gqa = query.shape[1] != key.shape[1]
+        if use_gqa and not _SDPA_SUPPORTS_GQA:
+            group_size = query.shape[1] // key.shape[1]
+            key = key.repeat_interleave(group_size, dim=1)  # (B, H, T_kv, d)
+            value = value.repeat_interleave(group_size, dim=1)  # (B, H, T_kv, d)
+            use_gqa = False
+        kw: dict[str, Any] = {
+            "attn_mask": attn_mask,
+            "dropout_p": dropout_p,
+            "is_causal": is_causal,
+        }
+        if use_gqa:
+            kw["enable_gqa"] = True
+        return F.scaled_dot_product_attention(query, key, value, **kw)  # (B, H, T, d)
 
     def forward(
         self,
@@ -196,22 +236,18 @@ class FlashAttentionDispatch:
                 return self._call_flash("flash_attn", query, key, value, is_causal, dropout_p, win)
         if window_size is not None and attn_mask is not None and not self._warned_swa_fallback:
             self._warned_swa_fallback = True
-            _log_once("warning", 
+            _log_once(
+                "warning",
                 f"[{self.layer_name}] SWA (window_size={window_size}) requires standalone "
                 f"flash-attn (FA2) or flash-attn-4 (FA4) for native FlashAttention; "
-                f"falling back to non-flash SDPA."
+                f"falling back to non-flash SDPA.",
             )
         if attn_mask is None and self.mode != "off" and self._sdpa_flash_available(query):
             with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
-                return F.scaled_dot_product_attention(
-                    query,
-                    key,
-                    value,
-                    attn_mask=None,
-                    dropout_p=dropout_p,
-                    is_causal=is_causal,
+                return self.sdpa_attention(
+                    query, key, value, attn_mask=None, dropout_p=dropout_p, is_causal=is_causal
                 )  # (B, H, T, d)
-        return F.scaled_dot_product_attention(
+        return self.sdpa_attention(
             query,
             key,
             value,

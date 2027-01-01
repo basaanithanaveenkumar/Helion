@@ -70,7 +70,15 @@ class HfRunSyncer:
         with self._proc_lock:
             if self._stopping:
                 return
-            proc.start()
+            prev_cuda = os.environ.get("CUDA_VISIBLE_DEVICES")
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+            try:
+                proc.start()
+            finally:
+                if prev_cuda is None:
+                    os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                else:
+                    os.environ["CUDA_VISIBLE_DEVICES"] = prev_cuda
             self._active_proc = proc
         try:
             proc.join()

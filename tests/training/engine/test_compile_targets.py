@@ -223,3 +223,33 @@ def test_compile_leaves_root_deepseek_moe_sets_dynamic_only_on_routed_experts() 
     assert recorded["routed_experts.0"] == {"dynamic": True}
     assert recorded["routed_experts.1"] == {"dynamic": True}
     assert recorded["shared_experts.0"] == {}
+
+
+def test_compile_leaves_scales_dynamo_limits_for_deep_models() -> None:
+    """compile_leaves raises recompile_limit above 2x max leaves per class for deep stacks."""
+    deep = nn.Sequential(*[RMSNorm(8) for _ in range(40)])
+    for mod in deep:
+        mod.compile = lambda **_kw: None  # type: ignore[method-assign]
+    count = CompileTargets.compile_leaves(deep)
+    assert count == 40
+    assert torch._dynamo.config.recompile_limit >= 96
+    if hasattr(torch._dynamo.config, "accumulated_recompile_limit"):
+        assert torch._dynamo.config.accumulated_recompile_limit >= 160
+
+
+def test_find_leaves_includes_standalone_fp8_linears_without_double_selecting_nested() -> None:
+    """Standalone MXLinear/Float8Linear (e.g. DeepSeekMtpStage.proj) is selected once."""
+
+    class MXLinear(nn.Linear):
+        pass
+
+    class _MtpLike(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.proj = MXLinear(16, 8, bias=False)
+            self.ffn = SwiGLU(8, 16, use_fused_projections=True)
+            self.ffn.gate_up = MXLinear(8, 32, bias=False)
+            self.plain = nn.Linear(8, 8, bias=False)
+
+    names = [fqn for fqn, _ in CompileTargets.find_leaves(_MtpLike())]
+    assert names == ["proj", "ffn"]

@@ -147,7 +147,8 @@ training:
     repo_id: basaanithanaveenkumar/helion
     interval_hours: 2.0
     push_on_best: true
-    private: true
+    push_on_save: true
+    private: false
   best_metrics:
     val/loss: min
     val/perplexity: min

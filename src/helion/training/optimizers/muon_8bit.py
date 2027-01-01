@@ -119,14 +119,13 @@ class Muon8Bit(Optimizer):
             ("m", param.device, group_idx, scale),
             lambda: Muon8BitKernels.muon_scalars(group, scale, param.device),
         )
-        args = (param, grad, state["buf_q"], state["buf_scale"], scalars,
+        args = (param.detach(), grad.detach(), state["buf_q"], state["buf_scale"], scalars,
                 block_size, bool(group["nesterov"]), int(group["ns_steps"]), out_dim > in_dim)
         if use_kahan:
             state["buf_q"], state["buf_scale"], delta = Muon8BitKernels.run_muon_step(self._use_compile, *args)  # noqa: E501
             self._apply_update(param, state, delta, group["lr"], group["weight_decay"], True)
             return
-        new_p, state["buf_q"], state["buf_scale"] = Muon8BitKernels.run_muon_apply(self._use_compile, *args)  # noqa: E501
-        param.copy_(new_p)
+        Muon8BitKernels.run_muon_apply_inplace(self._use_compile, *args)
 
     def _adamw_step(self, param: Tensor, group: dict[str, Any], group_idx: int = 0) -> None:
         """Update one non-Muon parameter using int8 AdamW first and second moments."""
@@ -143,13 +142,12 @@ class Muon8Bit(Optimizer):
             ("a", param.device, group_idx, step_i),
             lambda: Muon8BitKernels.adamw_scalars(group, step_i, param.device),
         )
-        st_args = (grad, state["m_q"], state["m_scale"], state["v_q"], state["v_scale"], scalars, block_size)  # noqa: E501
+        st_args = (grad.detach(), state["m_q"], state["m_scale"], state["v_q"], state["v_scale"], scalars, block_size)  # noqa: E501
         if use_kahan:
             state["m_q"], state["m_scale"], state["v_q"], state["v_scale"], delta = Muon8BitKernels.run_adamw_step(self._use_compile, *st_args)  # noqa: E501
             self._apply_update(param, state, delta, group.get("lr", group["adamw_lr"]), group["weight_decay"], True)  # noqa: E501
             return
-        new_p, state["m_q"], state["m_scale"], state["v_q"], state["v_scale"] = Muon8BitKernels.run_adamw_apply(self._use_compile, param, *st_args)  # noqa: E501
-        param.copy_(new_p)
+        Muon8BitKernels.run_adamw_apply_inplace(self._use_compile, param.detach(), *st_args)
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         """Load optimizer state while preserving int8 buffers and un-truncated fp32 scales."""

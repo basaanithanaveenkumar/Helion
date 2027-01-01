@@ -487,9 +487,17 @@ class Trainer:
                     save_requested = False
                     self._save_step_checkpoint(step)
                     last_saved_step = step
-                    if on_demand and not stop_requested:
-                        logger.info(f"Saved on-demand checkpoint at step {step}; triggering HF push.")  # noqa: E501
-                        self.hf_syncer.trigger_push()
+                    if not stop_requested:
+                        if on_demand:
+                            logger.info(
+                                f"Saved on-demand checkpoint at step {step}; triggering HF push."
+                            )
+                            self.hf_syncer.trigger_push()
+                        elif self.config.hf_sync.push_on_save:
+                            logger.info(
+                                f"Saved scheduled checkpoint at step {step}; triggering HF push."
+                            )
+                            self.hf_syncer.trigger_push()
                     if stop_requested:
                         logger.warning(f"Saved checkpoint at step {step} before graceful shutdown.")
                         break

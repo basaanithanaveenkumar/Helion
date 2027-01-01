@@ -12,7 +12,8 @@ def test_defaults_enabled_with_helion_repo_and_selective_patterns() -> None:
     assert cfg.repo_id == "basaanithanaveenkumar/helion"
     assert cfg.interval_hours == 2.0
     assert cfg.push_on_best is True
-    assert cfg.private is True
+    assert cfg.push_on_save is True
+    assert cfg.private is False
     assert cfg.path_in_repo is None
     assert cfg.allow_patterns == [
         "latest.pt",

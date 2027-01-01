@@ -4,7 +4,6 @@ import math
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch import Tensor
 
 from helion.core.kv_cache_context import get_active_kv_cache
@@ -32,8 +31,8 @@ class GroupedQueryAttention(AttentionBase):
         PortSpec("output", ("B", "T", "D"), "floating"),
         PortSpec("weights", ("B", "H", "T", "T"), "floating", optional=True),
         PortSpec("query", ("B", "H", "T", "d"), "floating"),
-        PortSpec("key", ("B", "H", "T", "d"), "floating"),
-        PortSpec("value", ("B", "H", "T", "d"), "floating"),
+        PortSpec("key", ("B", "H_kv", "T", "d"), "floating"),
+        PortSpec("value", ("B", "H_kv", "T", "d"), "floating"),
         PortSpec("attention_logit_max", (), "floating"),
     )
 
@@ -160,21 +159,19 @@ class GroupedQueryAttention(AttentionBase):
         batch_size, seq_len, _ = tokens.shape
         kv_cache = get_active_kv_cache()
         pos_offset = kv_cache.seq_len if kv_cache is not None else 0
-        # Step 2: project tokens into query and key/value heads (compact H_kv when cached).
+        # Step 2: project tokens into query and compact key/value heads (avoid K/V copy for GQA).
         query, key_kv, value_kv = self._project_qkv_raw(tokens, position_offset=pos_offset)
-        key = key_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_q, d)
-        value = value_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_q, d)
-        # Step 3: attend over cached or current K/V.
+        # Step 3: attend over cached or current K/V (native GQA on CUDA Flash/SDPA paths).
         if kv_cache is not None:
             full_k_kv, full_v_kv = kv_cache.update(id(self), key_kv, value_kv, window_size=None)
-            attn_k = full_k_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
-            attn_v = full_v_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
             if seq_len == 1 and attention_mask is None and self.logit_softcap is None:
-                attended = F.scaled_dot_product_attention(
-                    query, attn_k, attn_v, attn_mask=None, dropout_p=0.0, is_causal=False
+                attended = FlashAttentionDispatch.sdpa_attention(
+                    query, full_k_kv, full_v_kv, attn_mask=None, dropout_p=0.0, is_causal=False
                 )  # (B, H_q, 1, d)
                 weights, logit_max = query.new_empty(0), query.new_zeros(())
             else:
+                attn_k = full_k_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
+                attn_v = full_v_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T_kv, d)
                 off_mask = self._build_offset_mask(
                     seq_len, attn_k.shape[2], tokens.device, tokens.dtype
                 )
@@ -196,11 +193,13 @@ class GroupedQueryAttention(AttentionBase):
         ):
             drop_p = self.dropout if self.training else 0.0
             attended = self.fa_dispatch.forward(
-                query, key, value, is_causal=self.is_causal, dropout_p=drop_p
-            )  # (B, H_q, T, d)
+                query, key_kv, value_kv, is_causal=self.is_causal, dropout_p=drop_p
+            )  # (B, H_q, T, d) native GQA without repeating K/V
             weights = query.new_empty(0)  # placeholder; fused kernel does not materialize (B,H,T,T)
             logit_max = query.new_zeros(())  # ()
         else:
+            key = key_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
+            value = value_kv.repeat_interleave(self.group_size, dim=1)  # (B, H_q, T, d)
             causal_mask = (
                 self._build_causal_mask(seq_len, tokens.device, tokens.dtype)
                 if self.is_causal
@@ -225,7 +224,7 @@ class GroupedQueryAttention(AttentionBase):
             "output": output,
             "weights": weights,
             "query": query,
-            "key": key,
-            "value": value,
+            "key": key_kv,
+            "value": value_kv,
             "attention_logit_max": logit_max,
         }
