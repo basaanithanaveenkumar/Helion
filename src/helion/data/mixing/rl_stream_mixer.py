@@ -71,7 +71,8 @@ class RlStreamMixer:
             raise LicenseViolationError(
                 f"Dataset '{name}' has compliance_tier='teacher_tos' and is excluded by default."
             )
-        if (tier == "gated" or getattr(spec, "requires_hf_token", False)) and not allow_gated:
+        is_gated = tier == "gated" or getattr(spec, "requires_hf_token", False)
+        if is_gated and not allow_gated:
             raise LicenseViolationError(
                 f"Dataset '{name}' is gated/token-required and is excluded by default."
             )
@@ -163,11 +164,21 @@ class RlStreamMixer:
             ds_path = ds_dir / f"{ds_name}.yaml"
             if not ds_path.is_file():
                 raise FileNotFoundError(f"Dataset YAML not found: {ds_path}")
-            ds = RlStreamDataset.from_yaml(ds_path, policy=policy, allow_teacher_tos=allow_teacher_tos)  # noqa: E501
+            ds = RlStreamDataset.from_yaml(
+                ds_path, policy=policy, allow_teacher_tos=allow_teacher_tos
+            )
             cls._validate_source_spec(ds_name, ds, allow_teacher_tos, allow_gated)
-            sources.append((ds_name, ds, entry["weight"], ds.spec.rl_stream_type or "rlvr"))
+            stream_kind = ds.spec.rl_stream_type or "rlvr"
+            sources.append((ds_name, ds, entry["weight"], stream_kind))
         family: Literal["rlvr", "preference"] = "rlvr" if stream_type == "rlvr" else "preference"
-        return cls(sources=sources, stream_family=family, seed=seed, total_records=total_records, allow_teacher_tos=allow_teacher_tos, allow_gated=allow_gated)  # noqa: E501
+        return cls(
+            sources=sources,
+            stream_family=family,
+            seed=seed,
+            total_records=total_records,
+            allow_teacher_tos=allow_teacher_tos,
+            allow_gated=allow_gated,
+        )
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         """Yield interleaved records deterministically, removing exhausted iterators."""
