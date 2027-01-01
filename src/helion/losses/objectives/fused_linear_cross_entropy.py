@@ -77,10 +77,14 @@ class FusedLinearCrossEntropy(nn.Module):
         # Step 2: compute logsumexp once and reuse for both CE and z-loss.
         lse = torch.logsumexp(logits_c, dim=-1)  # (C,)
         safe_y = y_chunk.clamp(min=0)  # (C,)
-        target_logits = logits_c.gather(dim=-1, index=safe_y.unsqueeze(-1)).squeeze(-1)  # (C,)
+        target_index = safe_y.unsqueeze(-1)  # (C, 1)
+        target_logits = logits_c.gather(dim=-1, index=target_index).squeeze(-1)  # (C,)
         ce_tok = (lse - target_logits) * w_chunk  # (C,)
         z_tok = lse.pow(2) * w_chunk  # (C,)
-        errs = ((logits_c.detach().argmax(dim=-1) != y_chunk) & (w_chunk > 0)).sum().float()  # ()
+        # Step 3: count argmax prediction errors on valid tokens only.
+        preds = logits_c.detach().argmax(dim=-1)  # (C,)
+        wrong_valid = (preds != y_chunk) & (w_chunk > 0)  # (C,)
+        errs = wrong_valid.sum().float()  # ()
         return ce_tok.sum(), z_tok.sum(), errs, ce_tok.detach()
 
     def _forward_chunked(

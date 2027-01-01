@@ -54,25 +54,34 @@ class FusedLinearMiLeLoss(nn.Module):
         self, h_chunk: Tensor, weight: Tensor, y_chunk: Tensor, w_chunk: Tensor
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
         """Project one tile ``(C, D) -> (C, V)`` and reuse ``logsumexp`` for CE/H/z-loss."""
+        # Step 1: project hidden tile to vocabulary logits and compute logsumexp once.
         logits_c = F.linear(h_chunk, weight).float()  # (C, V)
         lse = torch.logsumexp(logits_c, dim=-1)  # (C,)
         log_probs = logits_c - lse.unsqueeze(-1)  # (C, V)
         probs = log_probs.exp()  # (C, V)
+        # Step 2: compute token entropy and MiLe difficulty weights (1 + H(p))^gamma.
         safe_lp = torch.where(probs > 0, log_probs, log_probs.new_zeros(()))  # (C, V)
-        entropy = (-(probs * safe_lp).sum(dim=-1)).clamp_min(0.0)  # (C,)
+        entropy_sum = (-(probs * safe_lp)).sum(dim=-1)  # (C,)
+        entropy = entropy_sum.clamp_min(0.0)  # (C,)
         ent_for_w = entropy.detach() if self.detach_entropy else entropy  # (C,)
         weights = (1.0 + ent_for_w).pow(self.gamma)  # (C,)
+        # Step 3: compute masked cross-entropy from shared logsumexp and target logits.
         safe_y = y_chunk.clamp(min=0)  # (C,)
-        target_logits = logits_c.gather(dim=-1, index=safe_y.unsqueeze(-1)).squeeze(-1)  # (C,)
+        target_index = safe_y.unsqueeze(-1)  # (C, 1)
+        target_logits = logits_c.gather(dim=-1, index=target_index).squeeze(-1)  # (C,)
         ce_raw = lse - target_logits  # (C,)
         safe_ce = torch.where(w_chunk > 0, ce_raw, ce_raw.new_zeros(()))  # (C,)
         ce_masked = safe_ce * w_chunk  # (C,)
+        # Step 4: reduce MiLe, CE, z-loss, entropy, weights, and argmax error counts.
         mile_sum = (weights * ce_masked).sum()  # ()
         ce_sum = ce_masked.sum()  # ()
-        z_sum = torch.where(w_chunk > 0, lse.pow(2) * w_chunk, lse.new_zeros(())).sum()  # ()
+        z_masked = torch.where(w_chunk > 0, lse.pow(2) * w_chunk, lse.new_zeros(()))  # (C,)
+        z_sum = z_masked.sum()  # ()
         ent_sum = (entropy.detach() * w_chunk).sum()  # ()
         w_sum = (weights * w_chunk).sum()  # ()
-        errs = ((logits_c.detach().argmax(dim=-1) != y_chunk) & (w_chunk > 0)).sum().float()  # ()
+        preds = logits_c.detach().argmax(dim=-1)  # (C,)
+        wrong_valid = (preds != y_chunk) & (w_chunk > 0)  # (C,)
+        errs = wrong_valid.sum().float()  # ()
         return mile_sum, ce_sum, z_sum, ent_sum, w_sum, errs, ce_masked.detach()
 
     def _accumulate_tiles(
@@ -97,9 +106,12 @@ class FusedLinearMiLeLoss(nn.Module):
                 )
             else:
                 m_s, c_s, z_s, e_s, w_s, err_s, tok_c = self._tile_sums(h_c, weight, y_c, w_c)
-            mile_total, ce_total = mile_total + m_s, ce_total + c_s  # ()
-            z_total, ent_total = z_total + z_s, ent_total + e_s  # ()
-            w_total, err_total = w_total + w_s, err_total + err_s  # ()
+            mile_total = mile_total + m_s  # ()
+            ce_total = ce_total + c_s  # ()
+            z_total = z_total + z_s  # ()
+            ent_total = ent_total + e_s  # ()
+            w_total = w_total + w_s  # ()
+            err_total = err_total + err_s  # ()
             tok_chunks.append(tok_c)  # (C,)
         return mile_total, ce_total, z_total, ent_total, w_total, err_total, tok_chunks
 
