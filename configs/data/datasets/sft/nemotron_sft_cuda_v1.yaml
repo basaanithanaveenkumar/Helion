@@ -1,0 +1,18 @@
+# SFT Catalog #50 (code_swe, clean): nvidia/Nemotron-SFT-CUDA-v1 (cc-by-4.0).
+type: hf_text
+name: sft/nemotron_sft_cuda_v1
+hf_repo: nvidia/Nemotron-SFT-CUDA-v1
+subset: null
+split: train
+text_field: messages
+domain: code
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: code_swe
+has_thinking: true
+message_format: messages
+filters: {}

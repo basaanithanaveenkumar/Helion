@@ -1,0 +1,23 @@
+# SFT Catalog #102 (instruct_chat, filter_rows): allenai/Dolci-Instruct-SFT (odc-by).
+type: hf_text
+name: sft/dolci_instruct_sft
+hf_repo: allenai/Dolci-Instruct-SFT
+subset: null
+split: train
+text_field: messages
+domain: english
+license: odc-by
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: filter_rows
+sft_category: instruct_chat
+has_thinking: false
+message_format: messages
+filters:
+  exclude_sources:
+  - non-commercial
+  - unknown
+  - gated
+  - cc-by-nc

@@ -1,0 +1,20 @@
+# SFT Catalog #46 (code_swe, clean): nvidia/OpenCodeReasoning-2 (cc-by-4.0).
+type: hf_text
+name: sft/opencodereasoning_2
+hf_repo: nvidia/OpenCodeReasoning-2
+subset: null
+split: train
+text_field:
+- input
+- output
+domain: code
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: code_swe
+has_thinking: true
+message_format: prompt_response
+filters: {}

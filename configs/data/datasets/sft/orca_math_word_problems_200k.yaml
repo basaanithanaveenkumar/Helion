@@ -1,0 +1,21 @@
+# SFT Catalog #42 (math, teacher_tos): microsoft/orca-math-word-problems-200k (mit).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_text
+name: sft/orca_math_word_problems_200k
+hf_repo: microsoft/orca-math-word-problems-200k
+subset: null
+split: train
+text_field:
+- question
+- answer
+domain: math
+license: mit
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: math
+has_thinking: false
+message_format: prompt_response
+filters: {}

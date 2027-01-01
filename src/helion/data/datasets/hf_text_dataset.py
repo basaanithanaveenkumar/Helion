@@ -5,7 +5,7 @@ import gzip
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from loguru import logger
@@ -17,6 +17,7 @@ from helion.data.datasets.dataset_spec import DatasetSpec
 from helion.data.datasets.parquet_shard_skipper import ParquetShardSkipper
 from helion.data.licensing.license_filter import LicenseFilter
 from helion.data.licensing.license_policy import LicensePolicy
+from helion.data.preprocessing.chat_message_formatter import ChatMessageFormatter
 from helion.data.quality.english_filter import EnglishFilter
 from helion.data.quality.repeated_ngram_filter import RepeatedNgramFilter
 
@@ -31,7 +32,8 @@ class HfTextDataset:
     _SPEC_KEYS = frozenset({
         "name", "hf_repo", "license", "domain", "subset", "data_dir", "split",
         "text_field", "builder", "data_files", "requires_hf_token", "license_field",
-        "requires_attribution", "enabled", "filters",
+        "requires_attribution", "enabled", "compliance_tier", "sft_category",
+        "has_thinking", "message_format", "filters",
     })
     spec: DatasetSpec
     policy: LicensePolicy
@@ -52,6 +54,12 @@ class HfTextDataset:
         license_field: str | None = None,
         requires_attribution: bool = False,
         enabled: bool = True,
+        compliance_tier: Literal["clean", "filter_rows", "gated", "teacher_tos"] = "clean",
+        sft_category: str | None = None,
+        has_thinking: bool = False,
+        message_format: Literal[
+            "text", "messages", "conversations", "prompt_response", "auto"
+        ] = "text",
         filters: dict[str, Any] | None = None,
         policy: LicensePolicy | None = None,
         max_bytes: int | None = None,
@@ -64,26 +72,48 @@ class HfTextDataset:
             split=split, text_field=text_field, builder=builder, data_files=data_files,
             requires_hf_token=requires_hf_token, domain=domain, license=license,
             license_field=license_field, requires_attribution=requires_attribution,
-            enabled=enabled, filters=dict(filters or {}),
+            enabled=enabled, compliance_tier=compliance_tier, sft_category=sft_category,
+            has_thinking=has_thinking, message_format=message_format, filters=dict(filters or {}),
         )
-        if not enabled:
-            raise LicenseViolationError(
-                f"Dataset '{name}' is disabled (license='{license}') and cannot be instantiated."
-            )
-        self.policy.assert_allowed([license], source_name=name)
-        self.max_bytes = max_bytes
+        self._validate_spec()
         if skip_rows < 0:
             raise ValueError(f"skip_rows must be >= 0, got {skip_rows}.")
-        self.skip_rows = skip_rows
-        self.rows_consumed = skip_rows
+        self.max_bytes, self.skip_rows, self.rows_consumed = max_bytes, skip_rows, skip_rows
+        self._init_filters()
+
+    def _init_filters(self) -> None:
+        """Build optional record license, English, n-gram, and chat formatter helpers."""
         allowed_rec = self.spec.filters.get("allowed_record_licenses")
         override = set(allowed_rec) if allowed_rec else None
-        self._record_filter = (
-            LicenseFilter(self.policy, license_field, override) if license_field else None
-        )
+        lic_field = self.spec.license_field
+        self._record_filter = LicenseFilter(self.policy, lic_field, override) if lic_field else None
         self._english_filter = EnglishFilter() if self.spec.filters.get("english_only") else None
         max_rep = self.spec.filters.get("max_ngram_repeats")
         self._ngram_filter = RepeatedNgramFilter(max_repeats=int(max_rep)) if max_rep else None
+        self._chat_formatter = (
+            ChatMessageFormatter() if self.spec.message_format != "text" else None
+        )
+
+    def _validate_spec(self) -> None:
+        """Enforce enabled flag, policy license check, and mixed-permissive row gating."""
+        if not self.spec.enabled:
+            raise LicenseViolationError(
+                f"Dataset '{self.spec.name}' is disabled (license='{self.spec.license}') "
+                "and cannot be instantiated."
+            )
+        has_lic_field = bool(self.spec.license_field and self.spec.license_field.strip())
+        norm_lic = self.policy.normalize(self.spec.license)
+        if norm_lic == "mixed-permissive" and not has_lic_field:
+            raise ConfigSchemaError(
+                f"Dataset '{self.spec.name}' uses license='mixed-permissive' "
+                "without a required 'license_field' for row-level filtering."
+            )
+        if self.spec.filters.get("allowed_record_licenses") and not has_lic_field:
+            raise ConfigSchemaError(
+                f"Dataset '{self.spec.name}' specifies 'filters.allowed_record_licenses' "
+                "without a required 'license_field'."
+            )
+        self.policy.assert_allowed([self.spec.license], source_name=self.spec.name)
 
     @classmethod
     def from_yaml(
@@ -110,8 +140,23 @@ class HfTextDataset:
             skip_rows=skip_rows,
         )
 
+    def _passes_source_filters(self, record: dict[str, Any]) -> bool:
+        """Apply optional ``allowed_sources`` and ``exclude_sources`` row filters."""
+        flt = self.spec.filters
+        if "allowed_sources" not in flt and "exclude_sources" not in flt:
+            return True
+        src_val = LicenseFilter.lookup_field(record, str(flt.get("source_field", "source")))
+        norm = str(src_val or "").lower()
+        if "allowed_sources" in flt:
+            allowed = {str(s).lower() for s in flt["allowed_sources"]}
+            if norm not in allowed:
+                return False
+        return not (
+            "exclude_sources" in flt and norm in {str(s).lower() for s in flt["exclude_sources"]}
+        )
+
     def _passes_filters(self, record: dict[str, Any], text: str) -> bool:
-        """Apply optional score, language, tier, min_chars, and per-record license filters."""
+        """Apply optional score, language, tier, source, min_chars, and license filters."""
         if self._record_filter is not None and not self._record_filter(record):
             return False
         flt = self.spec.filters
@@ -128,6 +173,8 @@ class HfTextDataset:
             allowed = {str(t).lower() for t in flt["allowed_tiers"]}
             if str(val or "").lower() not in allowed:
                 return False
+        if not self._passes_source_filters(record):
+            return False
         if self._english_filter is not None and not self._english_filter(record, text):
             return False
         if self._ngram_filter is not None and not self._ngram_filter(text):
@@ -136,7 +183,11 @@ class HfTextDataset:
 
     def _format_record(self, record: dict[str, Any]) -> dict[str, Any] | None:
         """Extract text, apply filters, and format a yielded dataset dict (or None)."""
-        if isinstance(self.spec.text_field, list):
+        if self._chat_formatter is not None:
+            text = self._chat_formatter.format_record(
+                record, message_format=self.spec.message_format, text_field=self.spec.text_field
+            )
+        elif isinstance(self.spec.text_field, list):
             parts = [str(record[k]) for k in self.spec.text_field if record.get(k)]
             text = "\n\n".join(parts)
         else:
@@ -168,7 +219,7 @@ class HfTextDataset:
         """Stream JSON/JSONL(.gz) shards via ``json.loads`` to bypass Arrow JSON errors."""
         from huggingface_hub import HfFileSystem
 
-        fs = HfFileSystem()
+        fs = HfFileSystem(token=True) if self.spec.requires_hf_token else HfFileSystem()
         prefix = f"datasets/{self.spec.hf_repo}"
         if self.spec.data_dir:
             prefix = f"{prefix}/{self.spec.data_dir.strip('/')}"
@@ -225,6 +276,8 @@ class HfTextDataset:
         from datasets import load_dataset
 
         kwargs: dict[str, Any] = {"split": self.spec.split, "streaming": True}
+        if self.spec.requires_hf_token:
+            kwargs["token"] = True
         if self.spec.subset is not None:
             kwargs["name"] = self.spec.subset
         if self.spec.data_dir is not None:

@@ -1,0 +1,18 @@
+# SFT Catalog #23 (general_reasoning, clean): reasoning-core/procedural-pile (cc-by-4.0).
+type: hf_text
+name: sft/procedural_pile
+hf_repo: reasoning-core/procedural-pile
+subset: null
+split: train
+text_field: text
+domain: reasoning
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: general_reasoning
+has_thinking: true
+message_format: auto
+filters: {}

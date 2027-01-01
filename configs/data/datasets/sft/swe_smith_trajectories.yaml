@@ -1,0 +1,19 @@
+# SFT Catalog #58 (code_swe, teacher_tos): SWE-bench/SWE-smith-trajectories (mit).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_text
+name: sft/swe_smith_trajectories
+hf_repo: SWE-bench/SWE-smith-trajectories
+subset: null
+split: train
+text_field: messages
+domain: code
+license: mit
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: code_swe
+has_thinking: true
+message_format: messages
+filters: {}

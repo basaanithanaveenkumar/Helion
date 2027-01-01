@@ -1,0 +1,18 @@
+# SFT Catalog #40 (math, clean): MathLLMs/MM-MathInstruct (apache-2.0).
+type: hf_text
+name: sft/mm_mathinstruct
+hf_repo: MathLLMs/MM-MathInstruct
+subset: null
+split: train
+text_field: text
+domain: math
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: auto
+filters: {}

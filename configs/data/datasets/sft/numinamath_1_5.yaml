@@ -1,0 +1,20 @@
+# SFT Catalog #35 (math, clean): AI-MO/NuminaMath-1.5 (apache-2.0).
+type: hf_text
+name: sft/numinamath_1_5
+hf_repo: AI-MO/NuminaMath-1.5
+subset: null
+split: train
+text_field:
+- problem
+- solution
+domain: math
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: prompt_response
+filters: {}

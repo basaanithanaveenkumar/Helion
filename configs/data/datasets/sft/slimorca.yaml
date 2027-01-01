@@ -1,0 +1,19 @@
+# SFT Catalog #109 (instruct_chat, teacher_tos): Open-Orca/SlimOrca (mit).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_text
+name: sft/slimorca
+hf_repo: Open-Orca/SlimOrca
+subset: null
+split: train
+text_field: conversations
+domain: english
+license: mit
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: instruct_chat
+has_thinking: false
+message_format: conversations
+filters: {}

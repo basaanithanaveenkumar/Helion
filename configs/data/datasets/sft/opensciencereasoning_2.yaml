@@ -1,0 +1,18 @@
+# SFT Catalog #110 (domain_safety_multilingual, clean): nvidia/OpenScienceReasoning-2 (cc-by-4.0).
+type: hf_text
+name: sft/opensciencereasoning_2
+hf_repo: nvidia/OpenScienceReasoning-2
+subset: null
+split: train
+text_field: messages
+domain: science
+license: cc-by-4.0
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: domain_safety_multilingual
+has_thinking: true
+message_format: messages
+filters: {}

@@ -1,0 +1,40 @@
+# Mid-training annealing mix: 75% high-quality pretrain/textbook + 25% verified SFT/reasoning.
+# Strictly commercial-permissive (zero Teacher-ToS, zero Gated).
+name: midtrain_annealing_sft
+seed: 42
+anneal_start_fraction: 0.0
+stages:
+  stable:
+    # 75% Pretrain / Textbook Annealing
+    - dataset: finepdfs_edu
+      weight: 0.20
+    - dataset: finemath_4plus
+      weight: 0.15
+    - dataset: nemotron_mind
+      weight: 0.15
+    - dataset: stack_edu
+      weight: 0.15
+    - dataset: finephrase
+      weight: 0.10
+    # 25% Verified Commercial-Clean SFT & Reasoning
+    - dataset: sft/openthoughts3_1_2m
+      weight: 0.05
+    - dataset: sft/openmathreasoning
+      weight: 0.05
+    - dataset: sft/opencodereasoning_2
+      weight: 0.05
+    - dataset: sft/opc_annealing_corpus
+      weight: 0.04
+    - dataset: sft/nemotron_pretraining_sft_v1
+      weight: 0.03
+    - dataset: sft/nemotron_sft_instruction_following_chat_v4
+      weight: 0.03
+validation:
+  split: validation
+  held_out_fraction: 0.08
+  cache_dir: data/cache/tokens/pretrain_val
+  domains: [english, code, math]
+  sources:
+    - {dataset: fineweb_edu, domain: english}
+    - {dataset: stackv2_edu_python, domain: code}
+    - {dataset: finemath_3plus, domain: math}

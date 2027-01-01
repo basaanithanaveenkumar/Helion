@@ -1,0 +1,18 @@
+# SFT Catalog #14 (general_reasoning, clean): nvidia/Nemotron-Cascade-2-SFT-Data (nvidia-open-model).
+type: hf_text
+name: sft/nemotron_cascade_2_sft_data
+hf_repo: nvidia/Nemotron-Cascade-2-SFT-Data
+subset: null
+split: train
+text_field: messages
+domain: reasoning
+license: nvidia-open-model
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: general_reasoning
+has_thinking: true
+message_format: messages
+filters: {}

@@ -1,0 +1,18 @@
+# SFT Catalog #91 (instruct_chat, clean): nvidia/Nemotron-Pretraining-SFT-v1 (nvidia-open-data).
+type: hf_text
+name: sft/nemotron_pretraining_sft_v1
+hf_repo: nvidia/Nemotron-Pretraining-SFT-v1
+subset: null
+split: train
+text_field: messages
+domain: english
+license: nvidia-open-data
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: instruct_chat
+has_thinking: false
+message_format: messages
+filters: {}

@@ -1,8 +1,11 @@
 """Validated configuration model for registered text datasets."""
 
-from typing import Any
+from typing import Any, Literal
 
 from helion.core.strict_model import StrictModel
+
+ComplianceTier = Literal["clean", "filter_rows", "gated", "teacher_tos"]
+MessageFormat = Literal["text", "messages", "conversations", "prompt_response", "auto"]
 
 
 class DatasetSpec(StrictModel):
@@ -23,5 +26,9 @@ class DatasetSpec(StrictModel):
     license_field: str | None = None
     requires_attribution: bool = False
     enabled: bool = True
+    compliance_tier: ComplianceTier = "clean"
+    sft_category: str | None = None
+    has_thinking: bool = False
+    message_format: MessageFormat = "text"
     filters: dict[str, Any] = {}
     path: str | None = None

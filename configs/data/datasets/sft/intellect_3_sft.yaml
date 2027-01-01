@@ -1,0 +1,23 @@
+# SFT Catalog #11 (general_reasoning, filter_rows): PrimeIntellect/INTELLECT-3-SFT (apache-2.0).
+type: hf_text
+name: sft/intellect_3_sft
+hf_repo: PrimeIntellect/INTELLECT-3-SFT
+subset: null
+split: train
+text_field: messages
+domain: reasoning
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: filter_rows
+sft_category: general_reasoning
+has_thinking: true
+message_format: messages
+filters:
+  exclude_sources:
+  - non-commercial
+  - unknown
+  - gated
+  - cc-by-nc

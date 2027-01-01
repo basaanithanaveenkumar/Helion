@@ -1,0 +1,20 @@
+# SFT Catalog #33 (math, clean): open-r1/OpenR1-Math-Raw (apache-2.0).
+type: hf_text
+name: sft/openr1_math_raw
+hf_repo: open-r1/OpenR1-Math-Raw
+subset: null
+split: train
+text_field:
+- problem
+- solution
+domain: math
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: math
+has_thinking: true
+message_format: prompt_response
+filters: {}

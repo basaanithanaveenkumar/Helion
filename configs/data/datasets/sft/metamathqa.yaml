@@ -1,0 +1,21 @@
+# SFT Catalog #43 (math, teacher_tos): meta-math/MetaMathQA (mit).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_text
+name: sft/metamathqa
+hf_repo: meta-math/MetaMathQA
+subset: null
+split: train
+text_field:
+- query
+- response
+domain: math
+license: mit
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: math
+has_thinking: false
+message_format: prompt_response
+filters: {}

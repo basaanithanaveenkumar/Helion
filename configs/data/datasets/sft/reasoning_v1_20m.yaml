@@ -1,0 +1,20 @@
+# SFT Catalog #5 (general_reasoning, clean): glaiveai/reasoning-v1-20m (apache-2.0).
+type: hf_text
+name: sft/reasoning_v1_20m
+hf_repo: glaiveai/reasoning-v1-20m
+subset: null
+split: train
+text_field:
+- prompt
+- response
+domain: reasoning
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: general_reasoning
+has_thinking: true
+message_format: prompt_response
+filters: {}

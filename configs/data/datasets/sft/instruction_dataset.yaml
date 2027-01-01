@@ -1,0 +1,20 @@
+# SFT Catalog #106 (instruct_chat, clean): HuggingFaceH4/instruction-dataset (apache-2.0).
+type: hf_text
+name: sft/instruction_dataset
+hf_repo: HuggingFaceH4/instruction-dataset
+subset: null
+split: test
+text_field:
+- prompt
+- completion
+domain: english
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: instruct_chat
+has_thinking: false
+message_format: prompt_response
+filters: {}

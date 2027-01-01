@@ -1,0 +1,18 @@
+# SFT Catalog #9 (general_reasoning, clean): PrimeIntellect/SYNTHETIC-1-SFT-Data (apache-2.0).
+type: hf_text
+name: sft/synthetic_1_sft_data
+hf_repo: PrimeIntellect/SYNTHETIC-1-SFT-Data
+subset: null
+split: train
+text_field: messages
+domain: reasoning
+license: apache-2.0
+license_field: null
+requires_attribution: false
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: general_reasoning
+has_thinking: true
+message_format: messages
+filters: {}
