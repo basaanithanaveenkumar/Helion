@@ -93,3 +93,31 @@ Required attributions for `CC-BY-4.0` and `ODC-By` datasets, plus the upstream B
 - **#134 `nvidia/Nemotron-AIQ-Agentic-Safety-Dataset-1.0`** — Licensed under CC-BY-4.0. Attribution: nvidia.
 - **#135 `nvidia/Nemotron-Content-Safety-Reasoning-Dataset`** — Licensed under CC-BY-4.0. Attribution: nvidia.
 - **#136 `allenai/wildguardmix`** — Licensed under ODC-By 1.0. Attribution: allenai.
+
+## Tulu 3 Extension Datasets (25 New Entries: 8 SFT + 17 Preference/DPO)
+
+- **SFT `allenai/tulu-3-sft-mixture`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **SFT `allenai/tulu-3-sft-personas-math-grade`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **SFT `allenai/tulu-3-sft-personas-algebra`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **SFT `allenai/tulu-3-sft-personas-code`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **SFT `allenai/coconot`** — Licensed under ODC-By 1.0. Attribution: allenai.
+- **SFT `allenai/wildjailbreak`** — Licensed under ODC-By 1.0 (gated, requires HF token). Attribution: allenai.
+- **SFT `allenai/tulu-3-hard-coded-10x`** — Licensed under ODC-By 1.0. Attribution: allenai.
+- **SFT `allenai/tulu-3-wildchat-unused`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#137 `allenai/llama-3.1-tulu-3-8b-preference-mixture`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#138 `allenai/llama-3.1-tulu-3-70b-preference-mixture`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#139 `allenai/llama-3.1-tulu-3-405b-preference-mixture`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#140 `allenai/tulu-3-pref-personas-instruction-following`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#141 `allenai/tulu-3-wildchat-ultrafeedback`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#142 `allenai/tulu-3-sft-prompts-ultrafeedback`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#143 `allenai/tulu-3-sft-reused-off-policy`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#144 `allenai/tulu-3-sft-reused-on-policy-8b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#145 `allenai/tulu-3-wildchat-if-on-policy-8b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#146 `allenai/tulu-3-IF-augmented-on-policy-8b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#147 `allenai/tulu-3-wildchat-reused-on-policy-8b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#148 `allenai/tulu-3-ultrafeedback-cleaned-on-policy-8b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#149 `allenai/tulu-3-sft-reused-on-policy-70b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#150 `allenai/tulu-3-wildchat-if-on-policy-70b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#151 `allenai/tulu-3-IF-augmented-on-policy-70b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#152 `allenai/tulu-3-wildchat-reused-on-policy-70b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.
+- **#153 `allenai/tulu-3-ultrafeedback-cleaned-on-policy-70b`** — Licensed under ODC-By 1.0 (Teacher-ToS opt-in). Attribution: allenai.

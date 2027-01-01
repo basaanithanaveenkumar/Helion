@@ -1,0 +1,18 @@
+# #143 (preference_dpo / teacher_tos): Tulu 3 preference dataset (allenai/tulu-3-sft-reused-off-policy, odc-by).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_rl
+name: tulu_3_sft_reused_off_policy
+hf_repo: allenai/tulu-3-sft-reused-off-policy
+subset: null
+split: train
+domain: preference
+license: odc-by
+requires_attribution: true
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: preference_dpo
+rl_stream_type: preference
+chosen_field: chosen
+rejected_field: rejected
+filters: {}

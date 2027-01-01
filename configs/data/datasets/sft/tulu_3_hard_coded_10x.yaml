@@ -1,0 +1,19 @@
+# Tulu 3 SFT (instruct_chat, clean): allenai/tulu-3-hard-coded-10x (odc-by).
+# Tulu 3 identity hard-coded examples (240 rows, ODC-By).
+type: hf_text
+name: sft/tulu_3_hard_coded_10x
+hf_repo: allenai/tulu-3-hard-coded-10x
+subset: null
+split: train
+text_field: messages
+domain: english
+license: odc-by
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: instruct_chat
+has_thinking: false
+message_format: messages
+filters: {}

@@ -1,0 +1,19 @@
+# Tulu 3 SFT (domain_safety_multilingual, gated): allenai/wildjailbreak (odc-by).
+# AllenAI WildJailbreak safety dataset (gated, ODC-By, requires HF token).
+type: hf_text
+name: sft/wildjailbreak
+hf_repo: allenai/wildjailbreak
+subset: null
+split: train
+text_field: adversarial
+domain: english
+license: odc-by
+license_field: null
+requires_attribution: true
+requires_hf_token: true
+enabled: true
+compliance_tier: gated
+sft_category: domain_safety_multilingual
+has_thinking: false
+message_format: auto
+filters: {}

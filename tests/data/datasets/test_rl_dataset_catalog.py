@@ -216,6 +216,54 @@ EXPECTED_CATALOG: tuple[tuple[str, str, str, str], ...] = (
     ("nvidia/Nemotron-AIQ-Agentic-Safety-Dataset-1.0", "safety_guardrail", "clean", "safety"),
     ("nvidia/Nemotron-Content-Safety-Reasoning-Dataset", "safety_guardrail", "clean", "safety"),
     ("allenai/wildguardmix", "safety_guardrail", "gated", "safety"),
+    # 8. Tulu 3 Preference / DPO Extension (17, Teacher-ToS opt-in)
+    (
+        "allenai/llama-3.1-tulu-3-8b-preference-mixture",
+        "preference_dpo",
+        "teacher_tos",
+        "preference",
+    ),
+    (
+        "allenai/llama-3.1-tulu-3-70b-preference-mixture",
+        "preference_dpo",
+        "teacher_tos",
+        "preference",
+    ),
+    (
+        "allenai/llama-3.1-tulu-3-405b-preference-mixture",
+        "preference_dpo",
+        "teacher_tos",
+        "preference",
+    ),
+    (
+        "allenai/tulu-3-pref-personas-instruction-following",
+        "preference_dpo",
+        "teacher_tos",
+        "preference",
+    ),
+    ("allenai/tulu-3-wildchat-ultrafeedback", "preference_dpo", "teacher_tos", "preference"),
+    ("allenai/tulu-3-sft-prompts-ultrafeedback", "preference_dpo", "teacher_tos", "preference"),
+    ("allenai/tulu-3-sft-reused-off-policy", "preference_dpo", "teacher_tos", "preference"),
+    ("allenai/tulu-3-sft-reused-on-policy-8b", "preference_dpo", "teacher_tos", "preference"),
+    ("allenai/tulu-3-wildchat-if-on-policy-8b", "preference_dpo", "teacher_tos", "preference"),
+    ("allenai/tulu-3-IF-augmented-on-policy-8b", "preference_dpo", "teacher_tos", "preference"),
+    ("allenai/tulu-3-wildchat-reused-on-policy-8b", "preference_dpo", "teacher_tos", "preference"),
+    (
+        "allenai/tulu-3-ultrafeedback-cleaned-on-policy-8b",
+        "preference_dpo",
+        "teacher_tos",
+        "preference",
+    ),
+    ("allenai/tulu-3-sft-reused-on-policy-70b", "preference_dpo", "teacher_tos", "preference"),
+    ("allenai/tulu-3-wildchat-if-on-policy-70b", "preference_dpo", "teacher_tos", "preference"),
+    ("allenai/tulu-3-IF-augmented-on-policy-70b", "preference_dpo", "teacher_tos", "preference"),
+    ("allenai/tulu-3-wildchat-reused-on-policy-70b", "preference_dpo", "teacher_tos", "preference"),
+    (
+        "allenai/tulu-3-ultrafeedback-cleaned-on-policy-70b",
+        "preference_dpo",
+        "teacher_tos",
+        "preference",
+    ),
 )
 
 EXCLUDED_TRAPS: tuple[str, ...] = (
@@ -389,6 +437,23 @@ EXPECTED_LICENSES: dict[str, str] = {
     "nvidia/Nemotron-AIQ-Agentic-Safety-Dataset-1.0": "cc-by-4.0",
     "nvidia/Nemotron-Content-Safety-Reasoning-Dataset": "cc-by-4.0",
     "allenai/wildguardmix": "odc-by",
+    "allenai/llama-3.1-tulu-3-8b-preference-mixture": "odc-by",
+    "allenai/llama-3.1-tulu-3-70b-preference-mixture": "odc-by",
+    "allenai/llama-3.1-tulu-3-405b-preference-mixture": "odc-by",
+    "allenai/tulu-3-pref-personas-instruction-following": "odc-by",
+    "allenai/tulu-3-wildchat-ultrafeedback": "odc-by",
+    "allenai/tulu-3-sft-prompts-ultrafeedback": "odc-by",
+    "allenai/tulu-3-sft-reused-off-policy": "odc-by",
+    "allenai/tulu-3-sft-reused-on-policy-8b": "odc-by",
+    "allenai/tulu-3-wildchat-if-on-policy-8b": "odc-by",
+    "allenai/tulu-3-IF-augmented-on-policy-8b": "odc-by",
+    "allenai/tulu-3-wildchat-reused-on-policy-8b": "odc-by",
+    "allenai/tulu-3-ultrafeedback-cleaned-on-policy-8b": "odc-by",
+    "allenai/tulu-3-sft-reused-on-policy-70b": "odc-by",
+    "allenai/tulu-3-wildchat-if-on-policy-70b": "odc-by",
+    "allenai/tulu-3-IF-augmented-on-policy-70b": "odc-by",
+    "allenai/tulu-3-wildchat-reused-on-policy-70b": "odc-by",
+    "allenai/tulu-3-ultrafeedback-cleaned-on-policy-70b": "odc-by",
 }
 
 ROW_FILTER_KEYS: frozenset[str] = frozenset(
@@ -417,13 +482,13 @@ def _load_all_rl_specs() -> list[tuple[Path, DatasetSpec]]:
 def test_catalog_exact_count_uniqueness_and_repo_manifest() -> None:
     """Spec: exactly 136 unique RL YAMLs matching the curated repo/category/tier/stream catalog."""
     loaded = _load_all_rl_specs()
-    assert len(loaded) == 136
+    assert len(loaded) == 153
 
     names = [spec.name for _, spec in loaded]
     repos = [spec.hf_repo for _, spec in loaded]
-    assert len(set(names)) == 136
+    assert len(set(names)) == 153
     assert all(repo is not None and repo.strip() for repo in repos)
-    assert len({r.lower() for r in repos if r is not None}) == 136
+    assert len({r.lower() for r in repos if r is not None}) == 153
 
     by_repo: dict[str, DatasetSpec] = {}
     for path, spec in loaded:
@@ -457,7 +522,7 @@ def test_catalog_exact_category_and_tier_counts() -> None:
         "code_swe_rlvr": 19,
         "agentic_tool_rlvr": 19,
         "if_logic_rlvr": 20,
-        "preference_dpo": 30,
+        "preference_dpo": 47,
         "reward_modeling": 16,
         "safety_guardrail": 8,
     }
@@ -465,7 +530,7 @@ def test_catalog_exact_category_and_tier_counts() -> None:
         "clean": 106,
         "filter_rows": 14,
         "gated": 3,
-        "teacher_tos": 13,
+        "teacher_tos": 30,
     }
 
 
@@ -575,7 +640,7 @@ def test_catalog_licenses_normalizations_and_notice_attributions() -> None:
 def test_catalog_zero_excluded_traps() -> None:
     """Spec: none of the 8 explicitly excluded trap repos appear anywhere under datasets/rl/."""
     yaml_files = sorted(RL_DATASETS_DIR.glob("*.yaml"))
-    assert len(yaml_files) == 136
+    assert len(yaml_files) == 153
     lower_traps = [trap.lower() for trap in EXCLUDED_TRAPS]
 
     for path in yaml_files:

@@ -242,7 +242,14 @@ def test_streaming_and_token_forwarding_non_gated_vs_gated(
         policy=policy,
     )
     out_clean = list(clean_ds)
-    assert out_clean == [{"domain": "math", "prompt": "1+1?", "verifier_target": "2"}]
+    assert out_clean == [
+        {
+            "domain": "math",
+            "messages": [{"role": "user", "content": "1+1?"}],
+            "prompt": "<|im_start|>user\n1+1?<|im_end|>\n<|im_start|>assistant\n",
+            "verifier_target": "2",
+        }
+    ]
     assert len(calls) == 1
     args, kwargs = calls[0]
     assert args == ("org/clean-math",)
@@ -343,8 +350,18 @@ def test_iteration_applies_row_and_difficulty_filters_skip_and_max_records(
     )
     items = list(ds)
     assert items == [
-        {"domain": "math", "prompt": "good_1", "verifier_target": "5"},
-        {"domain": "math", "prompt": "good_2", "verifier_target": "6"},
+        {
+            "domain": "math",
+            "messages": [{"role": "user", "content": "good_1"}],
+            "prompt": "<|im_start|>user\ngood_1<|im_end|>\n<|im_start|>assistant\n",
+            "verifier_target": "5",
+        },
+        {
+            "domain": "math",
+            "messages": [{"role": "user", "content": "good_2"}],
+            "prompt": "<|im_start|>user\ngood_2<|im_end|>\n<|im_start|>assistant\n",
+            "verifier_target": "6",
+        },
     ]
     assert ds.rows_consumed == 7
 
@@ -383,7 +400,12 @@ def test_from_yaml_forwards_subset_data_files_split_and_validates_errors(
     ds = RlStreamDataset.from_yaml(valid_yaml, policy=policy)
     rows = list(ds)
     assert rows == [
-        {"domain": "agentic", "prompt": "Who wrote Hamlet?", "verifier_target": "Shakespeare"}
+        {
+            "domain": "agentic",
+            "messages": [{"role": "user", "content": "Who wrote Hamlet?"}],
+            "prompt": "<|im_start|>user\nWho wrote Hamlet?<|im_end|>\n<|im_start|>assistant\n",
+            "verifier_target": "Shakespeare",
+        }
     ]
     _, kwargs = calls[0]
     assert kwargs["streaming"] is True

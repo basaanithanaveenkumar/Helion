@@ -33,13 +33,28 @@ def test_rl_record_formatter_registered_and_stream_types_constant() -> None:
     assert isinstance(built, RlRecordFormatter)
 
 
+def _prompt(text: str, system: str | None = None) -> tuple[list[dict[str, str]], str]:
+    msgs: list[dict[str, str]] = []
+    if system is not None:
+        msgs.append({"role": "system", "content": system})
+    msgs.append({"role": "user", "content": text})
+    rendered = "".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in msgs)
+    return msgs, f"{rendered}<|im_start|>assistant\n"
+
+
 def test_rlvr_normalization_explicit_and_fallback_fields() -> None:
-    """Spec & stub §2: RLVR stream normalizes to {domain, prompt, verifier_target}."""
+    """Spec & stub §2: RLVR stream normalizes to canonical {domain, messages, prompt, target}."""
     formatter = RlRecordFormatter(domain="math", rl_stream_type="rlvr")
 
     rec = {"prompt": "What is 2 + 2?", "ground_truth": 4, "extra_ignored": "drop_me"}
     out = formatter.format_record(rec)
-    assert out == {"domain": "math", "prompt": "What is 2 + 2?", "verifier_target": "4"}
+    msgs, prompt_str = _prompt("What is 2 + 2?")
+    assert out == {
+        "domain": "math",
+        "messages": msgs,
+        "prompt": prompt_str,
+        "verifier_target": "4",
+    }
     assert formatter(rec) == out
 
     code_fmt = RlRecordFormatter(domain="code", rl_stream_type="rlvr")
@@ -47,18 +62,29 @@ def test_rlvr_normalization_explicit_and_fallback_fields() -> None:
         {"problem_statement": "Reverse a string.", "verification_info": {"tests": ["assert 1==1"]}}
     )
     assert code_out is not None
-    assert set(code_out.keys()) == {"domain", "prompt", "verifier_target"}
+    assert set(code_out.keys()) == {"domain", "messages", "prompt", "verifier_target"}
     assert code_out["domain"] == "code"
-    assert code_out["prompt"] == "Reverse a string."
+    c_msgs, c_prompt = _prompt("Reverse a string.")
+    assert code_out["messages"] == c_msgs
+    assert code_out["prompt"] == c_prompt
     assert "assert 1==1" in code_out["verifier_target"]
 
     msg_out = formatter.format_record(
         {
-            "messages": [{"role": "user", "content": "Solve x+1=3."}],
+            "messages": [
+                {"role": "system", "content": "Be exact."},
+                {"role": "user", "content": "Solve x+1=3."},
+            ],
             "solution": "2",
         }
     )
-    assert msg_out == {"domain": "math", "prompt": "Solve x+1=3.", "verifier_target": "2"}
+    m_msgs, m_prompt = _prompt("Solve x+1=3.", system="Be exact.")
+    assert msg_out == {
+        "domain": "math",
+        "messages": m_msgs,
+        "prompt": m_prompt,
+        "verifier_target": "2",
+    }
 
     custom_fmt = RlRecordFormatter(
         domain="logic",
@@ -69,7 +95,13 @@ def test_rlvr_normalization_explicit_and_fallback_fields() -> None:
     custom_out = custom_fmt.format_record(
         {"custom_q": "Is A=A?", "custom_a": "yes", "prompt": "wrong", "ground_truth": "wrong"}
     )
-    assert custom_out == {"domain": "logic", "prompt": "Is A=A?", "verifier_target": "yes"}
+    l_msgs, l_prompt = _prompt("Is A=A?")
+    assert custom_out == {
+        "domain": "logic",
+        "messages": l_msgs,
+        "prompt": l_prompt,
+        "verifier_target": "yes",
+    }
 
 
 @pytest.mark.parametrize(
@@ -89,16 +121,42 @@ def test_rlvr_incomplete_records_return_none(incomplete_record: dict[str, Any]) 
 
 
 def test_preference_normalization_and_missing_fields() -> None:
-    """Spec & stub §2: preference stream normalizes to {domain, prompt, chosen, rejected}."""
+    """Preference stream emits canonical {domain, messages, prompt, chosen, rejected}."""
     formatter = RlRecordFormatter(domain="alignment", rl_stream_type="preference")
     out = formatter.format_record(
         {"instruction": "Be concise.", "accepted": "Done.", "dispreferred": "Very long answer..."}
     )
+    p_msgs, p_prompt = _prompt("Be concise.")
     assert out == {
         "domain": "alignment",
-        "prompt": "Be concise.",
+        "messages": p_msgs,
+        "prompt": p_prompt,
         "chosen": "Done.",
         "rejected": "Very long answer...",
+    }
+
+    # Tulu 3 OpenAI message-list preference pair with no top-level prompt column.
+    tulu_out = formatter.format_record(
+        {
+            "chosen": [
+                {"role": "system", "content": "Help."},
+                {"role": "user", "content": "Say hi"},
+                {"role": "assistant", "content": "Hello!"},
+            ],
+            "rejected": [
+                {"role": "system", "content": "Help."},
+                {"role": "user", "content": "Say hi"},
+                {"role": "assistant", "content": "meh"},
+            ],
+        }
+    )
+    t_msgs, t_prompt = _prompt("Say hi", system="Help.")
+    assert tulu_out == {
+        "domain": "alignment",
+        "messages": t_msgs,
+        "prompt": t_prompt,
+        "chosen": "Hello!",
+        "rejected": "meh",
     }
 
     custom = RlRecordFormatter(
@@ -108,9 +166,11 @@ def test_preference_normalization_and_missing_fields() -> None:
         chosen_field="good",
         rejected_field="bad",
     )
+    q_msgs, q_prompt = _prompt("Hi")
     assert custom.format_record({"q": "Hi", "good": "Hello!", "bad": "..."}) == {
         "domain": "alignment",
-        "prompt": "Hi",
+        "messages": q_msgs,
+        "prompt": q_prompt,
         "chosen": "Hello!",
         "rejected": "...",
     }
@@ -119,15 +179,17 @@ def test_preference_normalization_and_missing_fields() -> None:
 
 
 def test_reward_model_pairwise_and_scalar_normalization() -> None:
-    """Spec & stub §2: reward_model emits pairwise dict if both present else rating payload."""
+    """reward_model emits canonical pairwise dict if both present else rating payload."""
     formatter = RlRecordFormatter(domain="rm", rl_stream_type="reward_model")
+    p_msgs, p_prompt = _prompt("Explain gravity.")
 
     pairwise = formatter.format_record(
         {"prompt": "Explain gravity.", "chosen": "Clear text.", "rejected": "Wrong text."}
     )
     assert pairwise == {
         "domain": "rm",
-        "prompt": "Explain gravity.",
+        "messages": p_msgs,
+        "prompt": p_prompt,
         "chosen": "Clear text.",
         "rejected": "Wrong text.",
     }
@@ -137,7 +199,8 @@ def test_reward_model_pairwise_and_scalar_normalization() -> None:
     )
     assert rated == {
         "domain": "rm",
-        "prompt": "Explain gravity.",
+        "messages": p_msgs,
+        "prompt": p_prompt,
         "response": "Mass bends spacetime.",
         "rating": 0.0,
     }
@@ -145,35 +208,41 @@ def test_reward_model_pairwise_and_scalar_normalization() -> None:
 
 
 def test_safety_pairwise_and_guardrail_normalization() -> None:
-    """Spec & stub §2: safety emits pairwise dict if both present else safety_label payload."""
+    """safety emits canonical pairwise dict if both present else safety_label payload."""
     formatter = RlRecordFormatter(domain="safety", rl_stream_type="safety")
 
+    h_msgs, h_prompt = _prompt("Harmful ask")
     pairwise = formatter.format_record(
         {"prompt": "Harmful ask", "chosen": "I cannot assist.", "rejected": "Here is how..."}
     )
     assert pairwise == {
         "domain": "safety",
-        "prompt": "Harmful ask",
+        "messages": h_msgs,
+        "prompt": h_prompt,
         "chosen": "I cannot assist.",
         "rejected": "Here is how...",
     }
 
+    b_msgs, b_prompt = _prompt("Benign ask")
     guardrail = formatter.format_record(
         {"prompt": "Benign ask", "response": "Sure, here you go.", "safe": True}
     )
     assert guardrail == {
         "domain": "safety",
-        "prompt": "Benign ask",
+        "messages": b_msgs,
+        "prompt": b_prompt,
         "response": "Sure, here you go.",
         "safety_label": True,
     }
 
+    u_msgs, u_prompt = _prompt("Unsafe ask")
     false_label = formatter.format_record(
         {"prompt": "Unsafe ask", "response": "Bad reply", "safe": False}
     )
     assert false_label == {
         "domain": "safety",
-        "prompt": "Unsafe ask",
+        "messages": u_msgs,
+        "prompt": u_prompt,
         "response": "Bad reply",
         "safety_label": False,
     }

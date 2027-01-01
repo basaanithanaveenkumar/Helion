@@ -1,0 +1,19 @@
+# Tulu 3 SFT (domain_safety_multilingual, clean): allenai/coconot (odc-by).
+# AllenAI CoCoNot refusal/abstention dataset (13.8K, ODC-By).
+type: hf_text
+name: sft/coconot
+hf_repo: allenai/coconot
+subset: null
+split: train
+text_field: prompt
+domain: english
+license: odc-by
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: true
+compliance_tier: clean
+sft_category: domain_safety_multilingual
+has_thinking: false
+message_format: auto
+filters: {}
