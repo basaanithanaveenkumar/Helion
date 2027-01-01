@@ -1,4 +1,4 @@
-"""Record normalizer, row-level compliance filter, and difficulty filter for RL streams."""
+"""Record normalizer, compliance filter, and canonical validator for RL streams."""
 
 import json
 import math
@@ -8,11 +8,12 @@ from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.core.registry import PROCESSORS
 from helion.data.licensing.license_filter import LicenseFilter
 from helion.data.licensing.license_policy import LicensePolicy
+from helion.data.preprocessing.canonical_sample_validator import CanonicalSampleValidator
 
 VALID_RL_STREAM_TYPES: frozenset[str] = frozenset({"rlvr", "preference", "reward_model", "safety"})
 _RLVR_PROMPTS = ("prompt", "problem", "problem_statement", "question", "messages")
 _RLVR_TARGETS = ("ground_truth", "solution", "answer", "verification_info", "tests", "expected_answer", "verifier_target")  # noqa: E501
-_PREF_PROMPTS = ("prompt", "question", "instruction", "context")
+_PREF_PROMPTS = ("prompt", "question", "instruction", "context", "messages")
 _PREF_CHOSEN, _PREF_REJECTED = ("chosen", "accepted", "preferred"), ("rejected", "dispreferred")
 _RESPONSES, _RATINGS = ("response", "completion", "answer"), ("rating", "score", "label", "helpfulness", "rewards")  # noqa: E501
 _SAFETY_LABELS = ("safety_label", "label", "response_label", "prompt_label", "category", "violated_categories", "safe")  # noqa: E501
@@ -20,7 +21,7 @@ _SAFETY_LABELS = ("safety_label", "label", "response_label", "prompt_label", "ca
 
 @PROCESSORS.register("rl_record_formatter")
 class RlRecordFormatter:
-    """Normalizes raw RL records and applies inline row and difficulty-band filters."""
+    """Normalizes raw RL records into validated canonical Helion ChatML structures."""
 
     def __init__(
         self, domain: str,
@@ -29,6 +30,7 @@ class RlRecordFormatter:
         chosen_field: str | None = None, rejected_field: str | None = None,
         solve_rate_field: str | None = None, license_field: str | None = None,
         filters: dict[str, Any] | None = None, policy: LicensePolicy | None = None,
+        validator: CanonicalSampleValidator | None = None,
     ) -> None:
         """Validate stream type, filter bounds, and optional record-level filters."""
         if rl_stream_type not in VALID_RL_STREAM_TYPES:
@@ -37,6 +39,7 @@ class RlRecordFormatter:
         self.prompt_field, self.target_field = prompt_field, target_field
         self.chosen_field, self.rejected_field = chosen_field, rejected_field
         self.solve_rate_field, self.filters = solve_rate_field, dict(filters or {})
+        self.validator = validator if validator is not None else CanonicalSampleValidator()
         self._min_rate, self._max_rate = self._parse_band(self.filters)
         self._license_filter = self._build_license_filter(license_field, self.filters, policy)
         self._source_field = str(self.filters.get("source_field", "source"))
@@ -48,16 +51,13 @@ class RlRecordFormatter:
 
     @staticmethod
     def _parse_rate(raw: Any, key: str) -> float:
-        """Validate one solve-rate boundary as a finite non-bool float in [0.0, 1.0]."""
         if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):  # noqa: E501
             raise ConfigSchemaError(f"{key} must be finite numeric in [0, 1], got {raw!r}.")
-        val = float(raw)
-        if not 0.0 <= val <= 1.0:
+        if not 0.0 <= (val := float(raw)) <= 1.0:
             raise ConfigSchemaError(f"{key} must be finite in [0, 1], got {raw!r}.")
         return val
 
     def _parse_band(self, flt: dict[str, Any]) -> tuple[float | None, float | None]:
-        """Parse optional min/max solve-rate bounds and verify ordering."""
         if "min_solve_rate" not in flt and "max_solve_rate" not in flt:
             return None, None
         lo = self._parse_rate(flt["min_solve_rate"], "min_solve_rate") if "min_solve_rate" in flt else 0.0  # noqa: E501
@@ -68,16 +68,14 @@ class RlRecordFormatter:
 
     @staticmethod
     def _parse_str_set(flt: dict[str, Any], key: str) -> frozenset[str] | None:
-        """Parse an optional string list filter into a lowercased frozenset."""
         if (raw := flt.get(key)) is None:
             return None
         if not isinstance(raw, (list, tuple, set)):
             raise ConfigSchemaError(f"{key} must be a list of strings, got {type(raw).__name__}.")
-        return frozenset(str(item).strip().lower() for item in raw if str(item).strip())
+        return frozenset(str(x).strip().lower() for x in raw if str(x).strip())
 
     @staticmethod
     def _parse_model_fields(flt: dict[str, Any]) -> tuple[str, ...]:
-        """Parse optional ``model_fields`` list, defaulting to ``('model',)``."""
         if (raw := flt.get("model_fields")) is None:
             return ("model",)
         if not isinstance(raw, (list, tuple)) or not raw or not all(isinstance(x, str) and x.strip() for x in raw):  # noqa: E501
@@ -85,15 +83,14 @@ class RlRecordFormatter:
         return tuple(x.strip() for x in raw)
 
     @staticmethod
-    def _build_license_filter(license_field: str | None, flt: dict[str, Any], policy: LicensePolicy | None) -> LicenseFilter | None:  # noqa: E501
-        """Create a ``LicenseFilter`` when record-level license filtering is configured."""
+    def _build_license_filter(lic_field: str | None, flt: dict[str, Any], policy: LicensePolicy | None) -> LicenseFilter | None:  # noqa: E501
         allowed_rec = flt.get("allowed_record_licenses")
-        if allowed_rec is not None and not license_field:
+        if allowed_rec is not None and not lic_field:
             raise ConfigSchemaError("allowed_record_licenses requires license_field to be set.")
-        if not license_field:
+        if not lic_field:
             return None
         resolved = policy if policy is not None else LicensePolicy.from_yaml()
-        return LicenseFilter(resolved, license_field, set(allowed_rec) if allowed_rec is not None else None)  # noqa: E501
+        return LicenseFilter(resolved, lic_field, set(allowed_rec) if allowed_rec is not None else None)  # noqa: E501
 
     def passes_difficulty_band(self, record: dict[str, Any]) -> bool:
         """Return True iff no band is set or finite non-bool solve rate falls inside bounds."""
@@ -112,10 +109,7 @@ class RlRecordFormatter:
         return math.isfinite(float(raw)) and self._min_rate <= float(raw) <= self._max_rate
 
     @staticmethod
-    def _check_allow_deny(
-        raw: Any, allowed: frozenset[str] | None, excluded: frozenset[str] | None
-    ) -> bool:
-        """Apply strict allowlist (absent -> False) and denylist (absent -> True) rules."""
+    def _check_allow_deny(raw: Any, allowed: frozenset[str] | None, excluded: frozenset[str] | None) -> bool:  # noqa: E501
         vals: list[str] | None = None
         if isinstance(raw, str) and raw.strip():
             vals = [raw.strip().lower()]
@@ -139,57 +133,63 @@ class RlRecordFormatter:
         return all(self._check_allow_deny(LicenseFilter.lookup_field(record, f), self._allowed_models, self._exclude_models) for f in self._model_fields)  # noqa: E501
 
     @staticmethod
-    def _extract_raw(record: dict[str, Any], primary: str | None, fallbacks: tuple[str, ...]) -> tuple[str | None, Any]:  # noqa: E501
-        """Return ``(matched_field, value)`` for the first non-None field present."""
+    def _extract_raw(
+        record: dict[str, Any], primary: str | None, fallbacks: tuple[str, ...]
+    ) -> Any:
         for key in ((primary,) + fallbacks if primary else fallbacks):
             if (val := LicenseFilter.lookup_field(record, key)) is not None:
-                return key, val
-        return None, None
+                return val
+        return None
 
     @staticmethod
-    def _to_text(val: Any, is_messages: bool = False) -> str:
-        """Convert scalar, chat-message list, or structured value to non-blank text."""
-        if val is None or (isinstance(val, bool) and is_messages):
+    def _to_text(val: Any) -> str:
+        if val is None:
             return ""
         if isinstance(val, str):
-            return val if val.strip() else ""
-        if is_messages and isinstance(val, list) and val and all(isinstance(m, dict) for m in val):
-            users = [m for m in val if str(m.get("role", "")).lower() == "user"]
-            content = (users[0] if users else val[0]).get("content")
-            if isinstance(content, str) and content.strip():
-                return content
+            return val.strip()
         return (json.dumps(val, ensure_ascii=False) if val else "") if isinstance(val, (dict, list)) else str(val)  # noqa: E501
 
+    def _to_prompt_messages(self, raw_prompt: Any) -> list[dict[str, str]]:
+        if isinstance(raw_prompt, list):
+            return self.validator.normalize_messages(raw_prompt)
+        text = self._to_text(raw_prompt)
+        return [{"role": "user", "content": text}] if text else []
+
+    def _emit_prompt(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+        rendered = self.validator.render_messages(messages, add_generation_prompt=True)
+        return {"domain": self.domain, "messages": messages, "prompt": rendered}
+
     def _format_non_rlvr(self, record: dict[str, Any]) -> dict[str, Any] | None:
-        """Normalize preference, reward-model, or safety records into decoupled schemas."""
-        prompt = self._to_text(self._extract_raw(record, self.prompt_field, _PREF_PROMPTS)[1])
-        chosen = self._to_text(self._extract_raw(record, self.chosen_field, _PREF_CHOSEN)[1])
-        rejected = self._to_text(self._extract_raw(record, self.rejected_field, _PREF_REJECTED)[1])
-        if not prompt:
-            return None
-        if chosen and rejected:
-            return {"domain": self.domain, "prompt": prompt, "chosen": chosen, "rejected": rejected}
+        raw_p = self._extract_raw(record, self.prompt_field, _PREF_PROMPTS)
+        raw_c = self._extract_raw(record, self.chosen_field, _PREF_CHOSEN)
+        raw_r = self._extract_raw(record, self.rejected_field, _PREF_REJECTED)
+        pair = self.validator.extract_preference_pair(raw_p, raw_c, raw_r)
+        if pair is not None:
+            p_msgs, chosen, rejected = pair
+            ok, _ = self.validator.validate_preference(p_msgs, chosen, rejected)
+            return {**self._emit_prompt(p_msgs), "chosen": chosen, "rejected": rejected} if ok else None  # noqa: E501
         if self.rl_stream_type == "preference":
             return None
-        response = self._to_text(self._extract_raw(record, None, _RESPONSES)[1])
+        p_msgs = self._to_prompt_messages(raw_p)
+        response = self._to_text(self._extract_raw(record, None, _RESPONSES))
         keys = _RATINGS if self.rl_stream_type == "reward_model" else _SAFETY_LABELS
-        val = self._extract_raw(record, self.target_field, keys)[1]
-        if val is None or (isinstance(val, str) and not val.strip()):
+        label = self._extract_raw(record, self.target_field, keys)
+        ok, _ = self.validator.validate_reward_or_safety(p_msgs, response, label)
+        if not ok:
             return None
-        if self.rl_stream_type == "reward_model":
-            return {"domain": self.domain, "prompt": prompt, "response": response, "rating": val} if response else None  # noqa: E501
-        return {"domain": self.domain, "prompt": prompt, "response": response, "safety_label": val}
+        field = "rating" if self.rl_stream_type == "reward_model" else "safety_label"
+        return {**self._emit_prompt(p_msgs), "response": response, field: label}
 
     def format_record(self, record: dict[str, Any]) -> dict[str, Any] | None:
-        """Filter then normalize one raw record; return None if filtered or incomplete."""
+        """Filter, normalize, and validate one raw RL record into canonical Helion format."""
         if not self.passes_row_filters(record) or not self.passes_difficulty_band(record):
             return None
         if self.rl_stream_type != "rlvr":
             return self._format_non_rlvr(record)
-        p_key, p_raw = self._extract_raw(record, self.prompt_field, _RLVR_PROMPTS)
-        prompt = self._to_text(p_raw, is_messages=(p_key == "messages"))
-        target = self._to_text(self._extract_raw(record, self.target_field, _RLVR_TARGETS)[1])
-        return {"domain": self.domain, "prompt": prompt, "verifier_target": target} if (prompt and target) else None  # noqa: E501
+        p_msgs = self._to_prompt_messages(self._extract_raw(record, self.prompt_field, _RLVR_PROMPTS))  # noqa: E501
+        target = self._to_text(self._extract_raw(record, self.target_field, _RLVR_TARGETS))
+        ok, _ = self.validator.validate_rlvr(p_msgs, target)
+        return {**self._emit_prompt(p_msgs), "verifier_target": target} if ok else None
 
     def __call__(self, record: dict[str, Any]) -> dict[str, Any] | None:
         """Alias for ``format_record``."""

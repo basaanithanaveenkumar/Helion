@@ -1,0 +1,19 @@
+# Tulu 3 SFT (code_swe, teacher_tos): allenai/tulu-3-sft-personas-code (odc-by).
+# Tulu 3 persona-driven code SFT (35K). Teacher-ToS opt-in only.
+type: hf_text
+name: sft/tulu_3_sft_personas_code
+hf_repo: allenai/tulu-3-sft-personas-code
+subset: null
+split: train
+text_field: messages
+domain: code
+license: odc-by
+license_field: null
+requires_attribution: true
+requires_hf_token: false
+enabled: false
+compliance_tier: teacher_tos
+sft_category: code_swe
+has_thinking: false
+message_format: messages
+filters: {}

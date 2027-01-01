@@ -21,17 +21,17 @@ _MIXES_DIR = _REPO_ROOT / "configs/data/mixes"
 
 _EXPECTED_CATEGORY_COUNTS = {
     "general_reasoning": 24,
-    "math": 19,
-    "code_swe": 28,
+    "math": 21,
+    "code_swe": 29,
     "agentic_tool": 13,
-    "instruct_chat": 25,
-    "domain_safety_multilingual": 21,
+    "instruct_chat": 28,
+    "domain_safety_multilingual": 23,
 }
 _EXPECTED_TIER_COUNTS = {
-    "clean": 100,
+    "clean": 102,
     "filter_rows": 18,
-    "gated": 2,
-    "teacher_tos": 10,
+    "gated": 3,
+    "teacher_tos": 15,
 }
 _FORBIDDEN_REPOS = {
     "MegaScience/MegaScience",
@@ -69,10 +69,10 @@ def test_sft_catalog_inventory_tiers_and_compliance() -> None:
     """All 130 SFT YAMLs satisfy category/tier counts, gating rules, and forbidden-repo bans."""
     policy = LicensePolicy.from_yaml(_LICENSE_POLICY_PATH)
     entries = _load_sft_specs()
-    assert len(entries) == 130
+    assert len(entries) == 138
 
     repos = [spec.hf_repo for _, spec in entries]
-    assert len(set(repos)) == 130
+    assert len(set(repos)) == 138
     assert set(repos).isdisjoint(_FORBIDDEN_REPOS)
     for repo in repos:
         assert repo is not None and not repo.startswith(_FORBIDDEN_PREFIXES), (
@@ -138,10 +138,24 @@ def test_hf_text_dataset_runtime_behavior() -> None:
         policy=policy,
     )
     good = chat_ds._format_record(
-        {"source": "good_src", "messages": [{"role": "user", "content": "Hi"}]}
+        {
+            "source": "good_src",
+            "messages": [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello!"},
+            ],
+        }
     )
     assert good is not None
-    assert good["text"] == "<|im_start|>user\nHi<|im_end|>"
+    assert good["text"] == (
+        "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello!<|im_end|>\n"
+    )
+    assert (
+        chat_ds._format_record(
+            {"source": "good_src", "messages": [{"role": "user", "content": "Hi"}]}
+        )
+        is None
+    )
 
     assert (
         chat_ds._format_record(

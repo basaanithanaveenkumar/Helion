@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unified SFT &amp; RL Canonical Structure Contract and 32-Dataset Tulu 3 Expansion · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/unified_sft_rl_canonical_structure_and_tulu3.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>Unified SFT &amp; RL Canonical Structure Contract and 32-Dataset Tulu 3 Expansion</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="Unified SFT &amp; RL Canonical Structure Contract and 32-Dataset Tulu 3 Expansion" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#starting-from-scratch-what-a-chat-template-is">Starting from Scratch: What a Chat Template Is</a></li><li><a href="#three-real-bugs-we-caught-and-fixed">Three Real Bugs We Caught and Fixed</a></li><li><a href="#tulu-3-coverage-all-32-datasets">Tulu 3 Coverage: All 32 Datasets</a></li><li><a href="#verification-honest-limits">Verification &amp; Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>When a language model moves from Supervised Fine-Tuning (<strong>SFT</strong> — training on example conversations) to Reinforcement Learning (<strong>RL</strong> — training with rewards or preference pairs), it must see the <strong>exact same conversation formatting</strong> in both stages and during inference. Even a tiny drift — a missing trailing newline <code>\n</code>, a <code>tool</code> message wrapped twice in <code>&lt;tool_response&gt;</code>, or a preference response accidentally serialized with <code>json.dumps()</code> — wastes compute or silently drops entire datasets.</p>
+<p>During our audit of Helion&#x27;s post-training catalogs (PR #147 for SFT and PR #151 for RL) and while adding the full <strong>Tulu 3</strong> dataset family from AllenAI, we found three concrete format bugs and a <code>wildjailbreak</code> column mismatch that broke message-list preference sets and drifted away from <code>SftLossMask</code>.</p>
+<h2 id="what">What</h2>
+<p>We introduced one shared contract — <strong><code>CanonicalSampleValidator</code></strong> (<code>@PROCESSORS.register(&quot;canonical_sample_validator&quot;)</code>) — backed both <code>ChatMessageFormatter</code> and <code>RlRecordFormatter</code> with it, fixed <code>SftLossMask</code> tool-response wrapping parity, and expanded Helion&#x27;s Tulu 3 coverage to <strong>all 32 datasets</strong> (<code>25</code> new: <code>8</code> SFT + <code>17</code> preference/DPO):</p>
+<ul>
+<li><strong>291 total post-training YAMLs:</strong> <code>138</code> SFT (<code>+8</code>) and <code>153</code> RL (<code>+17</code>).</li>
+<li><strong>32 Tulu 3 datasets registered:</strong> <code>7</code> already existed across PR #147 (<code>2</code>) and PR #151 (<code>5</code>), plus <code>25</code> newly registered under <code>ODC-By 1.0</code> with <code>NOTICE.md</code> attributions.</li>
+<li><strong>Exact byte-for-byte &amp; token-ID parity</strong> between <code>CanonicalSampleValidator.render_messages(...)</code> and <code>SftLossMask.encode_conversation(...)</code> (including pre-wrapped <code>&lt;tool_response&gt;</code> tool turns).</li>
+<li><strong>1,907 passing tests</strong> (all data, catalog, mask, and canonical validator tests green; excludes one pre-existing <code>origin/main</code> test bug in <code>test_hf_run_syncer.py</code> noted under Limits).</li>
+</ul>
+<p><img src="../../assets/blog/unified_sft_rl_canonical_structure_diagram.jpg" alt="Helion Unified SFT &amp; RL Data Contract" loading="lazy"></p>
+<p><em>Figure 1 — One canonical ChatML pipeline shared across all 138 SFT and 153 RL datasets (32 Tulu 3). Notice how raw Hugging Face records pass through <code>CanonicalSampleValidator</code> once before splitting into exact <code>SftLossMask</code> training sequences and <code>&lt;|im_start|&gt;assistant\n</code> rollout prefixes.</em></p>
+<hr>
+<h2 id="starting-from-scratch-what-a-chat-template-is">Starting from Scratch: What a Chat Template Is</h2>
+<p>A language model does not understand Python dictionaries like <code>{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Hi&quot;}</code>. It only reads a flat stream of token IDs. To tell the model where one speaker ends and another begins, Helion uses <strong>ChatML</strong> (Chat Markup Language) delimiters from <code>SpecialTokens</code>:</p>
+<pre><code>&lt;|im_start|&gt;system
+Be concise.&lt;|im_end|&gt;
+&lt;|im_start|&gt;user
+What is 2 + 2?&lt;|im_end|&gt;
+&lt;|im_start|&gt;assistant
+4&lt;|im_end|&gt;</code></pre>
+<p>Notice the trailing newline <code>\n</code> after every <code>&lt;|im_end|&gt;</code>. During <strong>SFT</strong>, Helion gives the model the full conversation and masks non-assistant tokens with <code>-100</code> in <code>SftLossMask</code> so the model only learns to predict the assistant&#x27;s reply, <code>&lt;think&gt;...&lt;/think&gt;</code> reasoning, <code>&lt;tool_call&gt;...&lt;/tool_call&gt;</code> calls, and closing <code>&lt;|im_end|&gt;</code>. During <strong>RL rollouts</strong> (e.g., <strong>RLVR</strong> — Reinforcement Learning with Verifiable Rewards) and live inference, we feed the prompt ending with the exact generation prefix:</p>
+<pre><code>&lt;|im_start|&gt;system
+Be concise.&lt;|im_end|&gt;
+&lt;|im_start|&gt;user
+What is 2 + 2?&lt;|im_end|&gt;
+&lt;|im_start|&gt;assistant</code></pre>
+<p>If SFT drops the trailing <code>\n</code> or RL omits <code>&lt;|im_start|&gt;assistant\n</code>, the model receives out-of-distribution boundaries it never trained on.</p>
+<hr>
+<h2 id="three-real-bugs-we-caught-and-fixed">Three Real Bugs We Caught and Fixed</h2>
+<h3>1. Tulu 3 Message-List Preferences Turned Into Raw JSON (or Dropped 100%)</h3>
+<p>In datasets like Tulu 3, TRL, RLHFlow, and UltraFeedback, <code>chosen</code> and <code>rejected</code> are often <strong>OpenAI-style message lists</strong> with no top-level <code>prompt</code> column:</p>
+<pre><code>{
+  &quot;chosen&quot;: [
+    {&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Say hi&quot;},
+    {&quot;role&quot;: &quot;assistant&quot;, &quot;content&quot;: &quot;Hello!&quot;}
+  ],
+  &quot;rejected&quot;: [
+    {&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Say hi&quot;},
+    {&quot;role&quot;: &quot;assistant&quot;, &quot;content&quot;: &quot;meh&quot;}
+  ]
+}</code></pre>
+<ul>
+<li><strong>Before (<code>RlRecordFormatter</code>):</strong> <code>_to_text()</code> called <code>json.dumps(val)</code> on message lists, emitting raw JSON strings — and because no top-level <code>prompt</code> key existed, it dropped <strong>100% of rows</strong>.</li>
+<li><strong>After (<code>CanonicalSampleValidator.extract_preference_pair</code>):</strong> Detects OpenAI message lists, verifies <code>chosen[:-1] == rejected[:-1]</code> (even preserving <code>system</code> turns when a bare string <code>prompt</code> lacks them), extracts clean <code>chosen = &quot;Hello!&quot;</code> and <code>rejected = &quot;meh&quot;</code>, and renders the shared prompt with <code>&lt;|im_start|&gt;assistant\n</code>.</li>
+</ul>
+<h3>2. SFT vs <code>SftLossMask</code> Drift &amp; Prompt-Injection Gaps</h3>
+<ul>
+<li><strong>Before (<code>ChatMessageFormatter</code>):</strong> Joined turns with <code>&quot;\n&quot;.join(turns)</code> (missing the trailing <code>\n</code> after the final <code>&lt;|im_end|&gt;</code>), skipped <code>&lt;tool_response&gt;</code> wrapping on <code>role == &quot;tool&quot;</code>, accepted <code>user</code>-only rows with zero assistant gradient, and did not check for unbalanced <code>&lt;think&gt;</code>/<code>&lt;tool_call&gt;</code> tags or injected <code>&lt;|im_end|&gt;</code> control tokens inside untrusted text.</li>
+<li><strong>Before (<code>SftLossMask</code>):</strong> Unconditionally wrapped <code>role == &quot;tool&quot;</code> content in <code>&lt;tool_response&gt;...&lt;/tool_response&gt;</code>, double-wrapping turns that were already tagged.</li>
+<li><strong>After:</strong> Both delegate to one contract. <code>SftLossMask._encode_masked_turn</code> strips an outer <code>&lt;tool_response&gt;...&lt;/tool_response&gt;</code> pair before re-wrapping once, guaranteeing byte-for-byte and token-ID parity.</li>
+</ul>
+<h3>3. Cold Review Catch: <code>allenai/wildjailbreak</code> &amp; Double <code>&lt;think&gt;</code> Wrapping</h3>
+<p>Our Section 11 independent cold review caught two subtle issues before merging:</p>
+<ol>
+<li><strong><code>wildjailbreak.yaml</code> silent drop:</strong> <code>configs/data/datasets/sft/wildjailbreak.yaml</code> sets <code>text_field: adversarial</code> with <code>message_format: auto</code>, but <code>_PROMPT_KEYS</code> lacked <code>&quot;adversarial&quot;</code> and <code>&quot;vanilla&quot;</code>. Adding both keys prevents silently dropping every WildJailbreak row.</li>
+<li><strong>Double <code>&lt;think&gt;</code> wrapping:</strong> <code>CanonicalSampleValidator._merge_reasoning</code> now checks <code>&quot;&lt;think&gt;&quot; in content</code> in addition to <code>&quot;&lt;think&gt;&quot; in stripped</code> so pre-wrapped assistant reasoning is never wrapped twice.</li>
+</ol>
+<hr>
+<h2 id="tulu-3-coverage-all-32-datasets">Tulu 3 Coverage: All 32 Datasets</h2>
+<p>Every dataset uses <code>license: odc-by</code> (<code>requires_attribution: true</code>, recorded in <code>NOTICE.md</code>) with strict commercial compliance gating:</p>
+<table><thead><tr><th>Group</th><th>Count</th><th>Compliance Tier</th><th>Default State</th></tr></thead><tbody>
+<tr><td>Existing SFT (<code>personas-math</code>, <code>personas-if</code>)</td><td>2</td><td><code>teacher_tos</code></td><td><code>enabled: false</code> (opt-in)</td></tr>
+<tr><td>Existing RL (<code>RLVR-GSM</code>, <code>RLVR-MATH</code>, <code>RLVR-IFeval</code>, <code>Mixed-Constraints</code>, <code>wildguardmix</code>)</td><td>5</td><td><code>4 clean</code> / <code>1 gated</code></td><td><code>enabled: true</code> (<code>wildguardmix</code> requires HF token)</td></tr>
+<tr><td><strong>New SFT</strong> (<code>coconot</code>, <code>tulu-3-hard-coded-10x</code>)</td><td>2</td><td><code>clean</code></td><td><code>enabled: true</code></td></tr>
+<tr><td><strong>New SFT</strong> (<code>wildjailbreak</code>)</td><td>1</td><td><code>gated</code></td><td><code>enabled: true</code> (<code>requires_hf_token: true</code>)</td></tr>
+<tr><td><strong>New SFT</strong> (<code>sft-mixture</code>, <code>math-grade</code>, <code>algebra</code>, <code>code</code>, <code>wildchat-unused</code>)</td><td>5</td><td><code>teacher_tos</code></td><td><code>enabled: false</code> (opt-in)</td></tr>
+<tr><td><strong>New Preference / DPO</strong> (<code>llama-3.1-tulu-3-{8b,70b,405b}-preference-mixture</code>, <code>pref-personas-if</code>, <code>wildchat-ultrafeedback</code>, <code>sft-prompts-ultrafeedback</code>, <code>sft-reused-off-policy</code>, 5× <code>on-policy-8b</code>, 5× <code>on-policy-70b</code>)</td><td>17</td><td><code>teacher_tos</code></td><td><code>enabled: false</code> (opt-in)</td></tr>
+<tr><td><strong>Total Tulu 3</strong></td><td><strong>32</strong></td><td><strong><code>6 clean</code> / <code>2 gated</code> / <code>24 teacher_tos</code></strong></td><td>Clean mixes exclude <code>teacher_tos</code> &amp; <code>gated</code></td></tr>
+</tbody></table>
+<hr>
+<h2 id="verification-honest-limits">Verification &amp; Honest Limits</h2>
+<ul>
+<li><strong>Unit &amp; Catalog Tests:</strong> <code>test_canonical_sample_validator.py</code> (Section 10 blind tests), <code>test_chat_message_formatter.py</code>, <code>test_rl_record_formatter.py</code>, <code>test_sft_loss_mask.py</code>, <code>test_sft_dataset_catalog.py</code> (<code>138</code> SFT YAMLs), <code>test_rl_dataset_catalog.py</code> (<code>153</code> RL YAMLs), and <code>test_rl_stream_dataset.py</code> all pass.</li>
+<li><strong>Static Checks:</strong> <code>ruff check src tests</code> (<code>0</code> errors) and <code>mypy --follow-imports=silent</code> on all 5 touched source files (<code>0</code> errors). Every source file stays under <code>200</code> lines (<code>canonical_sample_validator.py</code>: <code>198</code>, <code>chat_message_formatter.py</code>: <code>120</code>, <code>rl_record_formatter.py</code>: <code>196</code>, <code>sft_loss_mask.py</code>: <code>134</code>).</li>
+<li><strong>Known Limits (Unchanged Outside Scope):</strong></li>
+</ul>
+<ol>
+<li><code>tests/training/engine/test_hf_run_syncer.py::test_push_once_spawns_separate_cpu_subprocess</code> fails on <code>origin/main</code> (commit <code>5d19f21</code>) because <code>_run_upload_subprocess</code> does not set <code>CUDA_VISIBLE_DEVICES=&quot;&quot;</code> for custom test <code>worker_fn</code> callables. It was left untouched to keep this PR surgical.</li>
+<li>Live Hugging Face streaming validation was not run over the network in this offline unit-test pass; dataset YAMLs follow upstream Tulu 3 schemas and rely on <code>CanonicalSampleValidator</code> to drop malformed rows at stream time.</li>
+</ol>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../two_looped_blocks_architecture/">← Helion 2 Looped Blocks Architecture: Two ELR Cor</a><a href="../wsd_curriculum_and_stability/">WSD Curriculum, Token-Deficit Interleaving, Exac →</a></nav>
+    </article>
+  </main>
+</body>
+</html>

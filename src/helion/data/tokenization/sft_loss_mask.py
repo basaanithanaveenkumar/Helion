@@ -69,9 +69,14 @@ class SftLossMask:
         im_end = self.tokenizer.encode_special("<|im_end|>")
         header_ids = [im_start] + self.tokenizer.encode(f"{role}\n", allow_special=False)
         if role == "tool":
+            inner = (
+                content[len("<tool_response>") : -len("</tool_response>")]
+                if content.startswith("<tool_response>") and content.endswith("</tool_response>")
+                else content
+            )
             body_ids = (
                 [self.tokenizer.encode_special("<tool_response>")]
-                + self.tokenizer.encode(content, allow_special=False)
+                + self.tokenizer.encode(inner, allow_special=False)
                 + [self.tokenizer.encode_special("</tool_response>")]
             )
         else:

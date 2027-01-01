@@ -1,0 +1,18 @@
+# #137 (preference_dpo / teacher_tos): Tulu 3 preference dataset (allenai/llama-3.1-tulu-3-8b-preference-mixture, odc-by).
+# Disabled by default: Teacher-ToS opt-in only.
+type: hf_rl
+name: llama_3_1_tulu_3_8b_preference_mixture
+hf_repo: allenai/llama-3.1-tulu-3-8b-preference-mixture
+subset: null
+split: train
+domain: preference
+license: odc-by
+requires_attribution: true
+enabled: false
+requires_hf_token: false
+compliance_tier: teacher_tos
+rl_category: preference_dpo
+rl_stream_type: preference
+chosen_field: chosen
+rejected_field: rejected
+filters: {}
