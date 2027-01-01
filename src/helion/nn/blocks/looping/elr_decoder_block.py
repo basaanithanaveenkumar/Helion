@@ -107,11 +107,15 @@ class ElrDecoderBlock(nn.Module):
         # Step 3: compute activation RMS and max/RMS diagnostics.
         if self.collect_diagnostics:
             out_fp32 = output.detach().float()  # (B, T, D)
-            act_rms = torch.sqrt(out_fp32.pow(2).mean().clamp_min(1e-12))  # ()
-            act_max_over_rms = out_fp32.abs().max() / act_rms  # ()
+            mean_sq = out_fp32.pow(2).mean()  # ()
+            safe_mean_sq = mean_sq.clamp_min(1e-12)  # ()
+            act_rms = torch.sqrt(safe_mean_sq)  # ()
+            peak_abs = out_fp32.abs().max()  # ()
+            act_max_over_rms = peak_abs / act_rms  # ()
         else:
             # Stats are only read on logged steps; skip two full-tensor fp32 passes otherwise.
-            act_rms = act_max_over_rms = output.new_zeros((), dtype=torch.float32)  # ()
+            act_rms = output.new_zeros((), dtype=torch.float32)  # ()
+            act_max_over_rms = output.new_zeros((), dtype=torch.float32)  # ()
         return {
             "output": output,
             "weights": attn_stats["weights"],

@@ -117,12 +117,17 @@ class TopKRouter(nn.Module):
         )  # (B, T, E)
         _, indices = torch.topk(selection_scores, k=self.top_k, dim=-1)  # (B, T, K)
         selected = torch.gather(affinities, dim=-1, index=indices)  # (B, T, K)
-        normed = selected / selected.sum(dim=-1, keepdim=True).clamp_min(1e-9)  # (B, T, K)
-        gates = (normed * self.routed_scaling_factor).to(dtype=tokens.dtype)  # (B, T, K)
+        selected_sum = selected.sum(dim=-1, keepdim=True)  # (B, T, 1)
+        denom = selected_sum.clamp_min(1e-9)  # (B, T, 1) avoid divide-by-zero
+        normed = selected / denom  # (B, T, K)
+        scaled = normed * self.routed_scaling_factor  # (B, T, K)
+        gates = scaled.to(dtype=tokens.dtype)  # (B, T, K)
         # Step 3: compute fraction of token-assignments landing on each expert.
         flat_idx = indices.reshape(-1)  # (B * T * K,)
-        counts = torch.bincount(flat_idx, minlength=self.num_experts).float()  # (E,)
-        expert_load = counts / counts.sum().clamp_min(1.0)  # (E,)
+        counts_int = torch.bincount(flat_idx, minlength=self.num_experts)  # (E,)
+        counts = counts_int.float()  # (E,)
+        total_assignments = counts.sum().clamp_min(1.0)  # ()
+        expert_load = counts / total_assignments  # (E,)
         return {
             "router_logits": router_logits,
             "gates": gates,
