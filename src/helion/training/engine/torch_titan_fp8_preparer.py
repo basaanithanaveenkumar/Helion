@@ -21,10 +21,9 @@ class TorchTitanFp8Preparer:
         module_name: str, module: nn.Module, skip_patterns: list[str]
     ) -> bool:
         """Return True for eligible unconverted ``nn.Linear`` modules not in ``skip_patterns``."""
-        if (
-            not isinstance(module, nn.Linear)
-            or type(module).__name__ in ("Float8Linear", "MXLinear")
-        ):
+        is_linear = isinstance(module, nn.Linear)
+        is_already_converted = type(module).__name__ in ("Float8Linear", "MXLinear")
+        if not is_linear or is_already_converted:
             return False
         low = module_name.lower()
         return not any(pat.lower() in low for pat in skip_patterns)
@@ -131,17 +130,23 @@ class TorchTitanFp8Preparer:
         """Discover ``(name, module, is_core)`` blocks for regional compile and FSDP2."""
         skip = frozenset(("embed", "embedding", "final_norm", "norm", "lm_head", "mtp_head"))
         order = getattr(model, "exec_order", None)
-        if isinstance(order, (list, tuple)) and any(
+        has_loop_order = isinstance(order, (list, tuple)) and any(
             cls._is_loop_container(getattr(model, n, None)) for n in order if n not in skip
-        ):
+        )
+        if has_loop_order and isinstance(order, (list, tuple)):
             items: list[tuple[str, nn.Module, bool]] = []
             for name in order:
-                if name not in skip and isinstance((mod := getattr(model, name, None)), nn.Module):
-                    items.extend(cls._expand_block(name, mod, cls._is_loop_container(mod)))
+                if name in skip:
+                    continue
+                mod = getattr(model, name, None)
+                if isinstance(mod, nn.Module):
+                    is_core = cls._is_loop_container(mod)
+                    items.extend(cls._expand_block(name, mod, is_core))
             return items
         targets: list[tuple[str, nn.Module, bool]] = []
         for attr, is_core in (("prelude", False), ("core", True), ("coda", False)):
-            if isinstance((block := getattr(model, attr, None)), nn.Module):
+            block = getattr(model, attr, None)
+            if isinstance(block, nn.Module):
                 targets.extend(cls._expand_block(attr, block, is_core))
         return targets
 
