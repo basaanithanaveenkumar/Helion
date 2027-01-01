@@ -1,0 +1,32 @@
+# Online GRPO/RLVR (Group Relative Policy Optimization) config for Helion 700M dense looped model.
+model_config: configs/models/helion_700m/dense_looped_k1_8.yaml
+init_from: null
+ref_model_path: null
+tokenizer_path: artifacts/tokenizer/super_bpe_64k
+data_mix: configs/data/mixes/rlvr_commercial_clean.yaml
+metrics_config: configs/metrics/grpo.yaml
+output_dir: outputs/runs/grpo/helion_700m_grpo
+group_size: 8
+clip_eps: 0.2
+kl_coeff: 0.01
+adv_eps: 1.0e-6
+loop_split_weights:
+  4: 4
+  3: 1
+  2: 1
+  1: 1
+curriculum_enabled: true
+difficulty_min: 0.1
+difficulty_max: 0.9
+difficulty_ema_alpha: 0.2
+max_new_tokens: 128
+temperature: 1.0
+top_p: 0.95
+lr: 1.0e-6
+weight_decay: 0.0
+grad_clip_norm: 1.0
+max_steps: 500
+log_every_steps: 10
+save_every_steps: 100
+allow_teacher_tos: false
+seed: 42

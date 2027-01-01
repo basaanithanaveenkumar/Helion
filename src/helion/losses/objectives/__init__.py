@@ -7,6 +7,7 @@ from helion.losses.objectives.fused_linear_mile_loss import FusedLinearMiLeLoss
 from helion.losses.objectives.fused_mtp_loss import FusedMtpLoss
 from helion.losses.objectives.mile_loss import MiLeLoss
 from helion.losses.objectives.mtp_loss import MtpLoss
+from helion.losses.objectives.ppo_loss import PpoLoss
 
 __all__ = [
     "CrossEntropyLoss",
@@ -16,4 +17,5 @@ __all__ = [
     "FusedMtpLoss",
     "MiLeLoss",
     "MtpLoss",
+    "PpoLoss",
 ]
