@@ -51,10 +51,19 @@ class GraphValidator:
     def _resolve_ports(self, ctype: str, clvl: str) -> tuple[tuple[PortSpec, ...], ...]:
         if ctype in self.block_defs:
             sp = self.block_defs[ctype]
-            return self._spec_ports(sp.get("inputs", {})), self._spec_ports(sp.get("outputs", {}))
-        reg = LAYERS if clvl == "layer" else (BLOCKS if clvl == "block" else MODELS)
+            in_ports = self._spec_ports(sp.get("inputs", {}))
+            out_ports = self._spec_ports(sp.get("outputs", {}))
+            return in_ports, out_ports
+        if clvl == "layer":
+            reg = LAYERS
+        elif clvl == "block":
+            reg = BLOCKS
+        else:
+            reg = MODELS
         cls = reg.get(ctype)
-        return tuple(getattr(cls, "input_ports", ())), tuple(getattr(cls, "output_ports", ()))
+        in_ports = tuple(getattr(cls, "input_ports", ()))
+        out_ports = tuple(getattr(cls, "output_ports", ()))
+        return in_ports, out_ports
 
     def _validate_ref(
         self, ref: str, parent_in: Mapping[str, Any], nodes: Mapping[str, Any],
@@ -81,20 +90,27 @@ class GraphValidator:
         return outs.get(sib_port) or PortSpec(sib_port, ("...",), "floating"), sib
 
     def _check_compat(self, src: PortSpec, dst: PortSpec, path: str, port: str, ref: str) -> None:
+        # Step 1: check dtype equality.
         d_msg = f"{path}, input '{port}': expected '{dst.dtype}' from '{ref}', got '{src.dtype}'."
         if src.dtype != dst.dtype:
             raise DTypeMismatchError(d_msg)
-        src_el, dst_el = src.shape[:1] == ("...",), dst.shape[:1] == ("...",)
-        bad = (
-            len(src.shape) - int(src_el) < len(dst.shape) - int(dst_el)
-            if (dst_el and not src_el)
-            else (len(src.shape) != len(dst.shape) if not (src_el or dst_el) else False)
-        )
+        # Step 2: check rank compatibility accounting for leading '...' ellipsis.
+        src_el = src.shape[:1] == ("...",)
+        dst_el = dst.shape[:1] == ("...",)
+        if dst_el and not src_el:
+            src_rank = len(src.shape) - int(src_el)
+            dst_rank = len(dst.shape) - int(dst_el)
+            rank_bad = src_rank < dst_rank
+        elif not (src_el or dst_el):
+            rank_bad = len(src.shape) != len(dst.shape)
+        else:
+            rank_bad = False
+        # Step 3: check concrete integer dimensions match positionally.
         dims_bad = any(
             isinstance(s, int) and isinstance(d, int) and s != d
             for s, d in zip(src.shape, dst.shape, strict=False)
         )
-        if bad or dims_bad:
+        if rank_bad or dims_bad:
             raise ShapeMismatchError(f"{path}, input '{port}': expected {list(dst.shape)} "
                                      f"from '{ref}', got {list(src.shape)}.")
 
@@ -136,7 +152,10 @@ class GraphValidator:
             src, sib = self._validate_ref(
                 ref, parent_in, nodes, node_outs, f"{path}.{name}", port_name
             )
-            deps.add(sib) if sib is not None else used.add(ref)
+            if sib is not None:
+                deps.add(sib)
+            else:
+                used.add(ref)
             if port_name in dmap:
                 self._check_compat(src, dmap[port_name], f"{path}.{name}", port_name, ref)
         return deps, used
