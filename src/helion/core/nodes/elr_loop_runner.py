@@ -121,7 +121,10 @@ class ElrLoopRunner(nn.Module):
         self, aux_acc: dict[str, Tensor], raw_out: Mapping[str, Any]
     ) -> None:
         for key, val in self._extract_aux_items(raw_out):
-            aux_acc[key] = aux_acc[key] + val if key in aux_acc else val
+            if key in aux_acc:
+                aux_acc[key] = aux_acc[key] + val
+            else:
+                aux_acc[key] = val
 
     def _set_moe_mode(self, mode: str, scale: float = 1.0) -> None:
         for moe in self._moe_modules:
@@ -191,7 +194,8 @@ class ElrLoopRunner(nn.Module):
         ckpt_out = checkpoint(_run_block, z_i, c_i, use_reentrant=False)
         if isinstance(ckpt_out, tuple):
             candidate = ckpt_out[0]  # (B, T, D)
-            self._accumulate_aux(aux_acc, dict(zip(aux_keys, ckpt_out[1:], strict=True)))
+            ckpt_aux = dict(zip(aux_keys, ckpt_out[1:], strict=True))
+            self._accumulate_aux(aux_acc, ckpt_aux)
         else:
             candidate = ckpt_out  # (B, T, D)
         return candidate, {**extra_out, self.primary_out: candidate}
@@ -272,9 +276,12 @@ class ElrLoopRunner(nn.Module):
                     kv_cache.set_loop_idx(loop_idx)
                 c_i = self.loop_conditioner(loop_idx, k, self.max_loops)  # (1, 1, C)
                 z_i = self._run_entry(state, h_in, c_i, loop_idx, ckpt_wrappers)  # (B, T, D)
-                r_mode = "record" if (use_replay and loop_idx == 1) else (
-                    "replay" if use_replay else "off"
-                )
+                if use_replay and loop_idx == 1:
+                    r_mode = "record"
+                elif use_replay:
+                    r_mode = "replay"
+                else:
+                    r_mode = "off"
                 r_scale = float(k) if (self.training and r_mode == "record") else 1.0
                 if use_ckpt:
                     candidate, last_out = self._run_block_ckpt(

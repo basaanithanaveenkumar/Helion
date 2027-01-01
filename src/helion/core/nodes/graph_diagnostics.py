@@ -45,9 +45,13 @@ class GraphDiagnostics:
             self.last_attention_weights = raw["weights"].detach()
         if isinstance(raw.get("output"), Tensor) and raw["output"].ndim == 3:
             out_fp32 = raw["output"].detach().float()  # (B, T, D)
-            rms = torch.sqrt(out_fp32.pow(2).mean().clamp_min(1e-12))  # ()
+            mean_sq = out_fp32.pow(2).mean()  # ()
+            safe_mean_sq = mean_sq.clamp_min(1e-12)  # ()
+            rms = torch.sqrt(safe_mean_sq)  # ()
+            peak_abs = out_fp32.abs().max()  # ()
+            max_over_rms = peak_abs / rms  # ()
             self.act_rms.append(rms)
-            self.act_max_over_rms.append(out_fp32.abs().max() / rms)
+            self.act_max_over_rms.append(max_over_rms)
 
     def record_loop_state(self, state: Tensor, prev_state: Tensor | None = None) -> None:
         """Record detached fp32 RMS of loop ``state`` and ``state - prev_state`` delta."""
@@ -56,10 +60,15 @@ class GraphDiagnostics:
         if _CURRENT_GRAPH_TASK_ID is not None and _CURRENT_GRAPH_TASK_ID() != -1:
             return
         state_fp32 = state.detach().float()  # (B, T, D)
-        self.loop_act_rms.append(torch.sqrt(state_fp32.pow(2).mean()))  # ()
+        state_mean_sq = state_fp32.pow(2).mean()  # ()
+        state_rms = torch.sqrt(state_mean_sq)  # ()
+        self.loop_act_rms.append(state_rms)
         if prev_state is not None:
-            delta_fp32 = state_fp32 - prev_state.detach().float()  # (B, T, D)
-            self.loop_state_delta_norm.append(torch.sqrt(delta_fp32.pow(2).mean()))  # ()
+            prev_fp32 = prev_state.detach().float()  # (B, T, D)
+            delta_fp32 = state_fp32 - prev_fp32  # (B, T, D)
+            delta_mean_sq = delta_fp32.pow(2).mean()  # ()
+            delta_rms = torch.sqrt(delta_mean_sq)  # ()
+            self.loop_state_delta_norm.append(delta_rms)
 
     def to_dict(self) -> dict[str, Any]:
         """Return diagnostics dict matching ``HelionLM`` / ``StepRunner`` format."""

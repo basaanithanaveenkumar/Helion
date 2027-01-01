@@ -117,7 +117,8 @@ class SegmentCheckpointer:
             raw = graph._call_mod(sub, {in_port: cur}, use_ckpt=False, cond=seg_cond)
             raw_map = raw if isinstance(raw, Mapping) else {primary: raw}
             cur = raw_map[primary]  # (B, T, D)
-            captured.extend(raw_map[port] for port in extras)
+            for port in extras:
+                captured.append(raw_map[port])
             if keep_prim:
                 captured.append(cur)
         return (cur, *captured) if captured else cur
@@ -178,9 +179,11 @@ class SegmentCheckpointer:
         steps, last_name, last_primary = cls._flatten_steps(graph)
         chunk = max(1, int(segment_size))
         collected: dict[tuple[str, str], list[Tensor]] = {}
+        # Step 1: run contiguous chunks of layers under single-level checkpointing.
         for start in range(0, len(steps), chunk):
             seg = steps[start : start + chunk]
             hidden = cls._run_segment(graph, seg, hidden, cond, env, collected)
+        # Step 2: publish final primary output and stack collected per-layer ports.
         env[f"{last_name}.{last_primary}"] = hidden
         for (name, port), values in collected.items():
-            env[f"{name}.{port}"] = torch.stack(values, dim=0)
+            env[f"{name}.{port}"] = torch.stack(values, dim=0)  # (num_layers, ...)
