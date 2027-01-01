@@ -8,6 +8,7 @@ from loguru import logger
 
 from helion.cli.cloud import main as cloud_main
 from helion.cli.colab import main as colab_main
+from helion.cli.grpo import main as grpo_main
 from helion.cli.tokenizer import main as tokenizer_main
 from helion.cli.train import main as train_main
 from helion.core.errors.config_schema_error import ConfigSchemaError
@@ -84,6 +85,13 @@ def _run_cli(argv: Sequence[str] | None = None) -> int:
         return _dispatch_recipe(yaml_path, args.resume, args.max_steps, args.dry_run)
     if "vocab_sizes" in data and "tokenizer_type" in data:
         return tokenizer_main(["study", "--config", str(yaml_path)])
+    if "group_size" in data and "loop_split_weights" in data:
+        cli_args = ["--config", str(yaml_path)]
+        if args.resume is not None:
+            cli_args.extend(["--resume", args.resume])
+        if args.max_steps is not None:
+            cli_args.extend(["--max-steps", str(args.max_steps)])
+        return grpo_main(cli_args)
     if "model_config" in data or "train_cache_dir" in data:
         cli_args = ["--config", str(yaml_path)]
         if args.resume is not None:

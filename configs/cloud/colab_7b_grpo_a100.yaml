@@ -1,0 +1,18 @@
+# Google Colab A100 (80 GB) launcher config for Helion 7B MTP ELR Looped MoE GRPO (BF16).
+type: colab
+session_name: helion-7b-grpo-a100
+gpu: A100
+tpu: null
+high_mem: true
+auth_mode: oauth2
+mount_drive: true
+drive_mount_path: /content/drive
+save_to_drive: true
+drive_output_dir: /content/drive/MyDrive/helion/outputs/grpo
+remote_repo_dir: /content/Helion
+remote_output_dir: /content/Helion/outputs/runs/grpo/helion_7b_mtp_elr_looped_moe_a100_bf16_grpo
+local_output_dir: outputs/runs/grpo
+recipe_config: configs/training/grpo/helion_7b_mtp_elr_looped_moe_a100_bf16_grpo.yaml
+download_on_complete: true
+stop_on_complete: true
+install_package: true
