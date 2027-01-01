@@ -12,6 +12,7 @@ from helion.nn.layers.looping.loop_exit_gate import LoopExitGate
 from helion.nn.layers.looping.loop_modulation import LoopModulation
 from helion.nn.layers.looping.loop_step_embedding import LoopStepEmbedding
 from helion.nn.layers.looping.normalized_add import NormalizedAdd
+from helion.nn.layers.looping.offset_conditioner import OffsetConditioner
 
 __all__ = [
     "AdaptiveDeltaUpdate",
@@ -26,4 +27,5 @@ __all__ = [
     "LoopModulation",
     "LoopStepEmbedding",
     "NormalizedAdd",
+    "OffsetConditioner",
 ]

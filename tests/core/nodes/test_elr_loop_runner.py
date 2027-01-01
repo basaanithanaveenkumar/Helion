@@ -390,3 +390,255 @@ def test_elr_default_low_rank_256_and_7b_configs_and_route_replay_validation() -
     _, moe_spec, _ = SequentialModelExpander().expand(moe_7b)
     assert moe_spec["nodes"]["core"]["low_rank"] == 256
     assert moe_spec["nodes"]["core"]["route_replay"] is True
+
+
+def _make_nonzero_elr_runner(
+    *, model_dim: int = 16, d_cond: int = 8, entry_shift: bool = True,
+    truncated_bptt_steps: int | None = None, seed: int = 21,
+) -> ElrLoopRunner:
+    """Build an ElrLoopRunner with non-zero ELR wrapper weights so all grads are active."""
+    class _LinearBlock(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.proj = torch.nn.Linear(model_dim, model_dim)
+            self.use_gradient_checkpointing = False
+
+        def forward(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+            return {"tokens": torch.tanh(self.proj(tokens))}
+
+    torch.manual_seed(seed)
+    runner = ElrLoopRunner(
+        _LinearBlock(), model_dim=model_dim, num_loops=4, max_loops=4, d_cond=d_cond,
+        entry_shift=entry_shift, truncated_bptt_steps=truncated_bptt_steps,
+    )
+    with torch.no_grad():
+        for mod in (runner.entry_modulation, runner.adaptive_delta):
+            for p in mod.parameters():
+                p.normal_(mean=0.0, std=0.1)
+    return runner
+
+
+@pytest.mark.parametrize("num_loops", [1, 4])
+@pytest.mark.parametrize("tbptt", [None, 2])
+@pytest.mark.parametrize("use_bf16_autocast", [False, True])
+def test_elr_wrapper_checkpointing_matches_uncheckpointed_parity(
+    num_loops: int, tbptt: int | None, use_bf16_autocast: bool
+) -> None:
+    """Checkpointed entry_modulation + adaptive_delta match uncheckpointed outputs and grads."""
+    if num_loops == 1 and tbptt is not None:
+        return
+    runner = _make_nonzero_elr_runner(entry_shift=True, truncated_bptt_steps=tbptt)
+    torch.manual_seed(33)
+    x_base = torch.randn(2, 6, 16)
+    runner.train()
+
+    ctx = (
+        torch.autocast("cpu", dtype=torch.bfloat16)
+        if use_bf16_autocast
+        else torch.autocast("cpu", enabled=False)
+    )
+    runner.block.use_gradient_checkpointing = False  # type: ignore[assignment]
+    x_plain = x_base.clone().requires_grad_(True)
+    with ctx:
+        out_plain = runner(tokens=x_plain, num_loops=num_loops)["tokens"]
+        loss_plain = out_plain.float().pow(2).mean()
+    loss_plain.backward()
+    grads_plain = {
+        n: p.grad.detach().clone() for n, p in runner.named_parameters() if p.grad is not None
+    }
+    x_grad_plain = x_plain.grad.detach().clone() if x_plain.grad is not None else None
+
+    runner.zero_grad(set_to_none=True)
+    runner.block.use_gradient_checkpointing = True  # type: ignore[assignment]
+    x_ckpt = x_base.clone().requires_grad_(True)
+    with ctx:
+        out_ckpt = runner(tokens=x_ckpt, num_loops=num_loops)["tokens"]
+        loss_ckpt = out_ckpt.float().pow(2).mean()
+    loss_ckpt.backward()
+    grads_ckpt = {
+        n: p.grad.detach().clone() for n, p in runner.named_parameters() if p.grad is not None
+    }
+    x_grad_ckpt = x_ckpt.grad.detach().clone() if x_ckpt.grad is not None else None
+
+    tol = 1e-2 if use_bf16_autocast else 1e-5
+    torch.testing.assert_close(out_ckpt, out_plain, atol=tol, rtol=tol)
+    assert set(grads_ckpt.keys()) == set(grads_plain.keys())
+    if num_loops == 4:
+        for prefix in ("entry_modulation.", "adaptive_delta.", "loop_conditioner.", "block."):
+            matched = [n for n in grads_ckpt if n.startswith(prefix)]
+            assert matched, f"Missing grads for {prefix}"
+            assert any(grads_ckpt[n].abs().sum().item() > 0.0 for n in matched), prefix
+    for name in grads_plain:
+        torch.testing.assert_close(grads_ckpt[name], grads_plain[name], atol=tol, rtol=tol)
+    assert x_grad_plain is not None and x_grad_ckpt is not None
+    torch.testing.assert_close(x_grad_ckpt, x_grad_plain, atol=tol, rtol=tol)
+
+
+def test_elr_wrapper_checkpointing_reduces_saved_tensor_bytes() -> None:
+    """Checkpointing entry_modulation + adaptive_delta discards loop intermediates across k=4."""
+    class _IdentityBlock(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.use_gradient_checkpointing = False
+
+        def forward(self, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+            return {"tokens": tokens}
+
+    torch.manual_seed(41)
+    runner = ElrLoopRunner(
+        _IdentityBlock(), model_dim=32, num_loops=4, max_loops=4, d_cond=16, entry_shift=True
+    )
+    with torch.no_grad():
+        for mod in (runner.entry_modulation, runner.adaptive_delta):
+            for p in mod.parameters():
+                p.normal_(mean=0.0, std=0.1)
+    x = torch.randn(2, 16, 32, requires_grad=True)
+    runner.train()
+
+    def _measure_saved_bytes(use_ckpt: bool) -> int:
+        runner.zero_grad(set_to_none=True)
+        runner.block.use_gradient_checkpointing = use_ckpt  # type: ignore[assignment]
+        seen_ids: set[int] = set()
+        total_bytes = 0
+
+        def _pack(t: torch.Tensor) -> torch.Tensor:
+            nonlocal total_bytes
+            key = t.untyped_storage().data_ptr()
+            if key not in seen_ids:
+                seen_ids.add(key)
+                total_bytes += t.numel() * t.element_size()
+            return t
+
+        with torch.autograd.graph.saved_tensors_hooks(_pack, lambda t: t):
+            out = runner(tokens=x.detach().clone().requires_grad_(True), num_loops=4)["tokens"]
+        out.pow(2).mean().backward()
+        return total_bytes
+
+    plain_bytes = _measure_saved_bytes(False)
+    ckpt_bytes = _measure_saved_bytes(True)
+    # Identity block saves nothing itself, so all savings come strictly from discarding
+    # entry_modulation (s_tilde, fp32 RMS, normed) and adaptive_delta (beta_raw, beta, delta).
+    assert ckpt_bytes < plain_bytes
+
+
+def test_elr_wrapper_checkpointing_records_exact_loop_diagnostics() -> None:
+    """GraphDiagnostics.record_loop_state records k (not 2*k) entries across fwd+bwd."""
+    from helion.core.nodes.graph_diagnostics import GraphDiagnostics
+
+    runner = _make_nonzero_elr_runner(entry_shift=True)
+    diag = GraphDiagnostics(collect_diagnostics=True)
+    runner._diagnostics = diag
+    runner.block.use_gradient_checkpointing = True  # type: ignore[assignment]
+    runner.train()
+
+    x = torch.randn(2, 6, 16, requires_grad=True)
+    out = runner(tokens=x, num_loops=4)["tokens"]
+    assert len(diag.loop_act_rms) == 4
+    assert len(diag.loop_state_delta_norm) == 4
+
+    out.pow(2).mean().backward()
+    assert len(diag.loop_act_rms) == 4
+    assert len(diag.loop_state_delta_norm) == 4
+
+
+def test_end_to_end_elr_looped_mtp_moe_preserves_bf16_residual_under_autocast() -> None:
+    """Full ELR looped + elr_looped_moe MTP keeps all residual/MTP boundaries bf16 in autocast."""
+    torch.manual_seed(55)
+    raw = _tiny_elr_yaml()
+    seq = raw["models"]["tiny_elr"]["sequence"]  # type: ignore[index]
+    seq[2].update({"entry_shift": True, "use_gradient_checkpointing": True})
+    seq.insert(
+        5,
+        {
+            "name": "deepseek_mtp",
+            "type": "deepseek_mtp_head",
+            "num_heads": 2,
+            "num_kv_heads": 2,
+            "ffn_hidden_dim": 32,
+            "num_offsets": 2,
+            "num_layers_per_stage": 2,
+            "share_weights": True,
+            "use_elr": True,
+            "d_cond": 8,
+            "low_rank": 4,
+            "entry_shift": True,
+            "loop_counts": [2, 3],
+            "offset_dim": 8,
+            "offset_emb_dim": 8,
+            "use_moe": True,
+            "num_routed_experts": 4,
+            "num_shared_experts": 1,
+            "top_k": 2,
+            "expert_hidden_dim": 16,
+            "use_qk_norm": True,
+            "use_rope": True,
+            "max_seq_len": 16,
+            "flash_attention": "off",
+            "use_fused_projections": True,
+            "inputs": {"hidden_states": "final_norm.tokens", "token_embeddings": "embed.tokens"},
+        },
+    )
+    raw["models"]["tiny_elr"]["outputs"]["mtp_hidden_states"] = {  # type: ignore[index]
+        "from": "deepseek_mtp.mtp_hidden_states",
+        "shape": ["B", "T", "D"],
+        "dtype": "floating",
+    }
+    _, spec, blocks = SequentialModelExpander().expand(raw)
+    model = GraphModule(spec, level="model", block_defs=blocks)
+    model.set_gradient_checkpointing(True, every_n_layers=1)
+    with torch.no_grad():
+        for mod in (
+            model.core.entry_modulation,
+            model.core.adaptive_delta,
+            model.deepseek_mtp.entry_modulation,
+            model.deepseek_mtp.adaptive_delta,
+        ):
+            for p in mod.parameters():
+                p.normal_(mean=0.0, std=0.1)
+    assert all(p.dtype == torch.float32 for p in model.parameters())
+
+    seen_dtypes: dict[str, torch.dtype] = {}
+
+    def _record_hook(name: str):  # type: ignore[no-untyped-def]
+        def _hook(_mod: object, _inp: object, out: object) -> None:
+            item = out[0] if isinstance(out, tuple) else out
+            t = item["tokens"] if isinstance(item, dict) and "tokens" in item else item
+            if isinstance(t, torch.Tensor):
+                seen_dtypes[name] = t.dtype
+
+        return _hook
+
+    handles = [
+        getattr(model, stage_name).register_forward_hook(_record_hook(stage_name))
+        for stage_name in ("embed", "prelude", "core", "coda", "final_norm")
+    ]
+    model.train()
+    tokens = torch.randint(0, 32, (2, 8), dtype=torch.int64)
+    try:
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            res = model(token_ids=tokens, num_loops=4, return_hidden=True)
+            mtp_hidden = res["mtp_hidden_states"]
+            aux = model.deepseek_mtp.last_aux_loss
+            loss = (
+                res["hidden_states"].float().pow(2).mean()
+                + sum(h.float().pow(2).mean() for h in mtp_hidden.values())
+                + (aux.float() if aux is not None else 0.0)
+            )
+    finally:
+        for h in handles:
+            h.remove()
+
+    for stage_name in ("embed", "prelude", "core", "coda", "final_norm"):
+        assert seen_dtypes[stage_name] == torch.bfloat16, (stage_name, seen_dtypes)
+    assert res["hidden_states"].dtype == torch.bfloat16
+    assert sorted(mtp_hidden.keys()) == [2, 3]
+    for off, h_mtp in mtp_hidden.items():
+        assert h_mtp.dtype == torch.bfloat16, (off, h_mtp.dtype)
+
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads
+    assert all(g.dtype == torch.float32 and torch.isfinite(g).all() for g in grads)
+    assert model.embed.embedding.weight.grad is not None
+    assert model.core.adaptive_delta.gamma.grad is not None
+    assert model.deepseek_mtp.adaptive_delta.gamma.grad is not None

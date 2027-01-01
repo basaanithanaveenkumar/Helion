@@ -147,3 +147,85 @@ def test_validator_evaluate_all_loops_emits_per_k_domain_and_pos_metrics() -> No
         assert f"val/k{k}/pos_loss/0_512" in metrics
     assert metrics["val/loss"] == pytest.approx(metrics["val/k2/loss"])
     assert metrics["val/k1/loss"] != pytest.approx(metrics["val/k4/loss"])
+
+
+def test_validator_bf16_mtp_hidden_states_against_fp32_lm_head_with_loss_mask() -> None:
+    """Spec 2.11: Validator(precision='bf16') handles bf16 mtp_hidden_states vs fp32 lm_head."""
+
+    class _TinyBf16MtpModel(nn.Module):
+        def __init__(self, vocab_size: int = 32, hidden_dim: int = 16) -> None:
+            super().__init__()
+            self.embed = nn.Embedding(vocab_size, hidden_dim)
+            self.lm_head = nn.Linear(hidden_dim, vocab_size, bias=False)
+
+        def forward(self, input_ids: torch.Tensor) -> dict[str, Any]:
+            hidden = self.embed(input_ids).to(torch.bfloat16)
+            logits = self.lm_head(hidden)
+            return {
+                "logits": logits,
+                "mtp_hidden_states": {2: hidden, 3: hidden * 0.5},
+            }
+
+    torch.manual_seed(19)
+    model = _TinyBf16MtpModel(vocab_size=32, hidden_dim=16)
+    assert model.lm_head.weight.dtype == torch.float32
+    batches = _make_validation_batches()
+    assert all(batch["loss_mask"] is not None for batch in batches)
+
+    metrics = Validator(max_batches=2).evaluate(
+        model=model,
+        loader=batches,
+        device="cpu",
+        precision="bf16",
+    )
+    assert "val/loss" in metrics and math.isfinite(metrics["val/loss"])
+    assert "val/mtp/loss_ce" in metrics and math.isfinite(metrics["val/mtp/loss_ce"])
+    assert "val/mtp/offset_loss/2" in metrics and math.isfinite(metrics["val/mtp/offset_loss/2"])
+    assert "val/mtp/offset_loss/3" in metrics and math.isfinite(metrics["val/mtp/offset_loss/3"])
+
+
+def test_validator_evaluate_all_loops_emits_loop_gain_metrics() -> None:
+    """Round-3: evaluate_all_loops emits val/loop_gain/k1_minus_kmax_loss & kmax_over_k1_ppl."""
+
+    class _LoopedGainStub(_TinyCausalModel):
+        num_loops = 2
+        max_loops = 4
+
+        def forward(
+            self,
+            input_ids: torch.Tensor,
+            attention_mask: torch.Tensor | None = None,
+            num_loops: int | None = None,
+        ) -> dict[str, Any]:
+            out = super().forward(input_ids, attention_mask)
+            scale = float(num_loops or 1)
+            out["logits"] = out["logits"] * scale
+            return out
+
+    torch.manual_seed(23)
+    model = _LoopedGainStub(vocab_size=32, hidden_dim=16)
+    batches = _make_validation_batches()
+
+    metrics = Validator().evaluate_all_loops(
+        model=model,
+        loader=batches,
+        max_loops=4,
+        device="cpu",
+        precision="fp32",
+    )
+    assert metrics["val/loop_gain/k1_minus_kmax_loss"] == pytest.approx(
+        metrics["val/k1/loss"] - metrics["val/k4/loss"]
+    )
+    assert metrics["val/loop_gain/kmax_over_k1_ppl"] == pytest.approx(
+        metrics["val/k4/perplexity"] / metrics["val/k1/perplexity"]
+    )
+
+    single = Validator().evaluate_all_loops(
+        model=model,
+        loader=batches,
+        max_loops=1,
+        device="cpu",
+        precision="fp32",
+    )
+    assert "val/loop_gain/k1_minus_kmax_loss" not in single
+    assert "val/loop_gain/kmax_over_k1_ppl" not in single

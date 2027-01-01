@@ -55,6 +55,7 @@ class ElrLoopRunner(nn.Module):
         self.low_rank = low_rank
         self.route_replay = route_replay
         self.truncated_bptt_steps = truncated_bptt_steps
+        self._diagnostics: Any = None
         self._block_is_staged = SegmentCheckpointer.can_checkpoint(block)
         self._moe_modules: list[Any] = [
             m for m in block.modules() if hasattr(m, "set_route_replay")
@@ -207,6 +208,39 @@ class ElrLoopRunner(nn.Module):
         self._accumulate_aux(aux_acc, raw_map)
         return raw_map[self.primary_out], dict(raw_map)
 
+    def _run_entry(
+        self, state: Tensor, h_in: Tensor, cond: Tensor, loop_idx: int, use_ckpt: bool
+    ) -> Tensor:
+        """Compute loop-entry modulated input, checkpointing ``i >= 2`` when enabled."""
+        if not use_ckpt or loop_idx == 1:
+            s_tilde = state + h_in  # (B, T, D)
+            return self.entry_modulation(s_tilde, h_in, cond, loop_idx=loop_idx)  # (B, T, D)
+
+        def _entry_fn(st: Tensor, anchor: Tensor, c: Tensor) -> Tensor:
+            s_t = st + anchor  # (B, T, D)
+            return self.entry_modulation(s_t, anchor, c, loop_idx=loop_idx)  # (B, T, D)
+
+        out = checkpoint(_entry_fn, state, h_in, cond, use_reentrant=False)
+        assert isinstance(out, Tensor)
+        return out  # (B, T, D)
+
+    def _run_delta(
+        self, state: Tensor, candidate: Tensor, h_in: Tensor, cond: Tensor,
+        loop_idx: int, use_ckpt: bool,
+    ) -> Tensor:
+        """Apply adaptive delta state transition, checkpointing intermediates when enabled."""
+        if not use_ckpt:
+            s_tilde = state + h_in  # (B, T, D)
+            return self.adaptive_delta(state, candidate, s_tilde, cond, loop_idx=loop_idx)  # (B, T, D)  # noqa: E501
+
+        def _delta_fn(st: Tensor, cand: Tensor, anchor: Tensor, c: Tensor) -> Tensor:
+            s_t = st + anchor  # (B, T, D)
+            return self.adaptive_delta(st, cand, s_t, c, loop_idx=loop_idx)  # (B, T, D)
+
+        out = checkpoint(_delta_fn, state, candidate, h_in, cond, use_reentrant=False)
+        assert isinstance(out, Tensor)
+        return out  # (B, T, D)
+
     def forward(
         self, *args: Any, num_loops: int | None = None, return_cond: bool = False, **kwargs: Any
     ) -> dict[str, Any] | tuple[dict[str, Any], Tensor]:
@@ -225,11 +259,9 @@ class ElrLoopRunner(nn.Module):
         tbptt = self.truncated_bptt_steps
         use_replay = self.route_replay and bool(self._moe_modules) and k > 1
         block_ckpt = bool(getattr(self.block, "use_gradient_checkpointing", False))
+        ckpt_wrappers = self.training and torch.is_grad_enabled() and block_ckpt
         # Dense staged blocks run single-level SegmentCheckpointer; MoE replay keeps outer ckpt.
-        use_ckpt = (
-            self.training and torch.is_grad_enabled()
-            and block_ckpt and (use_replay or not self._block_is_staged)
-        )
+        use_ckpt = ckpt_wrappers and (use_replay or not self._block_is_staged)
         recorded: dict[int, tuple[Tensor, Tensor, Tensor, Tensor]] = {}
         kv_cache = get_active_kv_cache()
         prev_loop = kv_cache.set_loop_idx(1) if kv_cache is not None else None
@@ -239,8 +271,7 @@ class ElrLoopRunner(nn.Module):
                 if kv_cache is not None:
                     kv_cache.set_loop_idx(loop_idx)
                 c_i = self.loop_conditioner(loop_idx, k, self.max_loops)  # (1, 1, C)
-                s_tilde = state + h_in  # (B, T, D)
-                z_i = self.entry_modulation(s_tilde, h_in, c_i, loop_idx=loop_idx)  # (B, T, D)
+                z_i = self._run_entry(state, h_in, c_i, loop_idx, ckpt_wrappers)  # (B, T, D)
                 r_mode = "record" if (use_replay and loop_idx == 1) else (
                     "replay" if use_replay else "off"
                 )
@@ -262,7 +293,12 @@ class ElrLoopRunner(nn.Module):
                     )
                     if r_mode == "record":
                         recorded = self._snapshot_routes()
-                state = self.adaptive_delta(state, candidate, s_tilde, c_i, loop_idx=loop_idx)  # (B, T, D)  # noqa: E501
+                prev_state = state  # (B, T, D)
+                state = self._run_delta(
+                    state, candidate, h_in, c_i, loop_idx, ckpt_wrappers
+                )  # (B, T, D)
+                if self._diagnostics is not None:
+                    self._diagnostics.record_loop_state(state, prev_state)
                 if self.training and tbptt is not None and loop_idx <= k - tbptt:
                     state = state.detach()  # (B, T, D)
                 last_cond = c_i

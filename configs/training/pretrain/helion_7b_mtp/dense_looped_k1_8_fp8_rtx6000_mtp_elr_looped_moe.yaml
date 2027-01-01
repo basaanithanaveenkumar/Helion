@@ -1,0 +1,180 @@
+# Helion 7B RTX PRO 6000 FP8 — Variant D (elr_looped_moe): Stage 1 -> Stage 2 continued training with ELR-Conditioned Looped MoE DeepSeek MTP (2L/stage, t+2..t+5, k=2..5, 1 shared + 8 routed top-2 experts, d_off=512).
+pipeline:
+  generate:
+    enabled: false
+  preprocess:
+    after:
+    - generate
+  pretrain:
+    after:
+    - preprocess
+  evaluate:
+    after:
+    - pretrain
+  visualize:
+    after:
+    - evaluate
+logging: default
+output_root: outputs/runs/pretrain/helion_7b_dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe
+seed: 42
+stages:
+  pretrain:
+    model: helion_7b_mtp/dense_looped_k1_8_mtp_elr_looped_moe
+    data: pretrain
+    processing: pretrain
+    losses:
+    - pretrain
+    metrics:
+    - pretrain
+    training: pretrain
+    init_from: null
+evaluation:
+  checkpoint: pretrain
+  data: pretrain
+  processing: pretrain
+  metrics:
+  - pretrain
+visualization:
+- pretrain
+training:
+  precision: bf16
+  pure_bf16: false
+  flash_attention: auto
+  torch_titan_fp8:
+    enabled: true
+    fp8_recipe: mxfp8
+    regional_compile: true
+    use_fsdp2: false
+    core_reshard_after_forward: false
+    non_core_reshard_after_forward: true
+    pipeline_parallel_degree: 1
+    debug_steps: 20
+  optimizer:
+    type: muon_8bit
+    lr: 0.015
+    momentum: 0.95
+    nesterov: true
+    ns_steps: 5
+    weight_decay: 0.01
+    adamw_lr: 0.0003
+  schedule:
+    type: wsd
+    warmup_fraction: 0.01
+    warmup_steps: 800
+    decay_type: minus_sqrt
+    decay_fraction: 0.15
+    min_lr_ratio: 0.01
+  max_steps: null
+  num_epochs: 1
+  batch_size: 2
+  grad_accum_steps: 4
+  grad_clip_norm: 1.0
+  router_bias_rate: 0.001
+  moe_aux_coeff: 0.001
+  z_loss_coeff: 1.0e-05
+  fused_linear_ce: true
+  use_gradient_checkpointing: true
+  checkpoint_every_n_layers: 7
+  use_mixed_depth_loops: true
+  fixed_num_loops: null
+  mixed_depth_mode: warmup_then_sample
+  mixed_depth_warmup_fraction: 0.0
+  mixed_depth_warmup_steps: 0
+  mixed_depth_k1_prob: null
+  mixed_depth_k1_override_fraction: 0.0
+  mixed_depth_loop_choices:
+  - 2
+  - 4
+  - 6
+  - 8
+  ensure_these_k_everystep:
+  - 1
+  mixed_depth_phase_steps: 1000
+  truncated_bptt_steps: null
+  loop_depth_loss_weight:
+    enabled: true
+    mode: proportional
+    base_weight: 1.0
+    step_increment: 0.1
+    max_bonus: 0.8
+    custom_weights: null
+    normalize_across_step: false
+    scale_aux_losses: false
+    scale_mtp_loss: true
+  mile_loss:
+    enabled: false
+    apply_to_ntp: true
+    apply_to_mtp: false
+    gamma: 1.0
+    mtp_gamma: null
+    detach_entropy: true
+    normalize_weights: false
+    chunk_size: 1024
+  mtp:
+    variant: elr_looped_moe
+    num_offsets: 4
+    ffn_hidden_dim: 8192
+    num_layers_per_stage: 2
+    loop_counts:
+    - 2
+    - 3
+    - 4
+    - 5
+    offset_dim: 512
+    offset_emb_dim: 128
+    num_routed_experts: 8
+    num_shared_experts: 1
+    top_k: 2
+    expert_hidden_dim: 1024
+    loss_coeff: 0.5
+    use_qk_norm: true
+    norm_eps: 1.0e-06
+    dropout: 0.0
+    use_bias: false
+    use_fused_projections: true
+    d_cond: 256
+    low_rank: 256
+    entry_shift: true
+    loop1_scale: 1.0
+  use_compile: false
+  strict_grad_flow: false
+  eval_every_steps: 8000
+  save_every_steps: 500
+  histogram_every_steps: 0
+  save_only_best: false
+  hf_sync:
+    enabled: true
+    repo_id: basaanithanaveenkumar/helion
+    interval_hours: 2.0
+    push_on_best: true
+    private: true
+  best_metrics:
+    val/loss: min
+    val/perplexity: min
+    val/bits_per_byte: min
+    val/domain_loss/english: min
+    val/domain_loss/code: min
+    val/domain_loss/math: min
+  seed: 42
+  output_dir: outputs/runs/pretrain/helion_7b_dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe
+  timestamp_output_dir: false
+  model_config: configs/models/helion_7b_mtp/dense_looped_k1_8_mtp_elr_looped_moe.yaml
+  train_cache_dir: data/cache/tokens/pretrain_train
+  val_cache_dir: data/cache/tokens/pretrain_val
+  tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
+  data_mix_config: configs/data/mixes/wsd_pretrain.yaml
+  use_rolling_cache: true
+  rolling_budget_gb: 8.0
+  rolling_shard_tokens: 4000000
+  auto_prepare_data: true
+  seq_len: 8192
+  metrics_config: configs/metrics/pretrain.yaml
+  auto_resume: true
+  auto_resume_from_hf: true
+  resume_from: null
+  task_evals: []
+  mtp_loss_coeff: 0.5
+  new_param_warmup_steps: 0
+  init_from: null
+  init_from_hf_path: null
+  init_restore_loader: true

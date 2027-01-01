@@ -59,10 +59,11 @@ class AdaptiveDeltaUpdate(nn.Module):
             raise ValueError(f"loop_idx must be >= 1, got {loop_idx}.")
         # Step 1: compute state-dependent update rate beta scaled by softplus(gamma).
         beta_raw = torch.sigmoid(self.w_beta(s_tilde))  # (B, T, D)
-        beta = beta_raw * F.softplus(self.gamma)  # (B, T, D)
+        beta = beta_raw * F.softplus(self.gamma.to(dtype=beta_raw.dtype))  # (B, T, D)
         # Step 2: compute exact exit factor pi + exit_gate(cond).
         pi = 1.0 if loop_idx == 1 else 0.0
         exit_factor = pi + self.exit_gate(cond)  # (1, 1, D)
-        # Step 3: blend previous state toward candidate.
+        # Step 3: blend previous state toward candidate while preserving residual dtype.
         delta = candidate - s_prev  # (B, T, D)
-        return s_prev + exit_factor * beta * delta  # (B, T, D)
+        out = s_prev + exit_factor * beta * delta  # (B, T, D)
+        return out.to(dtype=s_prev.dtype)  # (B, T, D)

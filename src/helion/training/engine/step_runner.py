@@ -109,7 +109,16 @@ class StepRunner:
         self.histogram_watcher = histogram_watcher
         self._last_weight_norm = 1.0
         self._loop_rng, self.loop_probe = random.Random(config.seed), LoopHealthProbe()
-        self._diag_modules = [m for m in model.modules() if hasattr(m, "collect_diagnostics")]
+        self._diag_modules: list[Any] = [
+            m for m in model.modules() if hasattr(m, "collect_diagnostics")
+        ]
+        model_diag = getattr(model, "diagnostics", None)
+        if (
+            model_diag is not None
+            and hasattr(model_diag, "collect_diagnostics")
+            and model_diag not in self._diag_modules
+        ):
+            self._diag_modules.append(model_diag)
         self._phase2_started = False
         self._warn_if_k1_override_inactive()
 
@@ -402,14 +411,16 @@ class StepRunner:
                 )
                 raw_lm_w = self.model.lm_head.weight
                 assert isinstance(raw_lm_w, Tensor)
-                mtp_res = self.fused_mtp_loss(
-                    out["mtp_hidden_states"],
-                    raw_lm_w,
-                    labels,
-                    loss_mask=mask,
-                    coeff=mtp_coeff,
-                    use_fused=use_fused,
-                )
+                mtp_grad_ctx = torch.no_grad() if mtp_coeff == 0.0 else nullcontext()
+                with mtp_grad_ctx:
+                    mtp_res = self.fused_mtp_loss(
+                        out["mtp_hidden_states"],
+                        raw_lm_w,
+                        labels,
+                        loss_mask=mask,
+                        coeff=mtp_coeff,
+                        use_fused=use_fused,
+                    )
                 mtp_offsets = {k: v.detach() for k, v in mtp_res["per_offset_loss"].items()}
                 if mtp_coeff > 0.0:
                     mtp_term = mtp_res["loss"]
@@ -428,6 +439,9 @@ class StepRunner:
                 aux_moe = self.mean_loss(out["aux_loss"])["loss"]
             if aux_moe is not None and "core_aux_loss" in out:
                 aux_moe = aux_moe + self.mean_loss(out["core_aux_loss"])["loss"]
+            if out.get("mtp_aux_loss") is not None:
+                mtp_aux = out["mtp_aux_loss"]
+                aux_moe = mtp_aux if aux_moe is None else aux_moe + mtp_aux
             if aux_moe is not None and self.config.moe_aux_coeff > 0.0:
                 total_loss = total_loss + self.moe_loss(aux_moe)["loss"]
             if out.get("halting_probs") is not None and self.config.ponder_loss_coeff > 0.0:
@@ -437,6 +451,10 @@ class StepRunner:
             if unscaled_mtp is not None:
                 total_loss = total_loss + unscaled_mtp
         self.scaler.scale(total_loss * micro_weight).backward()
+        if (mtp_mod := getattr(self.model, "deepseek_mtp", None)) is not None and hasattr(
+            mtp_mod, "last_aux_loss"
+        ):
+            mtp_mod.last_aux_loss = None
         # Fuse all per-microbatch scalar syncs into a single device-to-host transfer.
         err_known = logits is not None or ce_out.get("num_errors") is not None
         if logits is not None:
@@ -461,14 +479,24 @@ class StepRunner:
         if has_mile:
             assert mile_l_t is not None and mile_ent_t is not None and mile_wt_t is not None
             packed_items.extend([mile_l_t, mile_ent_t, mile_wt_t])
+        diag = out.get("diagnostics") or getattr(self.model, "last_diagnostics", {})
+        has_aux_moe = aux_moe is not None and (
+            "aux_loss" in out
+            or "core_aux_loss" in out
+            or out.get("mtp_aux_loss") is not None
+            or bool(diag.get("expert_load"))
+        )
+        if has_aux_moe:
+            assert aux_moe is not None
+            packed_items.append(aux_moe.detach().float())
         packed = torch.stack(packed_items)
         # Keep all scalars and per-token tensors on device; _merge_micro_records syncs once/step.
         return {
             "weight": micro_weight, "packed": packed, "total_loss": total_loss.detach().float(),
-            "has_mile": has_mile,
+            "has_mile": has_mile, "has_aux_moe": has_aux_moe, "num_loops": num_loops,
             "per_token_loss": ce_out["per_token_loss"].detach(),
             "loss_mask": valid.detach(), "errors_known": err_known, "mtp": mtp_offsets,
-            "diag": out.get("diagnostics") or getattr(self.model, "last_diagnostics", {}),
+            "diag": diag,
             "domain_id": batch["domain_id"].detach() if "domain_id" in batch else None,
         }
 
@@ -476,20 +504,57 @@ class StepRunner:
         self, records: list[dict[str, Any]], step: int = 1
     ) -> dict[str, Any]:
         # Single scalar D2H sync for all microbatches after optimizer.step() (tensors below).
-        rows = torch.stack([r["packed"] for r in records], dim=0).cpu().tolist()
+        max_packed = max(int(r["packed"].numel()) for r in records)
+        packed_rows = [
+            r["packed"]
+            if int(r["packed"].numel()) == max_packed
+            else torch.nn.functional.pad(r["packed"], (0, max_packed - int(r["packed"].numel())))
+            for r in records
+        ]
+        rows = torch.stack(packed_rows, dim=0).cpu().tolist()
         weights = [float(r["weight"]) for r in records]
         total_tok = sum(row[3] for row in rows)
         total_nll = sum(row[2] for row in rows)
         dom_list = [r["domain_id"] for r in records if r["domain_id"] is not None]
-        mtp_acc: dict[int, list[float]] = {}
-        mtp_pairs = [
-            (int(k), v.detach().float()) for r in records for k, v in (r["mtp"] or {}).items()
+        per_loop_nll: dict[int, tuple[float, float]] = {}
+        for row, r in zip(rows, records, strict=True):
+            raw_k = r.get("num_loops")
+            if raw_k is None:
+                continue
+            k_int = int(raw_k)
+            prev_nll, prev_tok = per_loop_nll.get(k_int, (0.0, 0.0))
+            per_loop_nll[k_int] = (prev_nll + float(row[2]), prev_tok + float(row[3]))
+        aux_pairs = [
+            (float(row[9 if r.get("has_mile") else 6]), w)
+            for row, r, w in zip(rows, records, weights, strict=True)
+            if r.get("has_aux_moe")
         ]
-        if mtp_pairs:
+        aux_w_sum = sum(w for _, w in aux_pairs)
+        moe_aux_loss = (
+            sum(val * w for val, w in aux_pairs) / aux_w_sum
+            if aux_pairs and aux_w_sum > 0.0
+            else None
+        )
+        mtp_acc: dict[int, list[float]] = {}
+        mtp_by_loop_acc: dict[int, list[float]] = {}
+        mtp_entries = [
+            (r_idx, int(k), v.detach().float())
+            for r_idx, r in enumerate(records)
+            for k, v in (r["mtp"] or {}).items()
+        ]
+        if mtp_entries:
             # One stacked host sync for all MTP offset losses across the optimizer step.
-            mtp_vals = torch.stack([t for _, t in mtp_pairs]).cpu().tolist()
-            for (k, _), val in zip(mtp_pairs, mtp_vals, strict=True):
-                mtp_acc.setdefault(k, []).append(float(val))
+            mtp_vals = torch.stack([t for _, _, t in mtp_entries]).cpu().tolist()
+            per_rec_mtp: dict[int, list[float]] = {}
+            for (r_idx, k, _), val in zip(mtp_entries, mtp_vals, strict=True):
+                fval = float(val)
+                mtp_acc.setdefault(k, []).append(fval)
+                per_rec_mtp.setdefault(r_idx, []).append(fval)
+            for r_idx, vals in per_rec_mtp.items():
+                raw_k = records[r_idx].get("num_loops")
+                if raw_k is not None and vals:
+                    mtp_by_loop_acc.setdefault(int(raw_k), []).append(sum(vals) / len(vals))
+        per_loop_mtp_loss = {k: sum(vs) / len(vs) for k, vs in sorted(mtp_by_loop_acc.items())}
         last_d = records[-1]["diag"]
         diag_due = self._is_diag_step(step)
         merged: dict[str, Any] = {
@@ -503,6 +568,9 @@ class StepRunner:
             "loss_mask": torch.cat([r["loss_mask"] for r in records], dim=0).cpu(),
             "domain_id": torch.cat(dom_list, dim=0).cpu() if dom_list else None,
             "mtp_per_offset_loss": {k: sum(vs) / len(vs) for k, vs in mtp_acc.items()} or None,
+            "per_loop_nll": per_loop_nll,
+            "per_loop_mtp_loss": per_loop_mtp_loss,
+            "moe_aux_loss": moe_aux_loss,
             "attention_logit_max": (
                 self._agg_layer_scalars(records, "attention_logit_max", max) if diag_due else None
             ),
@@ -517,8 +585,12 @@ class StepRunner:
             "expert_load": self._agg_expert_loads(records),
             "last_attn": last_d.get("last_attention_weights"),
             "expected_loop_depth": self._avg_optional_scalar(records, "expected_loop_depth"),
-            "loop_act_rms": last_d.get("loop_act_rms"),
-            "loop_state_delta_norm": last_d.get("loop_state_delta_norm"),
+            "loop_act_rms": (
+                [v for r in records for v in (r["diag"].get("loop_act_rms") or ())] or None
+            ),
+            "loop_state_delta_norm": (
+                [v for r in records for v in (r["diag"].get("loop_state_delta_norm") or ())] or None
+            ),
         }
         if all(r.get("has_mile") for r in records):
             merged["mile_loss"] = sum(row[6] * w for row, w in zip(rows, weights, strict=True))
@@ -548,11 +620,21 @@ class StepRunner:
         self, records: list[dict[str, Any]], key: str, reducer: Callable[[list[float]], float]
     ) -> list[float] | None:
         seqs = [r["diag"].get(key) for r in records if r["diag"].get(key)]
-        return [reducer([float(s[i].detach().item()) for s in seqs]) for i in range(len(seqs[0]))] if seqs else None  # noqa: E501
+        if not seqs:
+            return None
+        n = min(len(s) for s in seqs)
+        if n == 0:
+            return None
+        return [reducer([float(s[i].detach().item()) for s in seqs]) for i in range(n)]
 
     def _agg_expert_loads(self, records: list[dict[str, Any]]) -> list[Tensor]:
         seqs = [r["diag"].get("expert_load") for r in records if r["diag"].get("expert_load")]
-        return [torch.stack([s[i].detach().float() for s in seqs]).mean(dim=0) for i in range(len(seqs[0]))] if seqs else []  # noqa: E501
+        if not seqs:
+            return []
+        n = min(len(s) for s in seqs)
+        if n == 0:
+            return []
+        return [torch.stack([s[i].detach().float() for s in seqs]).mean(dim=0) for i in range(n)]
 
     def _optimizer_step(
         self, step: int, inspect_grads: bool | None, active_loops: int | None = None

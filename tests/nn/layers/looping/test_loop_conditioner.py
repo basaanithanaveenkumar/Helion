@@ -55,3 +55,24 @@ def test_loop_conditioner_caches_in_eval_no_grad_and_invalidates_on_train() -> N
     c_train = cond(1, 4)
     assert c_train.requires_grad
     assert len(cond._cond_cache) == 0
+
+
+def test_eval_no_grad_autocast_cache_does_not_leak_bf16_to_fp32() -> None:
+    """Spec 2.11: eval+no_grad under CPU bf16 autocast then fp32 returns matching dtypes."""
+    torch.manual_seed(37)
+    cond = LoopConditioner(d_cond=16, emb_dim=8, max_loops=4)
+    cond.eval()
+
+    with torch.no_grad():
+        with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+            c_bf16 = cond(1, 4)
+            c_bf16_2 = cond(1, 4)
+        c_fp32 = cond(1, 4)
+        c_fp32_2 = cond(1, 4)
+
+    assert c_bf16.dtype == torch.bfloat16
+    assert c_bf16_2 is c_bf16
+    assert c_fp32.dtype == torch.float32
+    assert c_fp32 is not c_bf16
+    assert c_fp32_2 is c_fp32
+    assert len(cond._cond_cache) == 2

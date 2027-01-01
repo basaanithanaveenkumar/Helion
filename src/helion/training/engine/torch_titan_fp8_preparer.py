@@ -18,14 +18,13 @@ class TorchTitanFp8Preparer:
 
     @staticmethod
     def should_convert_module(
-        module_name: str,
-        module: nn.Module,
-        skip_patterns: list[str],
+        module_name: str, module: nn.Module, skip_patterns: list[str]
     ) -> bool:
         """Return True for eligible unconverted ``nn.Linear`` modules not in ``skip_patterns``."""
-        if not isinstance(module, nn.Linear):
-            return False
-        if type(module).__name__ in ("Float8Linear", "MXLinear"):
+        if (
+            not isinstance(module, nn.Linear)
+            or type(module).__name__ in ("Float8Linear", "MXLinear")
+        ):
             return False
         low = module_name.lower()
         return not any(pat.lower() in low for pat in skip_patterns)
@@ -99,14 +98,12 @@ class TorchTitanFp8Preparer:
             try:
                 converted = cls._apply_mxfp8(model, _filter)
                 logger.info(
-                    "Applied TorchTitan MXFP8 (recipe=mxfp8_rceil) skipping {}",
+                    "Applied TorchTitan MXFP8 (mxfp8_rceil) skipping {}",
                     config.skip_module_patterns,
                 )
                 return converted
             except (ImportError, AttributeError, ValueError, RuntimeError, TypeError) as exc:
-                logger.warning(
-                    "MXFP8 unavailable ({}); falling back to dynamic rowwise FP8.", exc
-                )
+                logger.warning("MXFP8 unavailable ({}); falling back to rowwise FP8.", exc)
                 return cls._apply_float8_training(
                     model, "rowwise", _filter, "rowwise fallback", config.skip_module_patterns
                 )
@@ -115,27 +112,41 @@ class TorchTitanFp8Preparer:
         )
 
     @staticmethod
-    def _find_block_containers(model: nn.Module) -> list[tuple[str, nn.Module, bool]]:
+    def _is_loop_container(mod: Any) -> bool:
+        return isinstance(getattr(mod, "block", None), nn.Module) and hasattr(mod, "max_loops")
+
+    @classmethod
+    def _expand_block(
+        cls, name: str, mod: nn.Module, is_core: bool
+    ) -> list[tuple[str, nn.Module, bool]]:
+        if isinstance(mod, nn.ModuleList):
+            return [(f"{name}.{i}", child, is_core) for i, child in enumerate(mod)]
+        blk = getattr(mod, "block", None)
+        if is_core and isinstance(blk, nn.Module):
+            return [(f"{name}.block", blk, True)]
+        return [(name, mod, is_core)]
+
+    @classmethod
+    def _find_block_containers(cls, model: nn.Module) -> list[tuple[str, nn.Module, bool]]:
         """Discover ``(name, module, is_core)`` blocks for regional compile and FSDP2."""
+        skip = frozenset(("embed", "embedding", "final_norm", "norm", "lm_head", "mtp_head"))
+        order = getattr(model, "exec_order", None)
+        if isinstance(order, (list, tuple)) and any(
+            cls._is_loop_container(getattr(model, n, None)) for n in order if n not in skip
+        ):
+            items: list[tuple[str, nn.Module, bool]] = []
+            for name in order:
+                if name not in skip and isinstance((mod := getattr(model, name, None)), nn.Module):
+                    items.extend(cls._expand_block(name, mod, cls._is_loop_container(mod)))
+            return items
         targets: list[tuple[str, nn.Module, bool]] = []
         for attr, is_core in (("prelude", False), ("core", True), ("coda", False)):
-            block = getattr(model, attr, None)
-            if block is None or not isinstance(block, nn.Module):
-                continue
-            if isinstance(block, nn.ModuleList):
-                for idx, child in enumerate(block):
-                    targets.append((f"{attr}.{idx}", child, is_core))
-            elif is_core and isinstance((inner := getattr(block, "block", None)), nn.Module):
-                # Compile inner ElrLoopRunner.block once so varying k never recompiles.
-                targets.append(("core.block", inner, True))
-            else:
-                targets.append((attr, block, is_core))
+            if isinstance((block := getattr(model, attr, None)), nn.Module):
+                targets.extend(cls._expand_block(attr, block, is_core))
         return targets
 
     @classmethod
-    def _apply_regional_compile(
-        cls, model: nn.Module, config: TorchTitanFp8Config
-    ) -> int:
+    def _apply_regional_compile(cls, model: nn.Module, config: TorchTitanFp8Config) -> int:
         """Step 2: Compile attention/SwiGLU leaves (FP8 casts fuse; checkpoints never recompile)."""
         if not config.regional_compile:
             return 0
@@ -149,17 +160,12 @@ class TorchTitanFp8Preparer:
         return count
 
     @classmethod
-    def _apply_fsdp2(
-        cls, model: nn.Module, config: TorchTitanFp8Config
-    ) -> int:
+    def _apply_fsdp2(cls, model: nn.Module, config: TorchTitanFp8Config) -> int:
         """Step 3: Apply ``FSDP2`` with ``reshard_after_forward=False`` on looped ``core``."""
         if not config.use_fsdp2:
             return 0
         if not torch.distributed.is_available() or not torch.distributed.is_initialized():
-            logger.warning(
-                "torch_titan_fp8.use_fsdp2=true but torch.distributed is not initialized; "
-                "running single-process without FSDP2 sharding."
-            )
+            logger.warning("use_fsdp2=true but torch.distributed is not initialized; skipping.")
             return 0
         from torch.distributed.fsdp import fully_shard
 
@@ -172,15 +178,9 @@ class TorchTitanFp8Preparer:
             )
             fully_shard(block, reshard_after_forward=reshard)
             wrapped += 1
-            logger.debug(
-                "Wrapped '{}' with FSDP2 (reshard_after_forward={})", name, reshard
-            )
+            logger.debug("Wrapped '{}' with FSDP2 (reshard={})", name, reshard)
         fully_shard(model)
-        logger.info(
-            "Applied FSDP2 to {} block(s) (core reshard_after_forward={}).",
-            wrapped,
-            config.core_reshard_after_forward,
-        )
+        logger.info("Applied FSDP2 to {} block(s).", wrapped)
         return wrapped
 
     @classmethod

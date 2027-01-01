@@ -40,6 +40,6 @@ class RMSNorm(nn.Module):
         x_fp32 = tokens.float()  # (..., dim)
         mean_sq = x_fp32.pow(2).mean(dim=-1, keepdim=True)  # (..., 1)
         inv_rms = torch.rsqrt(mean_sq + self.eps)  # (..., 1)
-        # Step 2: normalize, cast back to input dtype, and scale by learned gain.
-        normed = (x_fp32 * inv_rms).to(dtype=tokens.dtype)  # (..., dim)
-        return normed * self.weight  # (..., dim)
+        # Step 2: normalize, scale by learned gain in float32, and cast back to input dtype.
+        scaled = (x_fp32 * inv_rms) * self.weight.float()  # (..., dim)
+        return scaled.to(dtype=tokens.dtype)  # (..., dim)

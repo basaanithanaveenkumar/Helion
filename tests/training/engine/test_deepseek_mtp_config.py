@@ -130,3 +130,51 @@ def test_train_config_mtp_defaults_to_none_and_base_7b_yaml_has_none() -> None:
     raw = RecipeRunner().load_recipe(str(_BASE_7B_TRAIN))
     base_cfg = TrainConfig(**raw["training"])
     assert base_cfg.mtp is None
+
+
+def test_elr_looped_moe_defaults_and_helpers() -> None:
+    """Spec 2.6: elr_looped_moe resolves all default ELR, offset, and MoE settings."""
+    cfg = DeepSeekMtpConfig(variant="elr_looped_moe")
+    assert cfg.is_shared_weights() is True
+    assert cfg.uses_elr() is True
+    assert cfg.uses_moe() is True
+    assert cfg.resolved_offset_dim() == 512
+    assert cfg.offset_emb_dim == 128
+    assert cfg.resolved_num_routed_experts() == 8
+    assert cfg.resolved_num_shared_experts() == 1
+    assert cfg.resolved_top_k() == 2
+    assert cfg.resolved_expert_hidden_dim() == 1024
+    assert cfg.resolved_num_offsets() == 4
+    assert cfg.resolved_num_layers_per_stage() == 2
+    assert cfg.resolved_loop_counts() == [2, 3, 4, 5]
+
+    non_moe = DeepSeekMtpConfig(variant="elr_looped")
+    assert non_moe.uses_moe() is False
+    assert non_moe.resolved_offset_dim() == 0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"offset_dim": -1},
+        {"offset_dim": True},
+        {"offset_emb_dim": 0},
+        {"offset_emb_dim": -4},
+        {"offset_emb_dim": 15},
+        {"offset_emb_dim": False},
+        {"num_routed_experts": 0},
+        {"num_routed_experts": True},
+        {"num_shared_experts": -1},
+        {"num_shared_experts": False},
+        {"top_k": 0},
+        {"top_k": 9},
+        {"num_routed_experts": 4, "top_k": 5},
+        {"top_k": True},
+        {"expert_hidden_dim": 0},
+        {"expert_hidden_dim": False},
+    ],
+)
+def test_elr_looped_moe_rejects_invalid_fields(kwargs: dict[str, object]) -> None:
+    """Spec 2.6: rejects bools, negative offset_dim, odd/<=0 offset_emb_dim, bad MoE args."""
+    with pytest.raises(ValidationError):
+        DeepSeekMtpConfig(variant="elr_looped_moe", **kwargs)  # type: ignore[arg-type]

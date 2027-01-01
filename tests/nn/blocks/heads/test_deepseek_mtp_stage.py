@@ -319,3 +319,169 @@ def test_forward_validation_errors() -> None:
         stage(a, torch.randn(2, 5, 32))
     with pytest.raises(ValueError):
         stage(torch.randn(6, 32), torch.randn(6, 32))
+
+
+def test_concat_offset_fusion_and_validation() -> None:
+    """Spec 2.3: offset_dim > 0 builds proj(2D+offset_dim->D), concats [h,e,o], validates vec."""
+    torch.manual_seed(41)
+    stage = DeepSeekMtpStage(
+        model_dim=32,
+        num_heads=4,
+        num_kv_heads=2,
+        ffn_hidden_dim=64,
+        num_layers=1,
+        max_seq_len=64,
+        flash_attention="off",
+        offset_dim=12,
+    )
+    assert stage.proj.in_features == 2 * 32 + 12
+
+    prev_h = torch.randn(2, 6, 32)
+    shifted = torch.randn(2, 6, 32)
+    offset_vec = torch.randn(1, 1, 12)
+    fused = stage.fuse_inputs(prev_h, shifted, offset_vec=offset_vec)
+    assert fused.shape == (2, 6, 32)
+
+    h_norm = stage.hidden_norm(prev_h)
+    e_norm = stage.embed_norm(shifted)
+    o_exp = offset_vec.expand(2, 6, 12)
+    expected = stage.proj(torch.cat([h_norm, e_norm, o_exp], dim=-1))
+    torch.testing.assert_close(fused, expected, atol=1e-6, rtol=1e-6)
+
+    with pytest.raises(ValueError):
+        stage.fuse_inputs(prev_h, shifted, offset_vec=None)
+    with pytest.raises(ValueError):
+        stage.fuse_inputs(prev_h, shifted, offset_vec=torch.randn(1, 1, 10))
+
+
+@pytest.mark.parametrize("bad_offset_dim", [-1, True, False])
+def test_stage_rejects_invalid_offset_dim(bad_offset_dim: object) -> None:
+    """Spec 2.3: negative or bool offset_dim raises ValueError."""
+    with pytest.raises(ValueError):
+        DeepSeekMtpStage(
+            model_dim=32,
+            num_heads=4,
+            num_kv_heads=2,
+            ffn_hidden_dim=64,
+            max_seq_len=64,
+            flash_attention="off",
+            offset_dim=bad_offset_dim,  # type: ignore[arg-type]
+        )
+
+
+def test_elr_offset_cond_and_moe_return_aux() -> None:
+    """Spec 2.3: offset_cond shifts c_i in ELR; use_moe+return_aux returns (out, aux) & loads."""
+    torch.manual_seed(43)
+    stage = DeepSeekMtpStage(
+        model_dim=32,
+        num_heads=4,
+        num_kv_heads=2,
+        ffn_hidden_dim=64,
+        num_layers=2,
+        max_seq_len=64,
+        flash_attention="off",
+        use_elr_cond=True,
+        d_cond=16,
+        low_rank=8,
+        offset_dim=12,
+        use_moe=True,
+        num_routed_experts=4,
+        num_shared_experts=1,
+        top_k=2,
+        expert_hidden_dim=16,
+        moe_max_loops=3,
+    )
+    cond_net = LoopConditioner(d_cond=16, emb_dim=16, max_loops=3)
+    entry_mod = EntryModulation(model_dim=32, d_cond=16, use_shift=True)
+    delta_upd = AdaptiveDeltaUpdate(model_dim=32, d_cond=16)
+    with torch.no_grad():
+        delta_upd.exit_gate.weight.fill_(0.2)
+
+    stage.eval()
+    cond_net.eval()
+    prev_h = torch.randn(2, 6, 32)
+    shifted = torch.randn(2, 6, 32)
+    offset_vec = torch.randn(1, 1, 12)
+    zero_cond = torch.zeros(1, 1, 16)
+    nonzero_cond = torch.ones(1, 1, 16) * 2.0
+
+    out_zero, aux_zero = stage(
+        prev_h,
+        shifted,
+        num_loops=2,
+        offset_vec=offset_vec,
+        loop_conditioner=cond_net,
+        entry_modulation=entry_mod,
+        adaptive_delta=delta_upd,
+        offset_cond=zero_cond,
+        return_aux=True,
+    )
+    out_nonzero, aux_nonzero = stage(
+        prev_h,
+        shifted,
+        num_loops=2,
+        offset_vec=offset_vec,
+        loop_conditioner=cond_net,
+        entry_modulation=entry_mod,
+        adaptive_delta=delta_upd,
+        offset_cond=nonzero_cond,
+        return_aux=True,
+    )
+    assert out_zero.shape == (2, 6, 32)
+    assert aux_zero.ndim == 0 and aux_nonzero.ndim == 0
+    assert not torch.allclose(out_zero, out_nonzero)
+    assert len(stage.last_expert_loads) == 2
+    for load in stage.last_expert_loads:
+        assert load.shape == (4,)
+
+    plain_out = stage(
+        prev_h,
+        shifted,
+        num_loops=2,
+        offset_vec=offset_vec,
+        loop_conditioner=cond_net,
+        entry_modulation=entry_mod,
+        adaptive_delta=delta_upd,
+        offset_cond=zero_cond,
+        return_aux=False,
+    )
+    assert isinstance(plain_out, torch.Tensor)
+    torch.testing.assert_close(plain_out, out_zero, atol=1e-6, rtol=1e-6)
+
+
+def test_stage_clears_layer_last_seq_aux_loss_while_aux_retains_grads() -> None:
+    """Spec 2.10: stage clears layer.last_seq_aux_loss after forward; aux still backprops."""
+    torch.manual_seed(47)
+    stage = DeepSeekMtpStage(
+        model_dim=32,
+        num_heads=4,
+        num_kv_heads=2,
+        ffn_hidden_dim=64,
+        num_layers=2,
+        max_seq_len=64,
+        flash_attention="off",
+        offset_dim=12,
+        use_moe=True,
+        num_routed_experts=4,
+        num_shared_experts=1,
+        top_k=2,
+        expert_hidden_dim=16,
+        moe_max_loops=2,
+    )
+    prev_h = torch.randn(2, 6, 32)
+    shifted = torch.randn(2, 6, 32)
+    offset_vec = torch.randn(1, 1, 12)
+
+    out, aux = stage(prev_h, shifted, num_loops=2, offset_vec=offset_vec, return_aux=True)
+    for layer in stage.layers:
+        assert layer.last_seq_aux_loss is None  # type: ignore[union-attr]
+
+    (out.sum() + aux).backward()
+    for layer in stage.layers:
+        ffn = layer.ffn  # type: ignore[union-attr]
+        assert ffn.router.gate.weight.grad is not None
+        assert ffn.router.gate.weight.grad.abs().sum().item() > 0.0
+        assert any(
+            p.grad is not None and p.grad.abs().sum().item() > 0.0
+            for p in ffn.routed_experts.parameters()
+        )

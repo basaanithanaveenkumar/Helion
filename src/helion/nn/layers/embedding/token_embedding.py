@@ -1,5 +1,6 @@
 """Token embedding lookup layer."""
 
+import torch
 import torch.nn as nn
 from torch import Tensor
 
@@ -41,5 +42,9 @@ class TokenEmbedding(nn.Module):
         """Embed ``input_ids`` of shape ``(B, T)`` into ``(B, T, model_dim)``."""
         if input_ids.ndim != 2:
             raise ValueError(f"Expected 2D input_ids (B, T), got shape {tuple(input_ids.shape)}.")
-        # Step 1: look up token embeddings.
-        return self.embedding(input_ids)  # (B, T, model_dim)
+        # Step 1: look up token embeddings and match active autocast dtype if enabled.
+        out = self.embedding(input_ids)  # (B, T, model_dim)
+        dev = out.device.type
+        if torch.amp.is_autocast_available(dev) and torch.is_autocast_enabled(dev):
+            out = out.to(dtype=torch.get_autocast_dtype(dev))  # (B, T, model_dim)
+        return out  # (B, T, model_dim)

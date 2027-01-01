@@ -84,7 +84,10 @@ class PretrainPreparer:
                 ds = HfTextDataset.from_yaml(ds_yaml, policy=policy)
                 taken = 0
                 for doc_idx, rec in enumerate(ds):
-                    if not FullDatasetStreamer.is_validation_doc(name, doc_idx, held_out):
+                    raw_idx = (
+                        (int(ds.rows_consumed) - 1) if hasattr(ds, "rows_consumed") else doc_idx
+                    )
+                    if not FullDatasetStreamer.is_validation_doc(name, raw_idx, held_out):
                         continue
                     n_tok = len(tok.encode(str(rec["text"])))
                     if n_tok <= 0:

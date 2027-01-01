@@ -2,12 +2,16 @@
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch import Tensor
 
 from helion.core.ports.port_spec import PortSpec
 from helion.core.registry import BLOCKS
 from helion.nn.layers.feedforward.swiglu import SwiGLU
 from helion.nn.layers.moe.top_k_router import TopKRouter
+
+_FP8_LINEAR_NAMES = ("Float8Linear", "MXLinear")
+_FP8_ROW_ALIGN = 32
 
 
 @BLOCKS.register("deepseek_moe")
@@ -83,6 +87,43 @@ class DeepSeekMoE(nn.Module):
         """Delegate auxiliary-loss-free bias update to the internal ``TopKRouter``."""
         self.router.update_bias(load, rate)
 
+    @staticmethod
+    def _run_routed_expert(expert: nn.Module, expert_in: Tensor) -> Tensor:
+        """Pad dynamic routed token rows to a multiple of 32 for FP8/MXFP8 kernels."""
+        needs_pad = any(type(mod).__name__ in _FP8_LINEAR_NAMES for mod in expert.modules())
+        num_tokens = expert_in.shape[0]
+        pad = (-num_tokens) % _FP8_ROW_ALIGN
+        if needs_pad and pad > 0:
+            padded = F.pad(expert_in, (0, 0, 0, pad))  # (M_pad, D)
+            return expert(padded)[:num_tokens]  # (M, D)
+        return expert(expert_in)  # (M, D)
+
+    def _dispatch_routed(
+        self, flat_tokens: Tensor, flat_indices: Tensor, flat_gates: Tensor
+    ) -> Tensor:
+        """Route tokens to experts with one sort and one bincount host sync."""
+        flat_exp = flat_indices.reshape(-1)  # (N * K,)
+        flat_w = flat_gates.reshape(-1)  # (N * K,)
+        order = torch.argsort(flat_exp, stable=True)  # (N * K,)
+        sorted_tok = torch.div(order, self.top_k, rounding_mode="floor")  # (N * K,)
+        sorted_w = flat_w.index_select(0, order).unsqueeze(-1)  # (N * K, 1)
+        sorted_in = flat_tokens.index_select(0, sorted_tok)  # (N * K, D)
+        routed_out = torch.zeros_like(flat_tokens)  # (N, D)
+        # Single host sync for all expert counts instead of one per expert.
+        counts = torch.bincount(flat_exp, minlength=self.num_routed_experts).tolist()  # (E,)
+        offset = 0
+        for expert, count in zip(self.routed_experts, counts, strict=True):
+            if count == 0:
+                continue
+            end = offset + count
+            expert_in = sorted_in[offset:end]  # (M, D)
+            expert_y = self._run_routed_expert(expert, expert_in)  # (M, D)
+            expert_w = sorted_w[offset:end]  # (M, 1)
+            weighted = (expert_y * expert_w).to(dtype=routed_out.dtype)  # (M, D)
+            routed_out.index_add_(0, sorted_tok[offset:end], weighted)
+            offset = end
+        return routed_out  # (N, D)
+
     def _compute_seq_aux_loss(self, router_logits: Tensor, indices: Tensor) -> Tensor:
         """Compute sequence-level auxiliary load-balance loss E * sum_i(f_i * P_i)."""
         probs = torch.softmax(router_logits.float(), dim=-1)  # (B, T, E)
@@ -113,19 +154,11 @@ class DeepSeekMoE(nn.Module):
                     router_logits.detach(),
                     expert_load.detach(),
                 )
-        # Step 2: deterministically dispatch tokens per expert using index_select/index_add.
+        # Step 2: dispatch tokens to routed experts via single sort and bincount.
         flat_tokens = tokens.reshape(-1, model_dim)  # (N, D)
         flat_indices = indices.reshape(-1, self.top_k)  # (N, K)
         flat_gates = gates.reshape(-1, self.top_k)  # (N, K)
-        routed_out = torch.zeros_like(flat_tokens)  # (N, D)
-        for expert_id, expert in enumerate(self.routed_experts):
-            tok_pos, slot_pos = torch.where(flat_indices == expert_id)
-            if tok_pos.numel() == 0:
-                continue
-            expert_in = flat_tokens.index_select(0, tok_pos)  # (M, D)
-            expert_y = expert(expert_in)  # (M, D)
-            weight = flat_gates[tok_pos, slot_pos].unsqueeze(-1)  # (M, 1)
-            routed_out.index_add_(0, tok_pos, (expert_y * weight).to(dtype=routed_out.dtype))
+        routed_out = self._dispatch_routed(flat_tokens, flat_indices, flat_gates)  # (N, D)
         output = routed_out.view(batch_size, seq_len, model_dim)  # (B, T, D)
         # Step 3: add always-on shared expert outputs and compute sequence aux loss.
         for shared in self.shared_experts:

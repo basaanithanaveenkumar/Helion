@@ -404,3 +404,82 @@ def test_swa_fused_vs_unfused_forward_backward_and_param_parity() -> None:
     torch.testing.assert_close(
         fused.qkv_projection.weight.grad, expected_qkv_grad, atol=1e-5, rtol=1e-5
     )
+
+
+def test_fa4_fp32_fallback_still_enforces_sliding_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec 2.11: fa4 backend with fp32 query and seq_len > window_size enforces sliding window."""
+
+    class _FakeCudaTensor(torch.Tensor):
+        @property
+        def is_cuda(self) -> bool:
+            return True
+
+    torch.manual_seed(310)
+    window_size = 3
+    seq_len = 8
+    swa = SlidingWindowAttention(
+        model_dim=16,
+        num_heads=4,
+        num_kv_heads=2,
+        window_size=window_size,
+        is_causal=True,
+        flash_attention="auto",
+    )
+    swa.eval()
+    swa.fa_dispatch.backend = "fa4"
+    assert swa.fa_dispatch.mode != "off"
+
+    orig_project = swa._project_qkv_raw
+
+    def _project_fake_cuda(
+        tokens: torch.Tensor, position_offset: int = 0
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        q, k, v = orig_project(tokens, position_offset=position_offset)
+        return q.as_subclass(_FakeCudaTensor), k, v
+
+    seen_calls: list[tuple[torch.dtype, torch.Tensor | None]] = []
+    orig_fa_forward = swa.fa_dispatch.forward
+
+    def _spy_fa_forward(
+        query: torch.Tensor,
+        key: torch.Tensor,
+        value: torch.Tensor,
+        **kwargs: object,
+    ) -> torch.Tensor:
+        seen_calls.append((query.dtype, kwargs.get("attn_mask")))  # type: ignore[arg-type]
+        return orig_fa_forward(query, key, value, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(swa, "_project_qkv_raw", _project_fake_cuda)
+    monkeypatch.setattr(swa.fa_dispatch, "forward", _spy_fa_forward)
+
+    base_tokens = torch.randn(2, seq_len, 16, dtype=torch.float32)
+    perturbed = base_tokens.clone()
+    perturbed[:, 0, :] += 100.0
+
+    with torch.no_grad():
+        res_base = swa(base_tokens)
+        res_pert = swa(perturbed)
+
+    assert len(seen_calls) == 2
+    for q_dtype, mask in seen_calls:
+        assert q_dtype == torch.float32
+        assert mask is not None and mask.dtype == torch.bool
+        assert mask.shape == (1, 1, seq_len, seq_len)
+    assert res_base["weights"].numel() == 0
+
+    # Token window_size + 1 (index 4) must not depend on token 0; token 1 (in window) must change.
+    torch.testing.assert_close(
+        res_base["output"][:, window_size + 1, :],
+        res_pert["output"][:, window_size + 1, :],
+        atol=1e-6,
+        rtol=1e-6,
+    )
+    torch.testing.assert_close(
+        res_base["output"][:, window_size:, :],
+        res_pert["output"][:, window_size:, :],
+        atol=1e-6,
+        rtol=1e-6,
+    )
+    assert not torch.allclose(res_base["output"][:, 1, :], res_pert["output"][:, 1, :])

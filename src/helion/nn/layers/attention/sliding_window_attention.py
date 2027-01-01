@@ -186,9 +186,14 @@ class SlidingWindowAttention(AttentionBase):
                     weights = query.new_empty(0)
         elif query.is_cuda and attention_mask is None and self.fa_dispatch.mode != "off":
             drop_p = self.dropout if self.training else 0.0
+            native_flash_swa = (
+                self.fa_dispatch.backend in ("fa4", "fa2")
+                and query.dtype in (torch.bfloat16, torch.float16)
+                and self.is_causal
+            )
             attn_mask = (
                 self._build_bool_window_mask(seq_len, tokens.device)
-                if (self.fa_dispatch.backend == "sdpa" and seq_len > self.window_size)
+                if (not native_flash_swa and seq_len > self.window_size)
                 else None
             )  # (1, 1, T, T) bool or None
             attended = self.fa_dispatch.forward(

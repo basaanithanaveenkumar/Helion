@@ -52,8 +52,26 @@ class Validator:
         labels = batch["labels"].to(dev)
         raw_mask = batch.get("loss_mask")
         loss_mask = raw_mask.to(dev) if raw_mask is not None else None
+        mtp_offsets: dict[int, Tensor] | None = None
         with _autocast_ctx(dev, precision):
             out = model(input_ids, num_loops=num_loops) if num_loops is not None else model(input_ids)  # noqa: E501
+            if (
+                isinstance(out, dict)
+                and out.get("mtp_hidden_states") is not None
+                and hasattr(model, "lm_head")
+            ):
+                lm_head = model.lm_head
+                raw_w = getattr(lm_head, "weight", None)
+                assert isinstance(raw_w, Tensor)
+                mtp_res = self._fused_mtp(
+                    out["mtp_hidden_states"],
+                    raw_w,
+                    labels,
+                    loss_mask=loss_mask,
+                    coeff=1.0,
+                    use_fused=True,
+                )
+                mtp_offsets = mtp_res["per_offset_loss"]
         logits = out["logits"] if isinstance(out, dict) else out
         ce_out = self._ce(logits, labels, loss_mask=loss_mask)
         valid = (labels != self.ignore_index).float()
@@ -62,24 +80,6 @@ class Validator:
         n_tok = float(valid.sum().item())
         nll = float(ce_out["per_token_loss"].sum().item())
         main_loss_val = float(ce_out["loss"].item())
-        mtp_offsets: dict[int, Tensor] | None = None
-        if (
-            isinstance(out, dict)
-            and out.get("mtp_hidden_states") is not None
-            and hasattr(model, "lm_head")
-        ):
-            lm_head = model.lm_head
-            raw_w = getattr(lm_head, "weight", None)
-            assert isinstance(raw_w, Tensor)
-            mtp_res = self._fused_mtp(
-                out["mtp_hidden_states"],
-                raw_w,
-                labels,
-                loss_mask=loss_mask,
-                coeff=1.0,
-                use_fused=True,
-            )
-            mtp_offsets = mtp_res["per_offset_loss"]
         step_out: dict[str, Any] = {
             "loss": main_loss_val, "main_loss": main_loss_val, "total_nll": nll,
             "num_tokens": n_tok, "num_bytes": batch.get("num_bytes"), "logits": logits,
@@ -165,4 +165,16 @@ class Validator:
                 combined[f"val/k{k}/{suffix}"] = val
             if k == default_k:
                 combined.update(res)
+        if (
+            max_loops >= 2
+            and "val/k1/loss" in combined
+            and f"val/k{max_loops}/loss" in combined
+        ):
+            combined["val/loop_gain/k1_minus_kmax_loss"] = (
+                combined["val/k1/loss"] - combined[f"val/k{max_loops}/loss"]
+            )
+            if "val/k1/perplexity" in combined and f"val/k{max_loops}/perplexity" in combined:
+                combined["val/loop_gain/kmax_over_k1_ppl"] = combined[
+                    f"val/k{max_loops}/perplexity"
+                ] / max(combined["val/k1/perplexity"], 1e-12)
         return combined

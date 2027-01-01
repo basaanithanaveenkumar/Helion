@@ -21,6 +21,7 @@ from helion.core.errors.gradient_flow_error import GradientFlowError
 from helion.core.registry import MODELS
 from helion.data.loaders.pretrain_loader import PretrainLoader
 from helion.logging_utils.metric_suite import MetricSuite
+from helion.training.checkpointing.partial_checkpoint_loader import PartialCheckpointLoader
 from helion.training.engine.train_config import TrainConfig
 from helion.training.engine.trainer import Trainer
 
@@ -293,3 +294,74 @@ def test_trainer_wsd_cooldown_triggers_on_remaining_tokens_and_resumes(tmp_path:
     resumed._maybe_trigger_cooldown(step=13)
     assert resumed.scheduler.cooldown_start == 10
     assert resumed._cooldown_started is True
+
+
+def test_trainer_infers_domain_names_from_val_loader_when_train_has_none(tmp_path: Path) -> None:
+    """Spec 2.11: Trainer.__init__ falls back to val_loader manifest when train_loader has none."""
+
+    class _RollingDatasetStub:
+        manifest = None
+
+    class _RollingLoaderStub:
+        dataset = _RollingDatasetStub()
+
+    class _ValDatasetStub:
+        manifest = {"domain_map": {"english": 0, "code": 1, "math": 2}}
+
+    class _ValLoaderStub:
+        dataset = _ValDatasetStub()
+
+    cfg = TrainConfig(precision="fp32", max_steps=1, output_dir=str(tmp_path / "domain_out"))
+    trainer = Trainer(
+        config=cfg,
+        model=_build_tiny_lm(),
+        train_loader=_RollingLoaderStub(),  # type: ignore[arg-type]
+        val_loader=_ValLoaderStub(),  # type: ignore[arg-type]
+        device="cpu",
+    )
+    expected = {0: "english", 1: "code", 2: "math"}
+    assert trainer.domain_names == expected
+    assert trainer.step_runner.domain_names == expected
+
+
+def test_trainer_init_from_checkpoint_passes_cpu_map_location(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec 2.11: Trainer._init_from_checkpoint loads weights with map_location='cpu'."""
+
+    class _LoaderStub:
+        dataset = None
+
+    captured: dict[str, Any] = {}
+
+    def _spy_load_from_file(
+        model: nn.Module, path: str | Path, map_location: str = "cpu"
+    ) -> dict[str, list[str]]:
+        captured["model"] = model
+        captured["path"] = path
+        captured["map_location"] = map_location
+        return {
+            "matched": sorted(model.state_dict().keys()),
+            "missing": [],
+            "shape_mismatch": [],
+            "unexpected": [],
+        }
+
+    monkeypatch.setattr(
+        PartialCheckpointLoader, "load_from_file", staticmethod(_spy_load_from_file)
+    )
+    cfg = TrainConfig(precision="fp32", max_steps=1, output_dir=str(tmp_path / "init_cpu_out"))
+    trainer = Trainer(
+        config=cfg,
+        model=nn.Linear(4, 4),
+        train_loader=_LoaderStub(),  # type: ignore[arg-type]
+        device="cpu",
+    )
+    ckpt_path = tmp_path / "seed.pt"
+    trainer._init_from_checkpoint(ckpt_path)
+
+    assert captured["model"] is trainer.model
+    assert captured["path"] == ckpt_path
+    assert captured["map_location"] == "cpu"
+    assert trainer._checkpoint_load_summary is not None
+    assert trainer._checkpoint_load_summary["mode"] == "init_from"

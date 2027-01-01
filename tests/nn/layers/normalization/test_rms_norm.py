@@ -72,3 +72,28 @@ def test_invalid_init_args_raise_value_error(dim: int, eps: float) -> None:
     """Spec §5 (M3 RMSNorm): non-positive dim or eps raises ValueError."""
     with pytest.raises(ValueError):
         RMSNorm(dim=dim, eps=eps)
+
+
+def test_bf16_input_with_fp32_weight_preserves_bf16_dtype_and_matches_fp32_reference() -> None:
+    """Spec 2.11: bf16 input with fp32 weight returns bf16 (not fp32) matching fp32-scaled ref."""
+    torch.manual_seed(404)
+    norm = RMSNorm(dim=16, eps=1e-6)
+    assert norm.weight.dtype == torch.float32
+    with torch.no_grad():
+        norm.weight.copy_(torch.linspace(0.5, 2.0, 16, dtype=torch.float32))
+
+    tokens = torch.randn(2, 5, 16, dtype=torch.bfloat16, requires_grad=True)
+    out = norm(tokens)
+    assert out.shape == (2, 5, 16)
+    assert out.dtype == torch.bfloat16
+
+    x_fp32 = tokens.detach().float()
+    inv_rms = torch.rsqrt(x_fp32.pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+    expected = ((x_fp32 * inv_rms) * norm.weight.detach().float()).to(torch.bfloat16)
+    torch.testing.assert_close(out.detach(), expected, atol=0.0, rtol=0.0)
+
+    out.float().pow(2).sum().backward()
+    assert tokens.grad is not None and tokens.grad.dtype == torch.bfloat16
+    assert torch.isfinite(tokens.grad).all()
+    assert norm.weight.grad is not None and norm.weight.grad.dtype == torch.float32
+    assert torch.isfinite(norm.weight.grad).all()

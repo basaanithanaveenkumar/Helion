@@ -662,3 +662,26 @@ def test_7b_dense_looped_rtx6000_loop_depth_loss_weight_block() -> None:
     assert ldw.max_bonus == pytest.approx(0.80)
     assert ldw.normalize_across_step is False
     assert ldw.scale_aux_losses is False
+
+
+def test_train_config_rejects_seq_len_one_when_mtp_enabled() -> None:
+    """Spec 2.12: seq_len=1 is rejected with mtp enabled, allowed at seq_len=2 or without mtp."""
+    from helion.training.engine.deepseek_mtp_config import DeepSeekMtpConfig
+
+    mtp_cfg = DeepSeekMtpConfig(variant="elr_looped_moe")
+    with pytest.raises((ValidationError, ConfigSchemaError), match="seq_len must be >= 2"):
+        TrainConfig(seq_len=1, mtp=mtp_cfg)
+
+    cfg_mtp_ok = TrainConfig(seq_len=2, mtp=mtp_cfg)
+    assert cfg_mtp_ok.seq_len == 2
+
+    cfg_no_mtp_ok = TrainConfig(seq_len=1, mtp=None)
+    assert cfg_no_mtp_ok.seq_len == 1
+
+
+def test_wsd_pretrain_mix_interleave_unit_tokens_is_8193() -> None:
+    """Spec 2.12: wsd_pretrain.yaml aligns interleave_unit_tokens to 8193 (seq_len + 1)."""
+    import yaml
+
+    raw = yaml.safe_load(Path("configs/data/mixes/wsd_pretrain.yaml").read_text(encoding="utf-8"))
+    assert raw["interleave_unit_tokens"] == 8193

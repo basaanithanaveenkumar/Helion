@@ -176,3 +176,102 @@ def test_elr_mode_gradient_flow_to_conditioning_sublayers() -> None:
         for adapter_name in ("down", "up"):
             grad = getattr(cond_mod, adapter_name).weight.grad
             assert grad is not None and grad.abs().sum().item() > 0.0, adapter_name
+
+
+def test_moe_mode_uses_deepseek_moe_tracks_aux_and_load_and_works_with_elr() -> None:
+    """Spec 2.2: use_moe=True uses DeepSeekMoE, populates load/aux, returns (B,T,D), ELR ok."""
+    from helion.nn.blocks.moe.deepseek_moe import DeepSeekMoE
+
+    torch.manual_seed(31)
+    layer = DeepSeekMtpLayer(
+        model_dim=32,
+        num_heads=4,
+        num_kv_heads=2,
+        ffn_hidden_dim=64,
+        max_seq_len=64,
+        flash_attention="off",
+        use_elr_cond=True,
+        d_cond=16,
+        low_rank=8,
+        use_moe=True,
+        num_routed_experts=8,
+        num_shared_experts=1,
+        top_k=2,
+        expert_hidden_dim=32,
+        moe_max_loops=5,
+    )
+    assert isinstance(layer.ffn, DeepSeekMoE)
+    assert layer.last_expert_load is None
+    assert layer.last_seq_aux_loss is None
+
+    tokens = torch.randn(2, 6, 32, requires_grad=True)
+    cond = torch.randn(1, 1, 16)
+    out = layer(tokens, cond=cond)
+    assert isinstance(out, torch.Tensor)
+    assert out.shape == (2, 6, 32)
+    assert layer.last_expert_load is not None
+    assert layer.last_expert_load.shape == (8,)
+    assert not layer.last_expert_load.requires_grad
+    assert layer.last_seq_aux_loss is not None
+    assert layer.last_seq_aux_loss.ndim == 0
+    (out.sum() + layer.last_seq_aux_loss).backward()
+    assert tokens.grad is not None and tokens.grad.abs().sum().item() > 0.0
+
+
+@pytest.mark.parametrize(
+    ("bad_kwarg", "bad_value"),
+    [
+        ("num_routed_experts", 0),
+        ("num_routed_experts", True),
+        ("num_shared_experts", -1),
+        ("num_shared_experts", False),
+        ("top_k", 0),
+        ("top_k", 9),
+        ("top_k", True),
+        ("expert_hidden_dim", 0),
+        ("expert_hidden_dim", False),
+        ("moe_max_loops", 0),
+        ("moe_max_loops", True),
+    ],
+)
+def test_moe_init_rejects_invalid_and_bool_args(bad_kwarg: str, bad_value: object) -> None:
+    """Spec 2.2: use_moe=True rejects invalid or bool MoE hyperparameters."""
+    kwargs: dict[str, object] = {
+        "model_dim": 32,
+        "num_heads": 4,
+        "num_kv_heads": 2,
+        "ffn_hidden_dim": 64,
+        "max_seq_len": 64,
+        "flash_attention": "off",
+        "use_moe": True,
+        "num_routed_experts": 8,
+        "num_shared_experts": 1,
+        "top_k": 2,
+        "expert_hidden_dim": 32,
+        "moe_max_loops": 5,
+    }
+    kwargs[bad_kwarg] = bad_value
+    with pytest.raises(ValueError):
+        DeepSeekMtpLayer(**kwargs)  # type: ignore[arg-type]
+
+
+def test_use_moe_false_preserves_dense_parity() -> None:
+    """Spec 2.2: use_moe=False leaves last_expert_load/last_seq_aux_loss None and matches dense."""
+    a = _make_layer(use_elr_cond=False)
+    torch.manual_seed(5)
+    b = DeepSeekMtpLayer(
+        model_dim=32,
+        num_heads=4,
+        num_kv_heads=2,
+        ffn_hidden_dim=64,
+        max_seq_len=64,
+        flash_attention="off",
+        use_elr_cond=False,
+        d_cond=16,
+        low_rank=8,
+        use_moe=False,
+    )
+    tokens = torch.randn(2, 6, 32)
+    torch.testing.assert_close(a(tokens), b(tokens), atol=0.0, rtol=0.0)
+    assert b.last_expert_load is None
+    assert b.last_seq_aux_loss is None

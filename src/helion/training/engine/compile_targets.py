@@ -56,9 +56,11 @@ class CompileTargets:
         # Leaves of one class share a code object; window size / train-eval adds a few variants.
         cfg = torch._dynamo.config
         cfg.recompile_limit = max(int(cfg.recompile_limit), _MIN_RECOMPILE_LIMIT)
-        for _, mod in leaves:
+        for fqn, mod in leaves:
             if isinstance(mod, LoopConditionedSublayer):
                 mod.compile_modulation()
+            elif ".routed_experts." in f".{fqn}.":
+                mod.compile(dynamic=True)
             else:
                 mod.compile()
         counts: dict[str, int] = {}

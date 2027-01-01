@@ -209,3 +209,153 @@ def test_unrelated_type_error_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) 
     ds = HfTextDataset(name="fake_err", hf_repo="org/fake", license="mit", policy=policy)
     with pytest.raises(TypeError, match="unexpected keyword argument"):
         list(ds)
+
+
+def test_iter_uses_parquet_shard_skipper_and_tracks_rows_consumed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fast-resume: __iter__ calls ParquetShardSkipper, streams remaining shards, tracks rows."""
+    import sys
+    import types
+
+    from helion.data.datasets.parquet_shard_skipper import ParquetShardSkipper
+
+    resolve_calls: list[dict[str, object]] = []
+
+    def _fake_resolve(
+        hf_repo: str,
+        skip_rows: int,
+        *,
+        subset: str | None = None,
+        data_dir: str | None = None,
+        data_files: str | list[str] | None = None,
+        split: str = "train",
+    ) -> tuple[list[str], int, int, int]:
+        resolve_calls.append(
+            {
+                "hf_repo": hf_repo,
+                "skip_rows": skip_rows,
+                "subset": subset,
+                "data_dir": data_dir,
+                "data_files": data_files,
+                "split": split,
+            }
+        )
+        return (["hf://datasets/org/pq/train-00002.parquet"], 2, 2, 100)
+
+    load_calls: list[tuple[object, dict[str, object]]] = []
+
+    def _fake_load_dataset(source: object, **kwargs: object) -> list[dict[str, str]]:
+        load_calls.append((source, dict(kwargs)))
+        return [{"text": f"doc_{i}"} for i in range(4)]
+
+    fake_ds_mod = types.ModuleType("datasets")
+    fake_ds_mod.load_dataset = _fake_load_dataset  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "datasets", fake_ds_mod)
+    monkeypatch.setattr(ParquetShardSkipper, "resolve", staticmethod(_fake_resolve))
+
+    policy = LicensePolicy.from_yaml(POLICY_YAML)
+    ds = HfTextDataset(
+        name="pq_fast",
+        hf_repo="org/pq",
+        license="mit",
+        subset="sub_a",
+        split="train",
+        policy=policy,
+        skip_rows=102,
+    )
+    rows = list(ds)
+    assert resolve_calls == [
+        {
+            "hf_repo": "org/pq",
+            "skip_rows": 102,
+            "subset": "sub_a",
+            "data_dir": None,
+            "data_files": None,
+            "split": "train",
+        }
+    ]
+    assert load_calls == [
+        (
+            "parquet",
+            {
+                "data_files": ["hf://datasets/org/pq/train-00002.parquet"],
+                "split": "train",
+                "streaming": True,
+            },
+        )
+    ]
+    assert [r["text"] for r in rows] == ["doc_2", "doc_3"]
+    assert ds.rows_consumed == 104
+
+    # When all shards are skipped (rem_files == []), __iter__ exits without calling load_dataset.
+    load_calls.clear()
+    monkeypatch.setattr(
+        ParquetShardSkipper,
+        "resolve",
+        staticmethod(lambda *_a, **_kw: ([], 0, 3, 150)),
+    )
+    ds_done = HfTextDataset(
+        name="pq_done", hf_repo="org/pq", license="mit", policy=policy, skip_rows=200
+    )
+    assert list(ds_done) == []
+    assert load_calls == []
+    assert ds_done.rows_consumed == 150
+
+
+def test_jsonl_fallback_fast_skips_json_objects_without_calling_json_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fast-resume: _iter_jsonl_fallback skips {...} lines before skip_rows without json.loads."""
+    import gzip
+    import io
+    import json
+    import sys
+    import types
+
+    import helion.data.datasets.hf_text_dataset as hf_ds_mod
+
+    payload = (
+        "\n".join(json.dumps({"text": f"row_{i}"}) for i in range(5)) + "\n"
+    ).encode("utf-8")
+    gz_bytes = gzip.compress(payload)
+
+    class _FakeFs:
+        def glob(self, pattern: str) -> list[str]:
+            del pattern
+            return ["datasets/org/fake/shard-0000.jsonl.gz"]
+
+        def open(self, path: str, mode: str = "rb") -> io.BytesIO:
+            del path, mode
+            return io.BytesIO(gz_bytes)
+
+    fake_hub_mod = types.ModuleType("huggingface_hub")
+    fake_hub_mod.HfFileSystem = _FakeFs  # type: ignore[attr-defined]
+    fake_ds_mod = types.ModuleType("datasets")
+    fake_ds_mod.load_dataset = lambda *_a, **_kw: iter(())  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub_mod)
+    monkeypatch.setitem(sys.modules, "datasets", fake_ds_mod)
+
+    loads_calls = 0
+    real_loads = json.loads
+
+    def _spy_loads(raw: bytes | str, *args: object, **kwargs: object) -> object:
+        nonlocal loads_calls
+        loads_calls += 1
+        return real_loads(raw, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(hf_ds_mod.json, "loads", _spy_loads)
+
+    policy = LicensePolicy.from_yaml(POLICY_YAML)
+    ds = HfTextDataset(
+        name="jsonl_skip",
+        hf_repo="org/fake",
+        license="mit",
+        filters={"shard_globs": ["*.jsonl.gz"]},
+        policy=policy,
+        skip_rows=3,
+    )
+    rows = list(ds)
+    assert [r["text"] for r in rows] == ["row_3", "row_4"]
+    assert loads_calls == 2
+    assert ds.rows_consumed == 5

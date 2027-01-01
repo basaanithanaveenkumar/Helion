@@ -9,6 +9,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import yaml
 from loguru import logger
 from torch import Tensor
 
@@ -25,6 +26,7 @@ from helion.training.checkpointing.checkpoint_manager import CheckpointManager
 from helion.training.checkpointing.dataloader_state_store import DataloaderStateStore
 from helion.training.checkpointing.partial_checkpoint_loader import PartialCheckpointLoader
 from helion.training.checkpointing.rng_state import RngState
+from helion.training.checkpointing.stage_init_loader import StageInitLoader
 from helion.training.engine.fp8_diagnostics import Fp8Diagnostics
 from helion.training.engine.hf_run_syncer import HfRunSyncer
 from helion.training.engine.histogram_watcher import HistogramWatcher
@@ -98,7 +100,11 @@ class Trainer:
             if config.use_compile and not config.torch_titan_fp8.regional_compile:
                 ModelPreparer._apply_compile(self.model)
         self.train_loader, self.val_loader = train_loader, val_loader
-        self.domain_names = domain_names or self._infer_domain_names(train_loader)
+        self.domain_names = (
+            domain_names
+            or self._infer_domain_names(train_loader)
+            or (self._infer_domain_names(val_loader) if val_loader is not None else {})
+        )
         self.total_steps = self._resolve_total_steps(config, train_loader)
         self._stop_on_stream_eof = config.num_epochs is not None and not hasattr(
             train_loader, "__len__"
@@ -117,6 +123,7 @@ class Trainer:
             else None
         )
         self.new_param_warmup: NewParamWarmupScheduler | None = None
+        self._checkpoint_load_summary: dict[str, Any] | None = None
         n_params = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
         self.histogram_watcher: HistogramWatcher | None = (
             HistogramWatcher(self.model, every_n_steps=config.histogram_every_steps)
@@ -185,8 +192,9 @@ class Trainer:
     def _init_from_checkpoint(self, init_path: str | Path) -> None:
         """Partially load matching weights from ``init_path`` and arm new-param warmup."""
         report = PartialCheckpointLoader.load_from_file(
-            self.model, init_path, map_location=str(self.device)
+            self.model, init_path, map_location="cpu"
         )
+        self._checkpoint_load_summary = {"mode": "init_from", "path": str(init_path), **report}
         unmatched = PartialCheckpointLoader.unmatched_parameter_names(self.model, report)
         if unmatched and self.config.new_param_warmup_steps > 0:
             self.new_param_warmup = NewParamWarmupScheduler(
@@ -203,33 +211,92 @@ class Trainer:
                 "(training all parameters immediately).",
                 len(unmatched),
             )
+        if self.config.init_restore_loader:
+            rebased = bool(getattr(self.train_loader, "_helion_rebased_fresh_cache", False))
+            StageInitLoader.restore_loader(
+                self.train_loader, init_path, rebased_fresh_cache=rebased
+            )
+
+    def _restore_new_param_warmup(self, ckpt: dict[str, Any]) -> None:
+        """Restore or override saved new-param warmup state based on current config."""
+        if "new_param_warmup" not in ckpt:
+            return
+        if self.config.new_param_warmup_steps > 0:
+            self.new_param_warmup = NewParamWarmupScheduler(self.model, [], 0)
+            self.new_param_warmup.load_state_dict(ckpt["new_param_warmup"])
+            self.new_param_warmup.warmup_steps = int(self.config.new_param_warmup_steps)
+            return
+        self.new_param_warmup = None
+        for param in self.model.parameters():
+            param.requires_grad = True
+        logger.info(
+            "Config new_param_warmup_steps=0 overrides saved warmup state; "
+            "training all model parameters immediately."
+        )
+
+    @staticmethod
+    def _infer_saved_batch_size(resume_path: str | Path) -> int | None:
+        """Infer saved ``batch_size`` from sibling ``resolved_config.yaml`` or ``full_config.yaml``."""  # noqa: E501
+        ckpt_dir = Path(resume_path).parent
+        candidates = (
+            (ckpt_dir / "resolved_config.yaml", False),
+            (ckpt_dir / "full_config.yaml", True),
+        )
+        for cfg_path, nested in candidates:
+            if not cfg_path.is_file():
+                continue
+            try:
+                raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, yaml.YAMLError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            section = raw.get("training") if nested else raw
+            if not isinstance(section, dict):
+                continue
+            bs = section.get("batch_size")
+            if isinstance(bs, int) and not isinstance(bs, bool) and bs >= 1:
+                return int(bs)
+        return None
 
     def _restore(self, resume_path: str | Path) -> int:
-        ckpt = self.ckpt_manager.load(resume_path, map_location=str(self.device))
+        ckpt = self.ckpt_manager.load(resume_path, map_location="cpu")
         self.model.load_state_dict(ckpt["model"])
         self.optimizer.load_state_dict(ckpt["optimizer"])
         if "scheduler" in ckpt:
             self.scheduler.load_state_dict(ckpt["scheduler"])
         ckpt_step = int(ckpt.get("step", 0))
         sidecar = self.dataloader_state_store.load()
-        if sidecar is not None and int(sidecar.get("latest_step", -1)) == ckpt_step:
-            self.train_loader.load_state_dict(
-                self.dataloader_state_store.to_loader_state(sidecar)
-            )
-            logger.info(
-                "Restored dataloader state from sidecar '{}' (latest_step={}, loader_step={}).",
-                self.dataloader_state_store.path,
-                ckpt_step,
-                sidecar.get("loader_step", 0),
-            )
-        elif "loader" in ckpt:
-            self.train_loader.load_state_dict(ckpt["loader"])
+        use_sidecar = sidecar is not None and int(sidecar.get("latest_step", -1)) == ckpt_step
+        loader_state = (
+            dict(self.dataloader_state_store.to_loader_state(sidecar))
+            if use_sidecar and sidecar is not None
+            else (dict(ckpt["loader"]) if "loader" in ckpt else None)
+        )
+        if loader_state is not None:
+            rebased = bool(getattr(self.train_loader, "_helion_rebased_fresh_cache", False))
+            if rebased:
+                loader_state["step"] = 0
+                logger.info("Rebased resumed loader cursor to step=0 for freshly seeded rolling cache.")  # noqa: E501
+            elif "batch_size" not in loader_state and "token_cursor" not in loader_state:
+                if (saved_bs := self._infer_saved_batch_size(resume_path)) is not None:
+                    loader_state["batch_size"] = saved_bs
+            self.train_loader.load_state_dict(loader_state)
+            if use_sidecar and sidecar is not None:
+                step_val = loader_state.get("step", sidecar.get("loader_step", 0))
+                logger.info(
+                    "Restored dataloader state from sidecar '{}' (latest_step={}, loader_step={}).",
+                    self.dataloader_state_store.path, ckpt_step, step_val,
+                )
         if self.progressive_scheduler is not None and "progressive_scheduler" in ckpt:
             self.progressive_scheduler.load_state_dict(ckpt["progressive_scheduler"])
-        if "new_param_warmup" in ckpt:
-            self.new_param_warmup = NewParamWarmupScheduler(self.model, [], 0)
-            self.new_param_warmup.load_state_dict(ckpt["new_param_warmup"])
+        self._restore_new_param_warmup(ckpt)
         RngState.restore(ckpt.get("rng"))
+        self._checkpoint_load_summary = {
+            "mode": "resume_from", "path": str(resume_path),
+            "matched": sorted(self.model.state_dict().keys()),
+            "missing": [], "shape_mismatch": [], "unexpected": [],
+        }
         return ckpt_step
 
     def _render_plots(
@@ -463,6 +530,8 @@ class Trainer:
             latest_tag=True,
         )
         ModelSummaryLogger.log_startup(self.model, self.config)
+        if self._checkpoint_load_summary is not None:
+            ModelSummaryLogger.log_checkpoint_match(self._checkpoint_load_summary)
         fp8_diag: Fp8Diagnostics | None = None
         if self.config.torch_titan_fp8.enabled:
             fp8_diag = Fp8Diagnostics(

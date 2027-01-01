@@ -20,17 +20,13 @@ class FullDatasetStreamer:
     """Streams 100% of every ``stages.stable`` dataset with a deterministic hash split."""
 
     def __init__(
-        self,
-        mix_path: str | Path = "configs/data/mixes/pretrain.yaml",
+        self, mix_path: str | Path = "configs/data/mixes/pretrain.yaml",
         datasets_dir: str | Path = "configs/data/datasets",
-        policy: LicensePolicy | None = None,
-        source_factory: SourceFactory | None = None,
+        policy: LicensePolicy | None = None, source_factory: SourceFactory | None = None,
     ) -> None:
         """Load mix metadata and validate ``stages.stable`` and ``held_out_fraction``."""
-        self.mix_path = Path(mix_path)
-        self.datasets_dir = Path(datasets_dir)
-        self.policy = policy
-        self._source_factory = source_factory
+        self.mix_path, self.datasets_dir = Path(mix_path), Path(datasets_dir)
+        self.policy, self._source_factory = policy, source_factory
         self.dataset_names, self.held_out_fraction = self._load_mix(self.mix_path)
 
     @staticmethod
@@ -58,43 +54,85 @@ class FullDatasetStreamer:
             return False
         if held_out_fraction >= 1.0:
             return True
-        digest = hashlib.blake2b(
-            f"{dataset_name}:{doc_index}".encode(), digest_size=8
-        ).digest()
-        bucket = int.from_bytes(digest, "big") / float(1 << 64)
-        return bucket < held_out_fraction
+        digest = hashlib.blake2b(f"{dataset_name}:{doc_index}".encode(), digest_size=8).digest()
+        return (int.from_bytes(digest, "big") / float(1 << 64)) < held_out_fraction
 
-    def _default_factory(self, dataset_name: str, dataset_yaml: Path) -> Iterable[dict[str, Any]]:
+    @staticmethod
+    def _has_yaml_filters(ds_yaml: Path) -> bool:
+        """Return True if dataset YAML declares non-empty ``filters`` or ``license_field``."""
+        if not ds_yaml.is_file():
+            return False
+        raw = yaml.safe_load(ds_yaml.read_text(encoding="utf-8"))
+        return isinstance(raw, dict) and bool(raw.get("filters") or raw.get("license_field"))
+
+    def _default_factory(
+        self, dataset_name: str, dataset_yaml: Path, skip_rows: int = 0
+    ) -> Iterable[dict[str, Any]]:
         """Instantiate an uncapped, license-checked ``HfTextDataset`` from YAML."""
         policy = self.policy if self.policy is not None else LicensePolicy.from_yaml()
-        return HfTextDataset.from_yaml(dataset_yaml, policy=policy, max_bytes=None)
+        return HfTextDataset.from_yaml(dataset_yaml, policy=policy, max_bytes=None, skip_rows=skip_rows)  # noqa: E501
 
-    def _iter_dataset_split(self, dataset_name: str, want_val: bool) -> Iterable[str]:
-        """Yield every text document in ``dataset_name`` belonging to the requested split."""
+    def _iter_dataset_split_from(
+        self, dataset_name: str, want_val: bool, *, skip_docs: int = 0,
+        raw_rows_ref: list[int] | None = None,
+    ) -> Iterable[str]:
+        """Yield split docs for ``dataset_name`` using raw HF row indices when available."""
         ds_yaml = self.datasets_dir / f"{dataset_name}.yaml"
-        factory = (
-            self._source_factory if self._source_factory is not None else self._default_factory
+        records, start_idx = (
+            (self._source_factory(dataset_name, ds_yaml), 0)
+            if self._source_factory is not None
+            else (self._default_factory(dataset_name, ds_yaml, skip_rows=skip_docs), skip_docs)
         )
-        records = factory(dataset_name, ds_yaml)
-        for doc_index, record in enumerate(records):
-            in_val = self.is_validation_doc(dataset_name, doc_index, self.held_out_fraction)
-            if in_val != want_val:
+        if raw_rows_ref is not None:
+            raw_rows_ref[0] = start_idx
+        has_raw = hasattr(records, "rows_consumed")
+        for doc_index, record in enumerate(records, start=start_idx):
+            if has_raw:
+                raw_consumed = int(records.rows_consumed)  # type: ignore[attr-defined]
+                raw_idx = raw_consumed - 1
+                if raw_rows_ref is not None:
+                    raw_rows_ref[0] = raw_consumed
+            else:
+                raw_idx = doc_index
+            if self.is_validation_doc(dataset_name, raw_idx, self.held_out_fraction) != want_val:
                 continue
             text = record.get("text")
             if isinstance(text, str) and text.strip():
                 yield text
 
+    def _iter_dataset_split(self, dataset_name: str, want_val: bool) -> Iterable[str]:
+        """Yield every text document in ``dataset_name`` belonging to the requested split."""
+        yield from self._iter_dataset_split_from(dataset_name, want_val, skip_docs=0)
+
     def build_sources(self, split: str = "train") -> list[Callable[[Path], Iterable[str]]]:
         """Return sequential ``RollingProducer`` source callbacks for ``train`` or ``val``."""
         if split not in ("train", "validation", "val"):
-            raise ValueError(
-                f"split must be 'train', 'validation', or 'val', got {split!r}."
-            )
+            raise ValueError(f"split must be 'train', 'validation', or 'val', got {split!r}.")
         want_val = split in ("validation", "val")
+        is_base = type(self)._iter_dataset_split is FullDatasetStreamer._iter_dataset_split
+        can_fast_skip = self._source_factory is None and is_base
         sources: list[Callable[[Path], Iterable[str]]] = []
         for name in self.dataset_names:
-            def _source(_temp_dir: Path, ds_name: str = name) -> Iterable[str]:
-                yield from self._iter_dataset_split(ds_name, want_val)
+            raw_rows_ref = [0]
+            has_filters = self._has_yaml_filters(self.datasets_dir / f"{name}.yaml")
 
+            def _source(
+                _temp_dir: Path, skip_docs: int = 0, ds_name: str = name,
+                ref: list[int] = raw_rows_ref,
+            ) -> Iterable[str]:
+                if is_base:
+                    yield from self._iter_dataset_split_from(
+                        ds_name, want_val, skip_docs=skip_docs if can_fast_skip else 0,
+                        raw_rows_ref=ref,
+                    )
+                else:
+                    yield from self._iter_dataset_split(ds_name, want_val)
+
+            def _get_raw_rows(ref: list[int] = raw_rows_ref) -> int:
+                return ref[0]
+
+            _source.supports_fast_skip = can_fast_skip  # type: ignore[attr-defined]
+            _source.get_raw_rows = _get_raw_rows  # type: ignore[attr-defined]
+            _source.has_filters = has_filters  # type: ignore[attr-defined]
             sources.append(_source)
         return sources
