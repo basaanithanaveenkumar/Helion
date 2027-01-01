@@ -1,0 +1,18 @@
+# Google Colab A100 (80 GB) launcher config for Helion 7B MTP ELR Looped MoE SFT (BF16).
+type: colab
+session_name: helion-7b-sft-a100
+gpu: A100
+tpu: null
+high_mem: true
+auth_mode: oauth2
+mount_drive: true
+drive_mount_path: /content/drive
+save_to_drive: true
+drive_output_dir: /content/drive/MyDrive/helion/outputs/sft
+remote_repo_dir: /content/Helion
+remote_output_dir: /content/Helion/outputs/runs/sft/helion_7b_mtp_elr_looped_moe_a100_bf16_sft
+local_output_dir: outputs/runs/sft
+recipe_config: configs/training/sft/helion_7b_mtp_elr_looped_moe_a100_bf16_sft.yaml
+download_on_complete: true
+stop_on_complete: true
+install_package: true

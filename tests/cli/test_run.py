@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import yaml
 
+import helion.cli.run
 import helion.data
 from helion.cli.run import main
 from helion.core.errors.node_error import NodeError
@@ -163,3 +164,43 @@ def test_cli_run_help_and_missing_file(tmp_path: Path) -> None:
     except (FileNotFoundError, NodeError, SystemExit) as exc:
         if isinstance(exc, SystemExit):
             assert exc.code != 0
+
+
+def test_run_dispatches_a100_sft_and_grpo_configs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: cli.run routes A100 GRPO configs to grpo_main and SFT configs to train_main."""
+    grpo_calls: list[list[str]] = []
+    train_calls: list[list[str]] = []
+
+    def _fake_grpo_main(argv: list[str] | None = None) -> int:
+        grpo_calls.append(list(argv or []))
+        return 0
+
+    def _fake_train_main(argv: list[str] | None = None) -> int:
+        train_calls.append(list(argv or []))
+        return 0
+
+    monkeypatch.setattr(helion.cli.run, "grpo_main", _fake_grpo_main)
+    monkeypatch.setattr(helion.cli.run, "train_main", _fake_train_main)
+
+    grpo_argv = [
+        "--config",
+        "configs/training/grpo/helion_7b_mtp_elr_looped_moe_a100_bf16_grpo.yaml",
+        "--max-steps",
+        "5",
+    ]
+    assert helion.cli.run.main(grpo_argv) == 0
+    assert grpo_calls == [grpo_argv]
+    assert train_calls == []
+
+    grpo_calls.clear()
+    train_calls.clear()
+
+    sft_argv = [
+        "--config",
+        "configs/training/sft/helion_7b_mtp_elr_looped_moe_a100_bf16_sft.yaml",
+        "--max-steps",
+        "5",
+    ]
+    assert helion.cli.run.main(sft_argv) == 0
+    assert train_calls == [sft_argv]
+    assert grpo_calls == []
