@@ -63,18 +63,27 @@ class MiLeLoss(nn.Module):
         self, logits_c: Tensor, y_c: Tensor, w_c: Tensor
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
         """Compute MiLe sum, CE sum, entropy sum, weight sum, and masked CE for one tile."""
+        # Step 1: compute log-probabilities and probabilities in fp32.
         logits_fp32 = logits_c.float()  # (C, V)
         log_probs = F.log_softmax(logits_fp32, dim=-1)  # (C, V)
         probs = log_probs.exp()  # (C, V)
-        # Zero out log_probs where probs == 0 so -inf masked logits never yield 0 * -inf = NaN.
-        safe_lp = torch.where(probs > 0, log_probs, log_probs.new_zeros(()))  # (C, V)
-        entropy = (-(probs * safe_lp).sum(dim=-1)).clamp_min(0.0)  # (C,)
+        # Step 2: compute token entropy; zero out log_probs where p == 0 to avoid 0 * -inf = NaN.
+        zero_scalar = log_probs.new_zeros(())  # ()
+        safe_lp = torch.where(probs > 0, log_probs, zero_scalar)  # (C, V)
+        entropy_terms = -(probs * safe_lp)  # (C, V)
+        entropy_sum = entropy_terms.sum(dim=-1)  # (C,)
+        entropy = entropy_sum.clamp_min(0.0)  # (C,)
+        # Step 3: turn entropy into difficulty weight (1 + H(p))^gamma.
         ent_for_w = entropy.detach() if self.detach_entropy else entropy  # (C,)
         weights = (1.0 + ent_for_w).pow(self.gamma)  # (C,)
+        # Step 4: gather target cross-entropy and mask out ignored positions.
         safe_y = y_c.clamp(min=0)  # (C,)
-        ce_raw = -log_probs.gather(dim=-1, index=safe_y.unsqueeze(-1)).squeeze(-1)  # (C,)
+        target_index = safe_y.unsqueeze(-1)  # (C, 1)
+        target_lp = log_probs.gather(dim=-1, index=target_index)  # (C, 1)
+        ce_raw = -target_lp.squeeze(-1)  # (C,)
         safe_ce = torch.where(w_c > 0, ce_raw, ce_raw.new_zeros(()))  # (C,)
         ce_masked = safe_ce * w_c  # (C,)
+        # Step 5: reduce tile sums.
         mile_sum = (weights * ce_masked).sum()  # ()
         ce_sum = ce_masked.sum()  # ()
         ent_sum = (entropy.detach() * w_c).sum()  # ()
@@ -97,8 +106,10 @@ class MiLeLoss(nn.Module):
             m_s, c_s, e_s, w_s, tok_c = self._tile_mile(
                 flat_logits[start:end], flat_y[start:end], flat_w[start:end]
             )
-            mile_total, ce_total = mile_total + m_s, ce_total + c_s  # ()
-            ent_total, w_total = ent_total + e_s, w_total + w_s  # ()
+            mile_total = mile_total + m_s  # ()
+            ce_total = ce_total + c_s  # ()
+            ent_total = ent_total + e_s  # ()
+            w_total = w_total + w_s  # ()
             tok_chunks.append(tok_c)  # (C,)
         return mile_total, ce_total, ent_total, w_total, tok_chunks
 

@@ -36,23 +36,35 @@ class DepthDistillLoss(nn.Module):
         self.chunk_size = int(chunk_size)
 
     def _chunked_kl(self, student_logits: Tensor, teacher_logits: Tensor) -> Tensor:
+        """Compute temperature-scaled KL divergence per token in fp32 tiles."""
+        # Step 1: flatten batch/sequence dimensions and detach teacher logits.
         batch_size, seq_len, vocab_size = student_logits.shape
-        flat_s = student_logits.reshape(-1, vocab_size)  # (B * T, V)
-        flat_t = teacher_logits.detach().reshape(-1, vocab_size)  # (B * T, V)
-        inv_temp, temp_sq = 1.0 / self.temperature, self.temperature ** 2
+        flat_s = student_logits.reshape(-1, vocab_size)  # (N, V)
+        flat_t = teacher_logits.detach().reshape(-1, vocab_size)  # (N, V)
+        inv_temp = 1.0 / self.temperature  # scalar scale
+        temp_sq = self.temperature ** 2  # gradient rescaling factor T^2
         total = flat_s.size(0)
+        # Step 2: compute KL in chunks when sequence exceeds chunk_size.
         if self.chunk_size > 0 and total > self.chunk_size:
-            chunks = []
+            chunks: list[Tensor] = []
             for start in range(0, total, self.chunk_size):
-                s_lp = F.log_softmax(flat_s[start : start + self.chunk_size].float() * inv_temp, -1)
-                t_p = F.softmax(flat_t[start : start + self.chunk_size].float() * inv_temp, -1)
-                chunks.append(F.kl_div(s_lp, t_p, reduction="none").sum(dim=-1) * temp_sq)
+                end = start + self.chunk_size
+                s_scaled = flat_s[start:end].float() * inv_temp  # (C, V)
+                t_scaled = flat_t[start:end].float() * inv_temp  # (C, V)
+                s_log_probs = F.log_softmax(s_scaled, dim=-1)  # (C, V)
+                t_probs = F.softmax(t_scaled, dim=-1)  # (C, V)
+                kl_vocab = F.kl_div(s_log_probs, t_probs, reduction="none")  # (C, V)
+                kl_tok = kl_vocab.sum(dim=-1) * temp_sq  # (C,)
+                chunks.append(kl_tok)  # (C,)
             return torch.cat(chunks, dim=0).view(batch_size, seq_len)  # (B, T)
-        s_lp = F.log_softmax(flat_s.float() * inv_temp, dim=-1)  # (B * T, V)
-        t_p = F.softmax(flat_t.float() * inv_temp, dim=-1)  # (B * T, V)
-        return (F.kl_div(s_lp, t_p, reduction="none").sum(dim=-1) * temp_sq).view(
-            batch_size, seq_len
-        )  # (B, T)
+        # Step 3: single-pass path when all tokens fit in one chunk.
+        s_scaled = flat_s.float() * inv_temp  # (N, V)
+        t_scaled = flat_t.float() * inv_temp  # (N, V)
+        s_log_probs = F.log_softmax(s_scaled, dim=-1)  # (N, V)
+        t_probs = F.softmax(t_scaled, dim=-1)  # (N, V)
+        kl_vocab = F.kl_div(s_log_probs, t_probs, reduction="none")  # (N, V)
+        kl_tok = kl_vocab.sum(dim=-1) * temp_sq  # (N,)
+        return kl_tok.view(batch_size, seq_len)  # (B, T)
 
     def forward(
         self,
