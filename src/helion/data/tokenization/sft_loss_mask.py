@@ -44,12 +44,13 @@ class SftLossMask:
                 labels.extend(chunk_ids)
             segment = match.group(0)
             if segment.startswith("<tool_response>"):
-                inner = segment[len("<tool_response>") : -len("</tool_response>")]
-                block_ids = (
-                    [self.tokenizer.encode_special("<tool_response>")]
-                    + self.tokenizer.encode(inner, allow_special=False)
-                    + [self.tokenizer.encode_special("</tool_response>")]
-                )
+                start_idx = len("<tool_response>")
+                end_idx = -len("</tool_response>")
+                inner = segment[start_idx:end_idx]
+                open_tag_id = self.tokenizer.encode_special("<tool_response>")
+                close_tag_id = self.tokenizer.encode_special("</tool_response>")
+                inner_ids = self.tokenizer.encode(inner, allow_special=False)
+                block_ids = [open_tag_id] + inner_ids + [close_tag_id]
                 ids.extend(block_ids)
                 labels.extend([self.IGNORE_INDEX] * len(block_ids))
             else:
@@ -69,16 +70,17 @@ class SftLossMask:
         im_end = self.tokenizer.encode_special("<|im_end|>")
         header_ids = [im_start] + self.tokenizer.encode(f"{role}\n", allow_special=False)
         if role == "tool":
-            inner = (
-                content[len("<tool_response>") : -len("</tool_response>")]
-                if content.startswith("<tool_response>") and content.endswith("</tool_response>")
-                else content
+            is_pre_wrapped = (
+                content.startswith("<tool_response>") and content.endswith("</tool_response>")
             )
-            body_ids = (
-                [self.tokenizer.encode_special("<tool_response>")]
-                + self.tokenizer.encode(inner, allow_special=False)
-                + [self.tokenizer.encode_special("</tool_response>")]
-            )
+            if is_pre_wrapped:
+                inner = content[len("<tool_response>") : -len("</tool_response>")]
+            else:
+                inner = content
+            open_tag_id = self.tokenizer.encode_special("<tool_response>")
+            close_tag_id = self.tokenizer.encode_special("</tool_response>")
+            inner_ids = self.tokenizer.encode(inner, allow_special=False)
+            body_ids = [open_tag_id] + inner_ids + [close_tag_id]
         else:
             body_ids = self.tokenizer.encode(content, allow_special=False)
         tail_ids = [im_end] + self.tokenizer.encode("\n", allow_special=False)
@@ -107,6 +109,7 @@ class SftLossMask:
         max_length: int | None = None,
     ) -> dict[str, list[int]]:
         """Return ``{"input_ids": [...], "labels": [...]}`` with exact SFT loss masking."""
+        # Step 1: locate the last user turn (or assistant turn) to strip prior <think> blocks.
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         last_asst = max(
             (i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1
@@ -117,8 +120,10 @@ class SftLossMask:
         nl_ids = self.tokenizer.encode("\n", allow_special=False)
         input_ids: list[int] = []
         labels: list[int] = []
+        # Step 2: encode each turn, masking non-assistant turns and assistant headers/newlines.
         for idx, msg in enumerate(messages):
-            role, content = str(msg["role"]), str(msg["content"])
+            role = str(msg["role"])
+            content = str(msg["content"])
             if role != "assistant":
                 t_ids, t_lbls = self._encode_masked_turn(role, content)
                 input_ids.extend(t_ids)
@@ -126,9 +131,12 @@ class SftLossMask:
                 continue
             if self.strip_prior_thinking and idx < strip_before:
                 content = _THINK_BLOCK_RE.sub("", content)
-            hdr = [im_start] + self.tokenizer.encode("assistant\n", allow_special=False)
+            hdr_text_ids = self.tokenizer.encode("assistant\n", allow_special=False)
+            hdr = [im_start] + hdr_text_ids
             body_ids, body_lbls = self._encode_assistant_body(content)
-            input_ids.extend(hdr + body_ids + [im_end] + nl_ids)
+            turn_ids = hdr + body_ids + [im_end] + nl_ids
             ign = self.IGNORE_INDEX
-            labels.extend([ign] * len(hdr) + body_lbls + [im_end] + [ign] * len(nl_ids))
+            turn_labels = [ign] * len(hdr) + body_lbls + [im_end] + [ign] * len(nl_ids)
+            input_ids.extend(turn_ids)
+            labels.extend(turn_labels)
         return self._pad_or_truncate(input_ids, labels, max_length)

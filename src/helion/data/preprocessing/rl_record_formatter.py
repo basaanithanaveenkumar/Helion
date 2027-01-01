@@ -51,17 +51,25 @@ class RlRecordFormatter:
 
     @staticmethod
     def _parse_rate(raw: Any, key: str) -> float:
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):  # noqa: E501
+        is_numeric = not isinstance(raw, bool) and isinstance(raw, (int, float))
+        if not is_numeric:
             raise ConfigSchemaError(f"{key} must be finite numeric in [0, 1], got {raw!r}.")
-        if not 0.0 <= (val := float(raw)) <= 1.0:
+        val = float(raw)
+        if not math.isfinite(val):
+            raise ConfigSchemaError(f"{key} must be finite numeric in [0, 1], got {raw!r}.")
+        if not 0.0 <= val <= 1.0:
             raise ConfigSchemaError(f"{key} must be finite in [0, 1], got {raw!r}.")
         return val
 
     def _parse_band(self, flt: dict[str, Any]) -> tuple[float | None, float | None]:
         if "min_solve_rate" not in flt and "max_solve_rate" not in flt:
             return None, None
-        lo = self._parse_rate(flt["min_solve_rate"], "min_solve_rate") if "min_solve_rate" in flt else 0.0  # noqa: E501
-        hi = self._parse_rate(flt["max_solve_rate"], "max_solve_rate") if "max_solve_rate" in flt else 1.0  # noqa: E501
+        lo = 0.0
+        if "min_solve_rate" in flt:
+            lo = self._parse_rate(flt["min_solve_rate"], "min_solve_rate")
+        hi = 1.0
+        if "max_solve_rate" in flt:
+            hi = self._parse_rate(flt["max_solve_rate"], "max_solve_rate")
         if lo > hi:
             raise ConfigSchemaError(f"min_solve_rate ({lo}) > max_solve_rate ({hi}).")
         return lo, hi
@@ -76,21 +84,27 @@ class RlRecordFormatter:
 
     @staticmethod
     def _parse_model_fields(flt: dict[str, Any]) -> tuple[str, ...]:
-        if (raw := flt.get("model_fields")) is None:
+        raw = flt.get("model_fields")
+        if raw is None:
             return ("model",)
-        if not isinstance(raw, (list, tuple)) or not raw or not all(isinstance(x, str) and x.strip() for x in raw):  # noqa: E501
+        is_seq = isinstance(raw, (list, tuple)) and bool(raw)
+        all_valid = is_seq and all(isinstance(x, str) and x.strip() for x in raw)
+        if not all_valid:
             raise ConfigSchemaError("model_fields must be a non-empty list of strings.")
         return tuple(x.strip() for x in raw)
 
     @staticmethod
-    def _build_license_filter(lic_field: str | None, flt: dict[str, Any], policy: LicensePolicy | None) -> LicenseFilter | None:  # noqa: E501
+    def _build_license_filter(
+        lic_field: str | None, flt: dict[str, Any], policy: LicensePolicy | None
+    ) -> LicenseFilter | None:
         allowed_rec = flt.get("allowed_record_licenses")
         if allowed_rec is not None and not lic_field:
             raise ConfigSchemaError("allowed_record_licenses requires license_field to be set.")
         if not lic_field:
             return None
         resolved = policy if policy is not None else LicensePolicy.from_yaml()
-        return LicenseFilter(resolved, lic_field, set(allowed_rec) if allowed_rec is not None else None)  # noqa: E501
+        allowed_set = set(allowed_rec) if allowed_rec is not None else None
+        return LicenseFilter(resolved, lic_field, allowed_set)
 
     def passes_difficulty_band(self, record: dict[str, Any]) -> bool:
         """Return True iff no band is set or finite non-bool solve rate falls inside bounds."""
@@ -147,7 +161,9 @@ class RlRecordFormatter:
             return ""
         if isinstance(val, str):
             return val.strip()
-        return (json.dumps(val, ensure_ascii=False) if val else "") if isinstance(val, (dict, list)) else str(val)  # noqa: E501
+        if isinstance(val, (dict, list)):
+            return json.dumps(val, ensure_ascii=False) if val else ""
+        return str(val)
 
     def _to_prompt_messages(self, raw_prompt: Any) -> list[dict[str, str]]:
         if isinstance(raw_prompt, list):

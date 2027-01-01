@@ -109,9 +109,11 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
     def _compute_budgets(total_tokens: int, weights: list[float]) -> list[int | None]:
         """Allocate integer token budgets summing exactly to ``total_tokens``."""
         budgets: list[int | None] = [int(round(total_tokens * w)) for w in weights]
+        allocated = sum(b for b in budgets if b is not None)
+        remainder = total_tokens - allocated
         last = budgets[-1]
         assert last is not None
-        budgets[-1] = last + (total_tokens - sum(b for b in budgets if b is not None))
+        budgets[-1] = last + remainder
         return budgets
 
     def _is_code_dataset(self, ds_yaml: Path) -> bool:
@@ -125,11 +127,12 @@ class WeightedDatasetStreamer(FullDatasetStreamer):
         """Deterministically partition shared datasets into disjoint 90% Phase 1 / 10% Phase 2."""
         if self.cooldown_fraction <= 0.0 or dataset_name not in self._shared_datasets:
             return True
-        bucket = int.from_bytes(
-            hashlib.blake2b(f"{dataset_name}:phase:{doc_index}".encode(), digest_size=8).digest(),
-            "big",
-        ) / float(1 << 64)
-        in_cooldown = bucket >= (1.0 - self.cooldown_fraction)
+        phase_key = f"{dataset_name}:phase:{doc_index}".encode()
+        digest = hashlib.blake2b(phase_key, digest_size=8).digest()
+        hash_int = int.from_bytes(digest, "big")
+        bucket = hash_int / float(1 << 64)
+        cutoff = 1.0 - self.cooldown_fraction
+        in_cooldown = bucket >= cutoff
         return in_cooldown if phase == "cooldown" else not in_cooldown
 
     def _iter_dataset_split(
