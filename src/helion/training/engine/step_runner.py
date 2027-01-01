@@ -551,11 +551,24 @@ class StepRunner:
         self, records: list[dict[str, Any]], key: str, reducer: Callable[[list[float]], float]
     ) -> list[float] | None:
         seqs = [r["diag"].get(key) for r in records if r["diag"].get(key)]
-        return [reducer([float(s[i].detach().item()) for s in seqs]) for i in range(len(seqs[0]))] if seqs else None  # noqa: E501
+        if not seqs:
+            return None
+        # Mixed-depth microbatches (e.g. k=8 then k=1) emit different layer counts.
+        max_len = max(len(s) for s in seqs)
+        return [
+            reducer([float(s[i].detach().item()) for s in seqs if i < len(s)])
+            for i in range(max_len)
+        ]
 
     def _agg_expert_loads(self, records: list[dict[str, Any]]) -> list[Tensor]:
         seqs = [r["diag"].get("expert_load") for r in records if r["diag"].get("expert_load")]
-        return [torch.stack([s[i].detach().float() for s in seqs]).mean(dim=0) for i in range(len(seqs[0]))] if seqs else []  # noqa: E501
+        if not seqs:
+            return []
+        max_len = max(len(s) for s in seqs)
+        return [
+            torch.stack([s[i].detach().float() for s in seqs if i < len(s)]).mean(dim=0)
+            for i in range(max_len)
+        ]
 
     def _optimizer_step(
         self, step: int, inspect_grads: bool | None, active_loops: int | None = None

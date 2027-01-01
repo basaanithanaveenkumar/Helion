@@ -850,3 +850,39 @@ def test_step_runner_micro_step_defers_host_sync_and_merge_computes_exact_stats(
         merged["loss_mask"],
         torch.cat([rec1["loss_mask"], rec2["loss_mask"]], dim=0).cpu(),
     )
+
+
+@pytest.mark.parametrize("long_first", [True, False])
+def test_step_runner_agg_handles_mixed_depth_diagnostic_lengths(long_first: bool) -> None:
+    """Mixed-depth microbatches with different layer counts aggregate without IndexError."""
+    runner = _make_runner(_build_tiny_model(), TrainConfig(precision="fp32", max_steps=2))
+    rec_long = {
+        "diag": {
+            "attention_logit_max": [torch.tensor(1.0), torch.tensor(2.0), torch.tensor(3.0)],
+            "expert_load": [
+                torch.tensor([0.2, 0.8]),
+                torch.tensor([0.4, 0.6]),
+                torch.tensor([0.5, 0.5]),
+            ],
+        }
+    }
+    rec_short = {
+        "diag": {
+            "attention_logit_max": [torch.tensor(4.0)],
+            "expert_load": [torch.tensor([0.6, 0.4])],
+        }
+    }
+    records = [rec_long, rec_short] if long_first else [rec_short, rec_long]
+
+    scalars_max = runner._agg_layer_scalars(records, "attention_logit_max", max)
+    assert scalars_max == [4.0, 2.0, 3.0]
+    scalars_mean = runner._agg_layer_scalars(
+        records, "attention_logit_max", lambda xs: sum(xs) / len(xs)
+    )
+    assert scalars_mean == pytest.approx([2.5, 2.0, 3.0])
+
+    loads = runner._agg_expert_loads(records)
+    assert len(loads) == 3
+    torch.testing.assert_close(loads[0], torch.tensor([0.4, 0.6]))
+    torch.testing.assert_close(loads[1], torch.tensor([0.4, 0.6]))
+    torch.testing.assert_close(loads[2], torch.tensor([0.5, 0.5]))

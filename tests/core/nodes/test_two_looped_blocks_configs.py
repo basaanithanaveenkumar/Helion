@@ -23,7 +23,9 @@ from helion.training.engine.train_config import TrainConfig
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIGS_DIR = REPO_ROOT / "configs"
 MODEL_YAMLS = sorted((CONFIGS_DIR / "models" / "two_looped_blocks").glob("*/*.yaml"))
-TRAIN_YAMLS = sorted((CONFIGS_DIR / "training" / "pretrain" / "two_looped_blocks").glob("*/*.yaml"))
+TRAIN_YAMLS = sorted(
+    (CONFIGS_DIR / "training" / "pretrain" / "two_looped_blocks").glob("helion_*/*.yaml")
+)
 
 _EXPECTED_DEPTHS: dict[tuple[str, str], tuple[int, int]] = {
     ("helion_700m", "dense"): (17, 25),

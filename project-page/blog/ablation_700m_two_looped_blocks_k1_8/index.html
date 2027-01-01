@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>500-Step RTX 3060 Ablation: Single-Core ELR vs Two-Looped Blocks (`helion_700m`, `k = 1..8`) · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/ablation_700m_two_looped_blocks_k1_8.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · TRAIN</p>
+    <h1>500-Step RTX 3060 Ablation: Single-Core ELR vs Two-Looped Blocks (`helion_700m`, `k = 1..8`)</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="500-Step RTX 3060 Ablation: Single-Core ELR vs Two-Looped Blocks (`helion_700m`, `k = 1..8`)" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#concepts-from-scratch-beginner-guide">Concepts from Scratch (Beginner Guide)</a></li><li><a href="#matched-experimental-setup">Matched Experimental Setup</a></li><li><a href="#measured-rtx-3060-results">Measured RTX 3060 Results</a></li><li><a href="#mixed-depth-diagnostic-bug-caught-fixed">Mixed-Depth Diagnostic Bug Caught &amp; Fixed</a></li><li><a href="#reproducing-the-cache-2k-offline-slice">Reproducing the cache2k Offline Slice</a></li><li><a href="#honest-limits-failure-log">Honest Limits &amp; Failure Log</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>In Blog #42, Helion introduced the <strong>2 Looped Blocks</strong> architecture across all six model scales (<code>700M</code> through <code>8B</code>), splitting a single recurrent <strong>Execution-Length-Robust (ELR)</strong> core into two separate looped cores (<code>core_first</code> and <code>core_second</code>) separated by one <strong>unlooped</strong> causal <strong>Grouped-Query Attention (GQA)</strong> bridge (<code>bridge_gqa</code>). On <code>helion_700m</code>, the central GQA layer of the original 9-layer core becomes that unlooped bridge, so total unique transformer layers stay at <strong><code>17</code></strong>.</p>
+<p>That architecture looked clean in CPU structural checks, but before scaling up to multi-billion-parameter runs we needed an apples-to-apples <strong>GPU measurement</strong> comparing both models with identical optimizer, schedule, seed, data order, and <code>k = 1..8</code> loop sampling on a single <code>12 GB</code> RTX 3060.</p>
+<h2 id="what">What</h2>
+<p>We ran two matched <strong><code>500</code>-step</strong> pretraining runs (<code>2,048,000</code> training tokens, <code>0</code> repetition, <code>batch_size = 1</code>, <code>grad_accum_steps = 2</code>, <code>seq_len = 2048</code>, <code>pure_bf16 = true</code>, <code>muon_8bit</code> with <code>use_kahan = true</code>, <code>fused_linear_ce = true</code>, <code>checkpoint_every_n_layers = 1</code>, <code>k = 1..8</code> with <code>ensure_these_k_everystep: [1]</code>, <code>depth_lr_scaling: inv_sqrt_k</code>, <code>seed = 42</code>) on an <strong>RTX 3060 (<code>12 GB</code>)</strong>:</p>
+<ul>
+<li><strong>Headline step-500 result (<code>val/k2</code>, default <code>loop = 2</code>):</strong> <code>two_looped_blocks</code> (<code>724.91M</code> params) finished at <strong><code>val/loss = 6.75541</code></strong> (<strong><code>858.69</code> PPL</strong>, <strong><code>2.32877</code> BPB</strong>) vs <strong><code>6.74789</code></strong> (<strong><code>852.26</code> PPL</strong>, <strong><code>2.32618</code> BPB</strong>) for <code>baseline_single_core</code> (<code>724.38M</code> params) — trailing by <strong><code>+0.00752</code> nats</strong> (<strong><code>+0.75%</code> PPL</strong>, <strong><code>+0.00259</code> BPB</strong>).</li>
+<li><strong>Depth curve (<code>k = 1..8</code> at step 500):</strong> both models stayed completely flat across every loop depth (<code>6.74728</code>–<code>6.74799</code> nats, <code>0.00071</code> spread for baseline; <code>6.75532</code>–<code>6.75589</code> nats, <code>0.00057</code> spread for two-looped), because <code>500</code> steps (<code>2.048M</code> tokens) is far too short for deeper recurrence to separate from <code>k = 1</code>.</li>
+<li><strong>Memory &amp; numerical health:</strong> both runs finished cleanly with <strong><code>non_finite_count = 0</code></strong>; <code>two_looped_blocks</code> used <strong><code>+528,896</code> params (<code>+0.073%</code>)</strong> and <strong><code>9,475.8 MB</code> PyTorch peak allocated VRAM</strong> (<code>11,111 / 12,288 MiB</code> in <code>nvidia-smi</code>, <code>798 MiB</code> free) vs <strong><code>10,381 MiB</code> steady-state <code>nvidia-smi</code></strong> on baseline.</li>
+<li><strong>Bonus bug caught &amp; fixed:</strong> Run 1 hit a pre-existing <code>IndexError</code> in <code>StepRunner._agg_layer_scalars()</code> at step <code>500</code> when mixed-depth microbatches (<code>k = 8</code> and <code>k = 1</code>) emitted different layer counts. We fixed both <code>_agg_layer_scalars</code> and <code>_agg_expert_loads</code> with a regression test in <code>tests/training/engine/test_step_runner.py</code>, resumed Run 1 cleanly from <code>step_0000499.pt</code> (<code>315 / 315</code> keys), and protected longer 7B RTX PRO 6000 runs from the same crash.</li>
+</ul>
+<p><img src="../../assets/blog/ablation_700m_two_looped_blocks_k1_8_curves.png" alt="Helion 700M Single-Core vs Two-Looped Blocks Ablation Curves" loading="lazy"></p>
+<p><em>What to notice: top-left and top-right show <code>val/loss</code> and <code>val/bits_per_byte</code> tracking closely from step <code>100</code> to <code>500</code> (<code>+0.0343</code> gap narrowing to <code>+0.0075</code> nats). Bottom-left plots pre-resume <code>train/loss_ce</code> (<code>steps 25..475</code>) so the resumed single-step batch spike is not misleadingly mixed in. Bottom-right zooms into step-500 <code>val/k/loss</code> across <code>k = 1..8</code>, showing both curves flat within less than <code>0.001</code> nats at this early token budget.</em></p>
+<hr>
+<h2 id="concepts-from-scratch-beginner-guide">Concepts from Scratch (Beginner Guide)</h2>
+<p>Think of a looped transformer like proofreading a draft essay:</p>
+<ul>
+<li><strong>Single-core ELR (<code>baseline_single_core</code>):</strong> you read the intro (<code>prelude</code>, 4 layers), run <strong>one</strong> 9-layer proofreading desk (<code>core</code>) <code>k</code> times, then polish the conclusion (<code>coda</code>, 4 layers).</li>
+<li><strong>Two-looped blocks (<code>two_looped_blocks</code>):</strong> you read the intro (<code>prelude</code>, 4 layers), run a 4-layer desk (<code>core_first</code>) <code>k</code> times, pass the draft once across a dedicated <strong>bridge desk</strong> (<code>bridge_gqa</code>, 1 unlooped layer), run a second 4-layer desk (<code>core_second</code>) <code>k</code> times, then finish with the <code>coda</code> (4 layers).</li>
+</ul>
+<div class="mermaid">flowchart LR
+    A[&quot;Single-Core ELR (724.4M) — embed -&gt; prelude (4L) -&gt; core (9L x k) -&gt; coda (4L) -&gt; lm_head&quot;]
+    B[&quot;Two-Looped Blocks (724.9M) — embed -&gt; prelude (4L) -&gt; core_first (4L x k) -&gt; bridge_gqa (1L) -&gt; core_second (4L x k) -&gt; coda (4L) -&gt; lm_head&quot;]</div>
+<p><em>Acronyms expanded:</em></p>
+<ul>
+<li><strong>ELR (Execution-Length-Robust):</strong> conditioning every loop iteration on its current loop index and total depth <code>k</code> so the same weights work across <code>k = 1..8</code>.</li>
+<li><strong>GQA (Grouped-Query Attention):</strong> attention where multiple query heads share fewer key/value heads, shrinking Key-Value (KV) memory while keeping full causal context.</li>
+<li><strong>SWA (Sliding Window Attention):</strong> causal attention limited to the most recent <code>1024</code> or <code>2048</code> tokens.</li>
+<li><strong>CE (Cross-Entropy):</strong> next-token prediction loss in nats (lower is better).</li>
+<li><strong>PPL (Perplexity):</strong> <code>exp(CE)</code>, interpretable as effective branching factor per token (lower is better).</li>
+<li><strong>BPB (Bits-Per-Byte):</strong> <code>CE / (ln(2) * bytes_per_token)</code>, a tokenizer-independent compression metric (lower is better).</li>
+<li><strong>VRAM (Video Random-Access Memory):</strong> GPU memory; an RTX 3060 has <code>12,288 MiB</code> (<code>~11.63 GiB</code> usable in PyTorch).</li>
+<li><strong>Kahan summation (<code>use_kahan: true</code>):</strong> keeps a small residual buffer so tiny <code>bfloat16</code> (<code>bf16</code>) weight updates are not rounded away when running <code>pure_bf16: true</code> without <code>fp32</code> master weights.</li>
+</ul>
+<hr>
+<h2 id="matched-experimental-setup">Matched Experimental Setup</h2>
+<p>Both YAML configs under <code>configs/training/pretrain/two_looped_blocks/ablation_700m/</code> match on every field except <code>model_config</code> / <code>stages.pretrain.model</code> and <code>output_dir</code> / <code>output_root</code> (verified by <code>tests/training/engine/test_two_looped_ablation_configs.py</code>):</p>
+<table><thead><tr><th>Setting</th><th>Value (Both Runs)</th></tr></thead><tbody>
+<tr><td>Model tier &amp; family</td><td><code>helion_700m</code> dense ELR (<code>vocab_size = 65536</code>, <code>d_model = 2048</code>, tied embeddings)</td></tr>
+<tr><td>Steps &amp; tokens</td><td><code>max_steps = 500</code>, <code>batch_size = 1</code>, <code>grad_accum_steps = 2</code>, <code>seq_len = 2048</code> (<code>2,048,000</code> tokens)</td></tr>
+<tr><td>Precision &amp; optimizer</td><td><code>precision = bf16</code>, <code>pure_bf16 = true</code>, <code>muon_8bit</code> (<code>lr = 0.005</code>, <code>adamw_lr = 0.0002</code>, <code>use_kahan = true</code>, <code>ns_steps = 5</code>, <code>block_size = 256</code>)</td></tr>
+<tr><td>Schedule</td><td><code>warmup_cosine</code> (<code>warmup_steps = 50</code>, <code>min_lr_ratio = 0.1</code>), <code>depth_lr_scaling = inv_sqrt_k</code></td></tr>
+<tr><td>Loop sampling</td><td><code>use_mixed_depth_loops = true</code>, <code>mixed_depth_loop_choices = [2, 4, 6, 8]</code>, <code>ensure_these_k_everystep = [1]</code></td></tr>
+<tr><td>Memory &amp; loss</td><td><code>fused_linear_ce = true</code>, <code>use_gradient_checkpointing = true</code>, <code>checkpoint_every_n_layers = 1</code>, <code>z_loss_coeff = 0.0</code></td></tr>
+<tr><td>Eval &amp; checkpoints</td><td><code>eval_every_steps = 100</code> (<code>evaluate_all_loops</code> over <code>k = 1..8</code>), <code>save_every_steps = 500</code>, <code>seed = 42</code>, <code>hf_sync.enabled = false</code></td></tr>
+<tr><td>Offline caches</td><td><code>outputs/ablations/two_looped_700m_k1_8/_cache_2k/{train,val}</code> (sliced from <code>data/cache/tokens/pretrain_{train,val}_4k</code>)</td></tr>
+</tbody></table>
+<h3>Architecture Summary</h3>
+<table><thead><tr><th>Variant</th><th>Config</th><th>Unique Params</th><th>Layers / <code>effective_depth</code> (<code>k = 2</code>)</th><th>Delta Params</th></tr></thead><tbody>
+<tr><td><code>baseline_single_core</code></td><td><code>configs/models/helion_700m/dense_looped_k1_8.yaml</code></td><td><code>724,384,512</code></td><td><code>17 / 26</code> (<code>4 + 9x2 + 4</code>)</td><td>baseline</td></tr>
+<tr><td><code>two_looped_blocks</code></td><td><code>configs/models/two_looped_blocks/helion_700m/dense_two_looped_k1_8.yaml</code></td><td><code>724,913,408</code></td><td><code>17 / 25</code> (<code>4 + 4x2 + 1 + 4x2 + 4</code>)</td><td><code>+528,896</code> (<code>+0.073%</code>)</td></tr>
+</tbody></table>
+<p>The extra <code>528,896</code> parameters come from giving <code>core_first</code> and <code>core_second</code> their own ELR loop conditioning and low-rank modulation projections instead of sharing one <code>core</code> conditioner.</p>
+<hr>
+<h2 id="measured-rtx-3060-results">Measured RTX 3060 Results</h2>
+<h3>Validation &amp; Pre-Resume Training Trajectory (<code>val/k2</code> default)</h3>
+<table><thead><tr><th>Step</th><th>Baseline <code>train/loss_ce</code></th><th>Two-Looped <code>train/loss_ce</code></th><th>Baseline <code>val/loss</code></th><th>Two-Looped <code>val/loss</code></th><th>Gap (2L - Base)</th><th>Baseline PPL</th><th>Two-Looped PPL</th><th>Baseline BPB</th><th>Two-Looped BPB</th></tr></thead><tbody>
+<tr><td><code>100</code></td><td><code>5.34250</code></td><td><code>5.44945</code></td><td><strong><code>7.69647</code></strong></td><td><code>7.73077</code></td><td><code>+0.03430</code></td><td><strong><code>2,200.58</code></strong></td><td><code>2,277.36</code></td><td><strong><code>2.65318</code></strong></td><td><code>2.66501</code></td></tr>
+<tr><td><code>200</code></td><td><code>5.34958</code></td><td><code>5.36620</code></td><td><strong><code>7.19404</code></strong></td><td><code>7.21684</code></td><td><code>+0.02280</code></td><td><strong><code>1,331.47</code></strong></td><td><code>1,362.17</code></td><td><strong><code>2.47998</code></strong></td><td><code>2.48784</code></td></tr>
+<tr><td><code>300</code></td><td><code>4.93592</code></td><td><strong><code>4.93451</code></strong></td><td><strong><code>6.96895</code></strong></td><td><code>6.97096</code></td><td><code>+0.00201</code></td><td><strong><code>1,063.11</code></strong></td><td><code>1,065.24</code></td><td><strong><code>2.40239</code></strong></td><td><code>2.40308</code></td></tr>
+<tr><td><code>400</code></td><td><code>4.43401</code></td><td><code>4.43806</code></td><td><strong><code>6.82112</code></strong></td><td><code>6.82816</code></td><td><code>+0.00704</code></td><td><strong><code>917.01</code></strong></td><td><code>923.49</code></td><td><strong><code>2.35142</code></strong></td><td><code>2.35385</code></td></tr>
+<tr><td><code>475</code></td><td><strong><code>4.17937</code></strong></td><td><code>4.18623</code></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td><code>500</code></td><td><code>6.50714</code> <em>(resumed)</em></td><td><code>4.43624</code></td><td><strong><code>6.74789</code></strong></td><td><code>6.75541</code></td><td><code>+0.00752</code></td><td><strong><code>852.26</code></strong></td><td><code>858.69</code></td><td><strong><code>2.32618</code></strong></td><td><code>2.32877</code></td></tr>
+</tbody></table>
+<p><em>(Step <code>500</code> baseline <code>train/loss_ce = 6.50714</code> reflects the single-step <code>k = 4</code> microbatch after resuming from <code>step_0000499.pt</code>; both runs evaluated the exact same 162 held-out validation windows across <code>k = 1..8</code>.)</em></p>
+<h3>Step-500 Validation Loss Across Loop Depths (<code>k = 1..8</code>)</h3>
+<table><thead><tr><th>Loop Depth <code>k</code></th><th>Baseline <code>val/k/loss</code></th><th>Baseline PPL</th><th>Baseline BPB</th><th>Two-Looped <code>val/k/loss</code></th><th>Two-Looped PPL</th><th>Two-Looped BPB</th></tr></thead><tbody>
+<tr><td><code>k = 1</code></td><td><strong><code>6.74728</code></strong></td><td><strong><code>851.741</code></strong></td><td><strong><code>2.32597</code></strong></td><td><code>6.75537</code></td><td><code>858.657</code></td><td><code>2.32876</code></td></tr>
+<tr><td><code>k = 2</code></td><td><code>6.74789</code></td><td><code>852.260</code></td><td><code>2.32618</code></td><td><code>6.75541</code></td><td><code>858.689</code></td><td><code>2.32877</code></td></tr>
+<tr><td><code>k = 3</code></td><td><code>6.74766</code></td><td><code>852.064</code></td><td><code>2.32610</code></td><td><strong><code>6.75532</code></strong></td><td><strong><code>858.613</code></strong></td><td><strong><code>2.32874</code></strong></td></tr>
+<tr><td><code>k = 4</code></td><td><code>6.74799</code></td><td><code>852.345</code></td><td><code>2.32621</code></td><td><code>6.75564</code></td><td><code>858.890</code></td><td><code>2.32885</code></td></tr>
+<tr><td><code>k = 5</code></td><td><code>6.74753</code></td><td><code>851.949</code></td><td><code>2.32605</code></td><td><code>6.75552</code></td><td><code>858.785</code></td><td><code>2.32881</code></td></tr>
+<tr><td><code>k = 6</code></td><td><code>6.74794</code></td><td><code>852.305</code></td><td><code>2.32620</code></td><td><code>6.75589</code></td><td><code>859.104</code></td><td><code>2.32894</code></td></tr>
+<tr><td><code>k = 7</code></td><td><code>6.74773</code></td><td><code>852.125</code></td><td><code>2.32613</code></td><td><code>6.75556</code></td><td><code>858.823</code></td><td><code>2.32882</code></td></tr>
+<tr><td><code>k = 8</code></td><td><code>6.74783</code></td><td><code>852.207</code></td><td><code>2.32616</code></td><td><code>6.75584</code></td><td><code>859.065</code></td><td><code>2.32892</code></td></tr>
+<tr><td>Spread (<code>max - min</code>)</td><td><code>0.00071</code></td><td><code>0.604</code></td><td><code>0.00024</code></td><td><code>0.00057</code></td><td><code>0.491</code></td><td><code>0.00020</code></td></tr>
+</tbody></table>
+<h3>Step-500 Domain &amp; Context-Position Breakdown (<code>val/k2</code>)</h3>
+<table><thead><tr><th>Metric</th><th>Baseline (<code>724.4M</code>)</th><th>Two-Looped (<code>724.9M</code>)</th><th>Delta (2L - Base)</th></tr></thead><tbody>
+<tr><td><code>val/domain_loss/code</code> (<code>PPL</code>)</td><td><strong><code>6.66546</code></strong> (<code>784.82</code>)</td><td><code>6.67251</code> (<code>790.38</code>)</td><td><code>+0.00705</code></td></tr>
+<tr><td><code>val/domain_loss/english</code> (<code>PPL</code>)</td><td><strong><code>6.95945</code></strong> (<code>1,053.05</code>)</td><td><code>6.96780</code> (<code>1,061.88</code>)</td><td><code>+0.00835</code></td></tr>
+<tr><td><code>val/domain_loss/math</code> (<code>PPL</code>)</td><td><strong><code>6.45985</code></strong> (<code>638.97</code>)</td><td><code>6.46642</code> (<code>643.18</code>)</td><td><code>+0.00657</code></td></tr>
+<tr><td><code>val/pos_loss/0_512</code></td><td><strong><code>6.78099</code></strong></td><td><code>6.78858</code></td><td><code>+0.00759</code></td></tr>
+<tr><td><code>val/pos_loss/512_2k</code></td><td><strong><code>6.73686</code></strong></td><td><code>6.74435</code></td><td><code>+0.00749</code></td></tr>
+</tbody></table>
+<h3>Memory, Throughput &amp; Stability</h3>
+<table><thead><tr><th>Metric</th><th>Baseline (<code>724.4M</code>)</th><th>Two-Looped (<code>724.9M</code>)</th><th>Notes</th></tr></thead><tbody>
+<tr><td><code>peak_memory_mb</code> (<code>train.log</code>)</td><td><code>8,171.57</code> <em>(resumed 1-step)</em></td><td><code>9,475.80</code></td><td>Baseline resumed 1 step at <code>k = 4</code></td></tr>
+<tr><td>Steady-state <code>nvidia-smi</code> VRAM</td><td><code>10,381 / 12,288 MiB</code></td><td><code>11,111 / 12,288 MiB</code> (<code>798 MiB</code> free)</td><td>Two-looped adds a second ELR checkpoint boundary</td></tr>
+<tr><td><code>throughput/tokens_per_sec</code> (<code>train.log</code>)</td><td><code>367.457</code> <em>(resumed 1-step)</em></td><td><code>781.475</code> (<code>2,813,310 tok/GPU-h</code>)</td><td>Baseline pre-resume steady state: <code>~5.3 s/step</code></td></tr>
+<tr><td><code>gradient_norm/total</code> (<code>step 500</code>)</td><td><code>3.875</code></td><td><code>8.03812</code></td><td>Finite &amp; clipped cleanly</td></tr>
+<tr><td><code>non_finite_count</code></td><td><strong><code>0</code></strong></td><td><strong><code>0</code></strong></td><td>Zero NaN/Inf across all 500 steps</td></tr>
+</tbody></table>
+<hr>
+<h2 id="mixed-depth-diagnostic-bug-caught-fixed">Mixed-Depth Diagnostic Bug Caught &amp; Fixed</h2>
+<p>At step <code>500</code> of Run 1, <code>StepRunner._agg_layer_scalars()</code> crashed with <code>IndexError</code> because <code>diag</code> steps (<code>step == 1</code> and <code>step % 250 == 0</code>) combined two mixed-depth microbatches (<code>grad_accum_steps = 2</code>): e.g., <code>k = 8</code> emitted more per-layer scalar entries than <code>k = 1</code>, so indexing every sequence up to the longer sequence&#x27;s length failed on the shorter microbatch.</p>
+<p>We applied a minimal fix in <code>src/helion/training/engine/step_runner.py</code> to both <code>_agg_layer_scalars</code> and <code>_agg_expert_loads</code>, aggregating up to <code>max(len(s) for s in seqs)</code> and guarding with <code>if i &lt; len(s)</code>. A parameterized regression test (<code>test_step_runner_agg_handles_mixed_depth_diagnostic_lengths</code> with <code>long_first in [True, False]</code>) was added to <code>tests/training/engine/test_step_runner.py</code>. Resuming Run 1 from <code>step_0000499.pt</code> (<code>315 / 315</code> matched keys) completed step <code>500</code> cleanly, and Run 2 passed both step <code>250</code> and step <code>500</code> diagnostic steps without error.</p>
+<hr>
+<h2 id="reproducing-the-cache-2k-offline-slice">Reproducing the <code>_cache_2k</code> Offline Slice</h2>
+<p>Because <code>data/cache/tokens/pretrain_mini_train</code> is <code>root:root</code> read-only with evicted shards <code>0..4</code>, and <code>.venv</code> lacked standalone <code>flash-attn</code> (causing <code>seq_len = 4096</code> to OOM at step <code>4</code>), both configs point to a gitignored deterministic slice under <code>outputs/ablations/two_looped_700m_k1_8/_cache_2k/{train,val}</code> built directly from <code>data/cache/tokens/pretrain_{train,val}_4k</code> (zero streaming, zero re-tokenization):</p>
+<pre><code>import hashlib, json
+from pathlib import Path
+import numpy as np
+
+def slice_4k_to_2k(src_dir: Path, dst_dir: Path, target_seq_len: int = 2048) -&gt; None:
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    manifest = json.loads((src_dir / &quot;manifest.json&quot;).read_text(encoding=&quot;utf-8&quot;))
+    src_seq, pad_id = int(manifest[&quot;seq_len&quot;]), int(manifest[&quot;pad_id&quot;])
+    np_dtype = np.dtype(str(manifest[&quot;dtype&quot;]))
+    inv_domain = {int(v): str(k) for k, v in manifest[&quot;domain_map&quot;].items()}
+    per_dom_tok = {k: 0 for k in manifest[&quot;domain_map&quot;]}
+    per_dom_bytes = {k: 0 for k in manifest[&quot;domain_map&quot;]}
+    out_bins, out_metas = [], []
+    # pretrain_{train,val}_4k stores parent 8K num_bytes in both 4K halves; normalize to manifest sum.
+    meta_all = np.concatenate([np.load(src_dir / e[&quot;meta_file&quot;]) for e in manifest[&quot;shards&quot;]], axis=0)
+    scale = sum(manifest[&quot;per_domain_bytes&quot;].values()) / float(meta_all[:, 1].sum())
+    for entry in manifest[&quot;shards&quot;]:
+        n_win = int(entry[&quot;num_windows&quot;])
+        mm = np.memmap(src_dir / entry[&quot;bin_file&quot;], dtype=np_dtype, mode=&quot;r&quot;, shape=(n_win, src_seq + 1))
+        meta = np.load(src_dir / entry[&quot;meta_file&quot;])
+        for i in range(n_win):
+            w = np.asarray(mm[i], dtype=np_dtype)
+            w1, w2 = w[: target_seq_len + 1], w[target_seq_len : src_seq + 1]
+            dom_id = int(meta[i, 0])
+            total_bytes = int(round(int(meta[i, 1]) * scale))
+            n1, n2 = int(np.sum(w1[1:] != pad_id)), int(np.sum(w2[1:] != pad_id))
+            b1 = int(round(total_bytes * (n1 / (n1 + n2)))) if (n1 + n2) &gt; 0 else 0
+            b2 = total_bytes - b1
+            out_bins.extend([w1, w2])
+            out_metas.extend([np.array([dom_id, b1], dtype=meta.dtype), np.array([dom_id, b2], dtype=meta.dtype)])
+            per_dom_tok[inv_domain[dom_id]] += n1 + n2
+            per_dom_bytes[inv_domain[dom_id]] += b1 + b2
+    bin_arr = np.stack(out_bins, axis=0).astype(np_dtype, copy=False)
+    meta_arr = np.stack(out_metas, axis=0)
+    bin_path, meta_path = dst_dir / &quot;shard_00000.bin&quot;, dst_dir / &quot;shard_00000.meta.npy&quot;
+    bin_arr.tofile(bin_path)
+    np.save(meta_path, meta_arr)
+    out_manifest = {
+        **manifest, &quot;cache_key&quot;: f&quot;{manifest[&#x27;cache_key&#x27;]}_2k&quot;, &quot;seq_len&quot;: target_seq_len,
+        &quot;num_windows&quot;: int(bin_arr.shape[0]), &quot;per_domain_tokens&quot;: per_dom_tok,
+        &quot;per_domain_bytes&quot;: per_dom_bytes,
+        &quot;shards&quot;: [{&quot;bin_file&quot;: &quot;shard_00000.bin&quot;, &quot;meta_file&quot;: &quot;shard_00000.meta.npy&quot;,
+                    &quot;num_windows&quot;: int(bin_arr.shape[0]),
+                    &quot;bin_sha256&quot;: hashlib.sha256(bin_path.read_bytes()).hexdigest(),
+                    &quot;meta_sha256&quot;: hashlib.sha256(meta_path.read_bytes()).hexdigest()}],
+    }
+    (dst_dir / &quot;manifest.json&quot;).write_text(json.dumps(out_manifest, indent=2), encoding=&quot;utf-8&quot;)
+
+base = Path(&quot;outputs/ablations/two_looped_700m_k1_8/_cache_2k&quot;)
+slice_4k_to_2k(Path(&quot;data/cache/tokens/pretrain_train_4k&quot;), base / &quot;train&quot;, 2048)
+slice_4k_to_2k(Path(&quot;data/cache/tokens/pretrain_val_4k&quot;), base / &quot;val&quot;, 2048)</code></pre>
+<p>Resulting cache totals:</p>
+<ul>
+<li><code>train</code>: <code>2,142</code> windows × <code>2049</code> <code>uint16</code>, <code>sum_bytes = 13,621,162</code> (source manifest: <code>13,621,203</code>).</li>
+<li><code>val</code>: <code>162</code> windows × <code>2049</code> <code>uint16</code>, <code>sum_bytes = 1,388,495</code> (source manifest: <code>1,388,496</code>).</li>
+</ul>
+<p>Then launch both runs sequentially on GPU 0:</p>
+<pre><code>CUDA_VISIBLE_DEVICES=0 PYTHONPATH=&quot;$PWD/src&quot; .venv/bin/python -m helion.cli.train \
+  --config configs/training/pretrain/two_looped_blocks/ablation_700m/baseline_single_core_k1_8_500.yaml
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=&quot;$PWD/src&quot; .venv/bin/python -m helion.cli.train \
+  --config configs/training/pretrain/two_looped_blocks/ablation_700m/two_looped_blocks_k1_8_500.yaml</code></pre>
+<hr>
+<h2 id="honest-limits-failure-log">Honest Limits &amp; Failure Log</h2>
+<ul>
+<li><strong>Short horizon leaves <code>k = 1..8</code> indistinguishable:</strong> at <code>500</code> steps (<code>2.048M</code> tokens, <code>&lt; 0.1%</code> of Chinchilla), both models show almost flat loss across <code>k = 1..8</code> (<code>0.00071</code> and <code>0.00057</code> nat spreads). <code>two_looped_blocks</code> closes most of its early step-100 gap (<code>+0.03430</code> -&gt; <code>+0.00752</code> nats), so <strong>a longer non-repeating run</strong> (multi-billion tokens with standalone FlashAttention-2 on a larger GPU) is needed to test whether the dedicated <code>bridge_gqa</code> eventually outperforms single-core ELR.</li>
+<li><strong>Initial <code>seq_len = 4096</code> OOM:</strong> our first launch used <code>seq_len = 4096</code> with <code>pure_bf16 = false</code> in <code>.venv</code> (which lacks standalone <code>flash-attn</code>, forcing <code>swa_1024</code> and <code>swa_2048</code> onto non-flash SDPA). It hit CUDA OOM at <strong>step <code>4</code></strong> (<code>11.57 / 11.63 GiB</code>, <code>11.28 GiB</code> allocated). Switching to <code>seq_len = 2048</code> + <code>pure_bf16 = true</code> + <code>use_kahan = true</code> let both runs complete cleanly.</li>
+<li><strong>Pre-existing <code>meta.npy</code> byte-duplication bug in <code>pretrain_{train,val}_4k</code> (left untouched):</strong> <code>shard_00000.meta.npy</code> repeats each parent 8K window&#x27;s <code>num_bytes</code> in both 4K halves (<code>27.17M</code> vs manifest <code>13.62M</code> train; <code>2.71M</code> vs <code>1.39M</code> val), which would silently halve reported <code>val/bits_per_byte</code>. Our derived <code>_cache_2k</code> scaled <code>num_bytes</code> by <code>manifest_bytes / meta_sum_bytes</code> (<code>0.501375</code> train, <code>0.511543</code> val).</li>
+<li><strong>Resumed baseline step-500 system metrics:</strong> because Run 1 resumed from <code>step_0000499.pt</code> to finish step <code>500</code> after the <code>StepRunner</code> fix, its logged <code>peak_memory_mb = 8,171.57</code>, <code>throughput/tokens_per_sec = 367.457</code>, and <code>train/loss_ce = 6.50714</code> reflect that 1-step resumed process, not the 499-step steady state (<code>10,381 MiB</code> <code>nvidia-smi</code>, <code>~5.3 s/step</code>).</li>
+<li><strong>Aborted initial Hugging Face sync:</strong> <code>TrainConfig</code> defaults <code>hf_sync.enabled: true</code>. Our very first aborted attempt uploaded <code>full_config.yaml</code> to <code>basaanithanaveenkumar/helion (baseline_single_core)</code> before we killed the mid-upload job (<code>0/5</code> commit) and explicitly set <code>hf_sync: {enabled: false}</code> in both configs.</li>
+<li><strong>Single seed &amp; one effective layer fewer:</strong> <code>two_looped_blocks</code> runs <code>effective_depth = 25</code> (<code>4 + 4x2 + 1 + 4x2 + 4</code>) at <code>k = 2</code> vs <code>26</code> (<code>4 + 9x2 + 4</code>) for <code>baseline_single_core</code>, and we only ran <code>seed = 42</code>. No claim of statistical superiority is made.</li>
+</ul>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../ablation_4000_results/">← 4,000-Step Optimizer &amp; Precision Ablation on `he</a><a href="../attention_layers/">Efficient Attention in Helion: GQA, MLA, and Sli →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>
