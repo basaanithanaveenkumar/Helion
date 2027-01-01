@@ -45,7 +45,7 @@ def test_periodic_upload_waits_for_interval_and_handles_errors(tmp_path: Path) -
     assert len(calls) >= 2
     assert calls[0][1] == "org/helion"
     assert calls[0][2] == tmp_path.name
-    assert calls[0][3] is True
+    assert calls[0][3] is False
 
 
 def test_trigger_push_runs_non_blocking_upload(tmp_path: Path) -> None:
@@ -88,7 +88,7 @@ def test_push_configs_async_uploads_only_yaml_patterns(
         time.sleep(0.01)
 
     assert len(calls) == 1
-    assert calls[0] == (tmp_path, "org/helion", tmp_path.name, True, ["*.yaml"])
+    assert calls[0] == (tmp_path, "org/helion", tmp_path.name, False, ["*.yaml"])
 
 
 def test_push_configs_async_returns_false_when_ineligible(tmp_path: Path) -> None:
@@ -213,3 +213,31 @@ def test_stop_terminates_active_subprocess_promptly(tmp_path: Path) -> None:
     assert syncer._active_proc is None
     assert syncer._thread is None
     assert syncer._aux_threads == []
+
+
+def test_hf_sync_config_defaults() -> None:
+    """Spec: HfSyncConfig defaults to private=False and push_on_save=True."""
+    cfg = HfSyncConfig()
+    assert cfg.private is False
+    assert cfg.push_on_save is True
+
+
+@pytest.mark.parametrize("initial_cuda", [None, "0"])
+def test_push_once_isolates_cuda_env_and_restores_parent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    initial_cuda: str | None,
+) -> None:
+    """Spec: push_once hides CUDA in the worker subprocess and restores parent env."""
+    if initial_cuda is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", initial_cuda)
+
+    cfg = HfSyncConfig(enabled=True, repo_id="org/helion")
+    syncer = HfRunSyncer(tmp_path, cfg, worker_fn=_test_worker)
+    assert syncer.push_once() is True
+
+    result = json.loads((tmp_path / "worker_result.json").read_text(encoding="utf-8"))
+    assert result["cuda"] == ""
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == initial_cuda

@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 import torch
+import torch.nn.functional as F
 from loguru import logger
 
 from helion.nn.layers.attention import flash_attention_dispatch as fad
@@ -180,3 +181,90 @@ def test_call_flash_passes_dropout_p_when_accepted_or_var_kwargs(
     )
     dispatch._call_flash("flash_attn", q, q, q, True, 0.25, None)
     assert seen == [0.15, 0.25]
+
+
+def test_sdpa_native_gqa_matches_repeated_kv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FlashAttentionDispatch SDPA path with H_kv < H_q matches repeated K/V on 2.5+ and 2.4."""
+    torch.manual_seed(19)
+    dispatch = FlashAttentionDispatch(torch.device("cpu"), mode="sdpa", layer_name="gqa")
+    q = torch.randn(2, 6, 8, 16)
+    k_kv = torch.randn(2, 2, 8, 16)
+    v_kv = torch.randn(2, 2, 8, 16)
+    out_gqa = dispatch.forward(q, k_kv, v_kv, is_causal=True)
+    out_rep = dispatch.forward(
+        q, k_kv.repeat_interleave(3, dim=1), v_kv.repeat_interleave(3, dim=1), is_causal=True
+    )
+    assert out_gqa.shape == (2, 6, 8, 16)
+    torch.testing.assert_close(out_gqa, out_rep, atol=1e-6, rtol=1e-6)
+
+    monkeypatch.setattr(fad, "_SDPA_SUPPORTS_GQA", False)
+    out_compat = dispatch.forward(q, k_kv, v_kv, is_causal=True)
+    torch.testing.assert_close(out_compat, out_rep, atol=1e-6, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("gpu_name", "sm_cap"),
+    [
+        ("RTX 3060", (8, 6)),
+        ("A100 80GB", (8, 0)),
+        ("RTX 6000 PRO", (12, 0)),
+    ],
+)
+def test_target_gpu_dispatch_bf16_native_gqa_forward_backward(
+    monkeypatch: pytest.MonkeyPatch,
+    gpu_name: str,
+    sm_cap: tuple[int, int],
+) -> None:
+    """Spec: 3 target GPUs run BF16 native GQA forward/backward matching repeated-KV SDPA."""
+    torch.manual_seed(31)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_capability",
+        lambda *_args, **_kwargs: sm_cap,
+    )
+    monkeypatch.setattr(
+        FlashAttentionDispatch,
+        "_has_module",
+        staticmethod(lambda *_args, **_kwargs: False),
+    )
+    dispatch = FlashAttentionDispatch(
+        torch.device("cuda"), mode="auto", layer_name=f"gqa_{gpu_name}"
+    )
+    assert dispatch.backend == "sdpa"
+
+    batch_size, num_q_heads, num_kv_heads, seq_len, head_dim = 2, 24, 8, 16, 32
+    q_base = torch.randn(batch_size, num_q_heads, seq_len, head_dim, dtype=torch.bfloat16)
+    k_base = torch.randn(batch_size, num_kv_heads, seq_len, head_dim, dtype=torch.bfloat16)
+    v_base = torch.randn(batch_size, num_kv_heads, seq_len, head_dim, dtype=torch.bfloat16)
+
+    q = q_base.clone().requires_grad_(True)
+    k = k_base.clone().requires_grad_(True)
+    v = v_base.clone().requires_grad_(True)
+    out = dispatch.forward(q, k, v, is_causal=True)
+    out.float().pow(2).mean().backward()
+
+    q_ref = q_base.clone().requires_grad_(True)
+    k_ref = k_base.clone().requires_grad_(True)
+    v_ref = v_base.clone().requires_grad_(True)
+    group_size = num_q_heads // num_kv_heads
+    out_ref = F.scaled_dot_product_attention(
+        q_ref,
+        k_ref.repeat_interleave(group_size, dim=1),
+        v_ref.repeat_interleave(group_size, dim=1),
+        is_causal=True,
+    )
+    out_ref.float().pow(2).mean().backward()
+
+    assert out.shape == (batch_size, num_q_heads, seq_len, head_dim)
+    assert out.dtype == torch.bfloat16
+    assert torch.isfinite(out).all()
+    assert q.grad is not None and torch.isfinite(q.grad).all()
+    assert k.grad is not None and torch.isfinite(k.grad).all()
+    assert v.grad is not None and torch.isfinite(v.grad).all()
+    assert q_ref.grad is not None and k_ref.grad is not None and v_ref.grad is not None
+
+    torch.testing.assert_close(out, out_ref, atol=2e-2, rtol=2e-2)
+    torch.testing.assert_close(q.grad, q_ref.grad, atol=2e-2, rtol=2e-2)
+    torch.testing.assert_close(k.grad, k_ref.grad, atol=2e-2, rtol=2e-2)
+    torch.testing.assert_close(v.grad, v_ref.grad, atol=2e-2, rtol=2e-2)

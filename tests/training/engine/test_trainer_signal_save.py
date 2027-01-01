@@ -105,7 +105,7 @@ def test_trainer_sigusr1_saves_checkpoint_and_continues(tmp_path: Path) -> None:
     assert (tmp_path / "sigusr1_run" / "latest.pt").is_file()
     saved = list((tmp_path / "sigusr1_run").glob("step_*.pt"))
     assert len(saved) == 2  # step 2 (SIGUSR1) and step 4 (final)
-    assert triggered == [1]
+    assert triggered == [1, 1]  # step 2 (SIGUSR1) and step 4 (scheduled final save)
 
 
 def test_trainer_eof_saves_final_checkpoint_and_pushes_hf(tmp_path: Path) -> None:
