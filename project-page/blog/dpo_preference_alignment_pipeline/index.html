@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>End-to-End DPO Preference Alignment Pipeline in Pure PyTorch · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/dpo_preference_alignment_pipeline.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>End-to-End DPO Preference Alignment Pipeline in Pure PyTorch</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="End-to-End DPO Preference Alignment Pipeline in Pure PyTorch" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#starting-from-scratch-how-dpo-works-worked-example">Starting from Scratch: How DPO Works (Worked Example)</a></li><li><a href="#architecture-files-added">Architecture &amp; Files Added</a></li><li><a href="#verification-honest-limits">Verification &amp; Honest Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>After Supervised Fine-Tuning (<strong>SFT</strong> — teaching a language model to follow instructions from example conversations), we still want to steer it toward <strong>preferred</strong> answers and away from <strong>rejected</strong> ones (hallucinations, verbose filler, or unsafe replies). Standard <strong>RLHF</strong> (Reinforcement Learning from Human Feedback) requires training a separate Reward Model and running an expensive online <strong>PPO</strong> (Proximal Policy Optimization) loop.</p>
+<p><strong>DPO</strong> (Direct Preference Optimization) skips the separate Reward Model altogether and optimizes the language model directly on <code>(prompt, chosen, rejected)</code> pairs using a frozen reference copy of the SFT checkpoint. Helion already shipped <strong>153 RL dataset configs</strong> and <strong>CanonicalSampleValidator</strong>, but lacked a pure-PyTorch DPO training pipeline wired into <code>RlStreamMixer</code>, <code>SftLossMask</code>, <code>loguru</code>, and TensorBoard.</p>
+<h2 id="what">What</h2>
+<p>We built an end-to-end, pure-PyTorch <strong>DPO preference alignment pipeline</strong> on branch <code>feat/rl-dpo-pipeline</code> (<strong>zero <code>trl</code> / <code>transformers</code> / <code>peft</code> dependencies</strong>) — ready to train Helion dense, <strong>MoE</strong> (Mixture of Experts), and looped <strong>ELR</strong> models natively:</p>
+<ul>
+<li><strong>7 modular pure-PyTorch files</strong> (<code>52–149</code> lines each, 1 class/file, <code>&lt;= 40</code> lines/function): <code>DpoConfig</code>, <code>DpoLoss</code>, <code>DpoPairCollator</code>, <code>DpoMetrics</code>, <code>DpoStep</code>, <code>DpoRunner</code>, and <code>helion-dpo</code> CLI.</li>
+<li><strong>3 DPO loss modes + optional SFT NLL anchor:</strong> <code>sigmoid</code>, <code>length_normalized</code>, <code>ipo</code> (Identity Preference Optimization), plus label smoothing and <code>sft_loss_weight</code> on chosen responses.</li>
+<li><strong>3 reference modes:</strong> live frozen <code>ref_model</code> (<code>no_grad</code>), precomputed <code>ref_chosen_logps</code> / <code>ref_rejected_logps</code>, or <code>reference_free=True</code>.</li>
+<li><strong>100% <code>SftLossMask</code> parity:</strong> prompt turns (<code>system</code>, <code>user</code>, <code>tool</code>), <code>&lt;|im_start|&gt;assistant\n</code> header, and right-padding are masked to <code>-100</code>.</li>
+<li><strong>Verified offline:</strong> <strong><code>1,927</code> passing tests</strong> (<code>ruff</code> 0 errors, <code>mypy</code> 0 errors across all 7 files, Section 11 cold review: <strong><code>NO BLOCKERS/MAJORS</code></strong>).</li>
+</ul>
+<p><img src="../../assets/blog/dpo_preference_alignment_pipeline_diagram.jpg" alt="Helion DPO Preference Alignment Pipeline" loading="lazy"></p>
+<p><em>Figure 1 — Helion&#x27;s 4-stage pure-PyTorch DPO pipeline. Notice how <code>RlStreamMixer</code> feeds canonical preference pairs into <code>DpoPairCollator</code> (masking prompt and pad tokens with <code>-100</code>), both the trainable policy $\pi_\theta$ and frozen reference $\pi_{\text{ref}}$ score response log-probabilities, <code>DpoLoss</code> applies sigmoid/length-normalized/IPO + optional SFT anchor, and <code>DpoRunner</code> persists <code>train.log</code>, TensorBoard metrics, and resumable checkpoints.</em></p>
+<hr>
+<h2 id="starting-from-scratch-how-dpo-works-worked-example">Starting from Scratch: How DPO Works (Worked Example)</h2>
+<p>Suppose we ask the model a question $x$ and have two answers: a <strong>chosen</strong> (better) reply $y^+$ and a <strong>rejected</strong> (worse) reply $y^-$.</p>
+<p>For each reply, we add up (or average, in <code>length_normalized</code> mode) the <strong>log-probability</strong> of its tokens under:</p>
+<ul>
+<li>our <strong>trainable policy</strong> model $\pi_\theta$, and</li>
+<li>our <strong>frozen reference</strong> model $\pi_{\text{ref}}$ (usually the SFT checkpoint we started from, kept fixed so the model does not drift wildly).</li>
+</ul>
+<p>DPO measures how much <strong>more</strong> the policy favors $y^+$ over $y^-$ compared to the reference:</p>
+<p>$$\Delta = (\log \pi_\theta(y^+|x) - \log \pi_\theta(y^-|x)) - (\log \pi_{\text{ref}}(y^+|x) - \log \pi_{\text{ref}}(y^-|x))$$</p>
+<h3>Tiny Worked Example ($\beta = 0.1$)</h3>
+<p>Plug in concrete numbers for one pair:</p>
+<ul>
+<li>Policy log-probs: $\log \pi_\theta(y^+|x) = -1.0$, $\log \pi_\theta(y^-|x) = -2.5$ → $\text{pi\_logratio} = +1.5$</li>
+<li>Reference log-probs: $\log \pi_{\text{ref}}(y^+|x) = -1.2$, $\log \pi_{\text{ref}}(y^-|x) = -2.0$ → $\text{ref\_logratio} = +0.8$</li>
+<li>Relative margin: $\Delta = 1.5 - 0.8 = +0.7$</li>
+</ul>
+<p>Now compare Helion&#x27;s modes:</p>
+<ol>
+<li><strong>Sigmoid DPO (<code>loss_type: sigmoid</code>):</strong></li>
+</ol>
+<p>$$\mathcal{L}_{\text{DPO}} = -\log \sigma(\beta \Delta) = -\log \sigma(0.1 \times 0.7) = -\log \sigma(0.07) \approx 0.6587$$</p>
+<p>(If $\Delta$ rises to $+10.0$, $\mathcal{L}_{\text{DPO}} = -\log \sigma(1.0) \approx 0.3133$ — pushing the policy to prefer $y^+$ even more.)</p>
+<ol>
+<li><strong>Length-Normalized (<code>loss_type: length_normalized</code>):</strong> Uses <strong>mean</strong> log-probability per response token instead of the sum, preventing DPO from biasing toward overly short or long replies.</li>
+<li><strong>IPO (<code>loss_type: ipo</code>):</strong> Replaces $-\log\sigma$ with a squared target margin to reduce overfitting on noisy labels:</li>
+</ol>
+<p>$$\mathcal{L}_{\text{IPO}} = \left(\Delta - \frac{1}{2\beta}\right)^2 = (0.7 - 5.0)^2 = 18.49$$</p>
+<ol>
+<li><strong>Optional SFT NLL Anchor (<code>sft_loss_weight &gt; 0</code>):</strong> Adds $\lambda \cdot \text{NLL}(y^+|x)$ on the chosen response (Negative Log-Likelihood — standard next-token cross-entropy) to stop chosen probabilities from collapsing during long DPO runs.</li>
+<li><strong>Detached Implicit Rewards:</strong> Logged every step with zero gradient impact:</li>
+</ol>
+<ul>
+<li>$r^+ = \beta (\log \pi_\theta(y^+) - \log \pi_{\text{ref}}(y^+)) = 0.1 \times (-1.0 - (-1.2)) = +0.02$</li>
+<li>$r^- = \beta (\log \pi_\theta(y^-) - \log \pi_{\text{ref}}(y^-)) = 0.1 \times (-2.5 - (-2.0)) = -0.05$</li>
+<li><code>reward_margin</code> $= r^+ - r^- = +0.07$, <code>reward_accuracy</code> $= 1.0$ ($r^+ &gt; r^-$).</li>
+</ul>
+<hr>
+<h2 id="architecture-files-added">Architecture &amp; Files Added</h2>
+<table><thead><tr><th>Component</th><th>Path</th><th>Lines</th><th>Role</th></tr></thead><tbody>
+<tr><td><code>DpoConfig</code></td><td><code>src/helion/rl/config/dpo_config.py</code></td><td>60</td><td>Strict YAML-validated config (<code>_StrictSafeLoader</code>)</td></tr>
+<tr><td><code>DpoLoss</code></td><td><code>src/helion/losses/objectives/dpo_loss.py</code></td><td>149</td><td><code>@LOSSES.register(&quot;dpo_loss&quot;)</code>, causal shift + 3 DPO modes + SFT anchor</td></tr>
+<tr><td><code>DpoPairCollator</code></td><td><code>src/helion/data/preprocessing/dpo_pair_collator.py</code></td><td>87</td><td><code>@PROCESSORS.register(&quot;dpo_pair_collator&quot;)</code>, <code>SftLossMask</code> parity</td></tr>
+<tr><td><code>DpoMetrics</code></td><td><code>src/helion/metrics/quality/dpo_metrics.py</code></td><td>52</td><td><code>@METRICS.register(&quot;dpo_metrics&quot;)</code>, tracks 7 <code>dpo/*</code> scalars</td></tr>
+<tr><td><code>DpoStep</code></td><td><code>src/helion/rl/pipelines/dpo_step.py</code></td><td>129</td><td>Gradient accumulation, frozen/cached/ref-free $\pi_{\text{ref}}$</td></tr>
+<tr><td><code>DpoRunner</code></td><td><code>src/helion/rl/pipelines/dpo_runner.py</code></td><td>114</td><td>Training loop, <code>&lt;ckpt_dir&gt;/train.log</code>, TensorBoard, save/resume</td></tr>
+<tr><td><code>helion-dpo</code> CLI</td><td><code>src/helion/cli/dpo.py</code></td><td>105</td><td>Thin entry point wired to <code>RlStreamMixer</code> + <code>ExceptionHandler</code></td></tr>
+</tbody></table>
+<p>Configs added (all defaulting to <code>configs/data/mixes/rl_preference_commercial_clean.yaml</code> with <code>allow_teacher_tos: false</code>):</p>
+<ul>
+<li><code>configs/metrics/dpo.yaml</code></li>
+<li><code>configs/training/dpo/helion_700m_dpo.yaml</code> (<code>sigmoid</code>, <code>beta: 0.1</code>, <code>sft_loss_weight: 0.0</code>)</li>
+<li><code>configs/training/dpo/helion_7b_dpo.yaml</code> (<code>length_normalized</code>, <code>beta: 0.1</code>, <code>sft_loss_weight: 0.05</code>)</li>
+</ul>
+<h3>Why Built from Scratch Instead of <code>trl</code>?</h3>
+<p>Helion&#x27;s data streaming uses Hugging Face <code>datasets</code> (<code>streaming=True</code>) and checkpoint syncing uses <code>huggingface_hub</code> (<code>HfApi</code>), but <strong>all RL math, collators, verifiers, and training loops are pure PyTorch</strong>. This avoids <code>PreTrainedModel</code> wrappers and lets DPO plug straight into Helion&#x27;s looped <code>k=1..8</code> ELR / MoE <code>GraphModule</code>, <code>SftLossMask</code>, and future <code>Muon8Bit</code>/FP8 optimizations.</p>
+<hr>
+<h2 id="verification-honest-limits">Verification &amp; Honest Limits</h2>
+<ul>
+<li><strong>Static Checks:</strong> <code>ruff check src tests</code> (<code>0</code> errors) and <code>mypy --follow-imports=silent</code> across all 7 source files (<code>0</code> errors).</li>
+<li><strong>Tests:</strong> <strong><code>1,927 passed, 18 deselected</code></strong> (<code>test_dpo_loss.py</code>, <code>test_dpo_pair_collator.py</code>, <code>test_dpo_metrics.py</code>, <code>test_dpo_pipeline.py</code> plus full Helion suite; excludes pre-existing <code>origin/main</code> failure in <code>test_hf_run_syncer.py::test_push_once_spawns_separate_cpu_subprocess</code>).</li>
+<li><strong>Section 11 Cold Review:</strong> <code>NO BLOCKERS/MAJORS</code>.</li>
+<li><strong>Honest Limits / Open Minor Notes:</strong></li>
+</ul>
+<ol>
+<li>Verified offline on CPU with deterministic batches and a small causal LM — <strong>no live 7B GPU DPO run yet</strong>.</li>
+<li><code>DpoRunner</code> logs using <code>config.log_every_steps</code> and instantiates <code>DpoMetrics()</code> directly rather than dynamically parsing <code>config.metrics_config</code>.</li>
+<li><code>helion-dpo</code>&#x27;s <code>_iter_preference_batches</code> returns a one-shot generator, so a finite preference stream would exhaust rather than cycle (live <code>RlStreamMixer</code> runs are infinite/large in practice).</li>
+<li><code>tests/training/engine/test_hf_run_syncer.py::test_push_once_spawns_separate_cpu_subprocess</code> fails on <code>origin/main</code> (<code>5d19f21</code>) and was left untouched outside scope.</li>
+</ol>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../deepseek_mtp_unrolled_chained_7b/">← Variant A: Unrolled Chained DeepSeek-V3 MTP on H</a><a href="../dynamic_loop_depth_loss_weighting/">Dynamic Loop-Depth (`k`) Loss Weighting in Helio →</a></nav>
+    </article>
+  </main>
+</body>
+</html>
