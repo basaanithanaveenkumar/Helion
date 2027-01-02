@@ -101,19 +101,17 @@ class HelionTokenizer:
         messages: list[dict[str, Any]],
         add_generation_prompt: bool = False,
         enable_thinking: bool = True,
+        template: str | None = None,
     ) -> str:
-        """Render chat messages using the single canonical ``<|im_start|>{role}\\n...`` template."""
-        parts: list[str] = []
-        for msg in messages:
-            role = str(msg["role"])
-            content = str(msg["content"])
-            parts.append(f"<|im_start|>{role}\n{content}<|im_end|>\n")
-        if add_generation_prompt:
-            if enable_thinking:
-                parts.append("<|im_start|>assistant\n")
-            else:
-                parts.append("<|im_start|>assistant\n<think>\n</think>\n")
-        return "".join(parts)
+        """Render chat messages using the active ``ChatTemplate`` (default ChatML)."""
+        from helion.data.templates.chat_template_registry import ChatTemplateRegistry
+
+        tpl = ChatTemplateRegistry.get_default().get(template or "helion_chatml")
+        return tpl.render_messages(
+            messages,
+            add_generation_prompt=add_generation_prompt,
+            enable_thinking=enable_thinking,
+        )
 
     def save(self, path: str | Path) -> None:
         """Save the underlying tokenizer JSON to ``path``."""

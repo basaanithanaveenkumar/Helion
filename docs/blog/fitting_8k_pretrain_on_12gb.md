@@ -19,6 +19,12 @@ We eliminated the two biggest transient VRAM spikes on CUDA while keeping CPU un
 
 On our standalone RTX 3060 `bf16` micro-benchmark (`B=1, H=16, D=64, T=8192`), PyTorch SDPA (bundled FA2 kernel) ran in **`5.73 ms / 2,177 MB`** vs eager attention's **`85.64 ms / 6,256 MB`** (**`14.95×` faster, `2.87×` less VRAM**).
 
+![Helion 12 GB Consumer-GPU Memory & Optimizer Showcase](assets/helion_impact_memory_optimizers.mp4)
+*Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s impact covering Tiled Linear CE (`4.00 GiB → 256 MiB`), `Muon8Bit` (`4×` smaller state, `8.49 GB` peak), tied-init fix (`1,938.97 → 11.55`), and the 13,900-step 700M ELR run.*
+
+![Helion 12 GB Memory Bar Comparison](assets/helion_impact_memory_optimizers_bars.gif)
+*Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).*
+
 ---
 
 ## Where the Gigabytes Go (From Scratch)

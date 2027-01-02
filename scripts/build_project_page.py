@@ -56,6 +56,17 @@ def _cover_for_topic(topic: str) -> str:
     return "helion_elr_architecture.jpg"
 
 
+def _render_media(alt: str, raw_url: str) -> str:
+    url = _rewrite_img(raw_url)
+    if raw_url.lower().endswith(".mp4"):
+        return (
+            f'<video controls playsinline muted loop preload="metadata" aria-label="{alt}" '
+            f'style="width:100%;border-radius:12px;border:1px solid #e2e8f0;background:#ffffff;display:block;margin:1.25rem 0">'
+            f'<source src="{url}" type="video/mp4"></video>'
+        )
+    return f'<img src="{url}" alt="{alt}" loading="lazy">'
+
+
 def _inline_md(text: str) -> str:
     esc = html.escape(text)
     esc = re.sub(r"`([^`]+)`", r"<code>\1</code>", esc)
@@ -63,7 +74,7 @@ def _inline_md(text: str) -> str:
     esc = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", esc)
     esc = re.sub(
         r"!\[([^\]]*)\]\(([^)]+)\)",
-        lambda m: f'<img src="{_rewrite_img(m.group(2))}" alt="{m.group(1)}" loading="lazy">',
+        lambda m: _render_media(m.group(1), m.group(2)),
         esc,
     )
     esc = re.sub(
@@ -340,6 +351,10 @@ def build() -> int:
     ASSETS_OUT.mkdir(parents=True, exist_ok=True)
     src_assets = BLOG_SRC / "assets"
     if src_assets.is_dir():
+        src_names = {asset.name for asset in src_assets.iterdir() if asset.is_file()}
+        for existing in ASSETS_OUT.iterdir():
+            if existing.is_file() and existing.name not in src_names:
+                existing.unlink()
         for asset in src_assets.iterdir():
             if asset.is_file():
                 shutil.copy2(asset, ASSETS_OUT / asset.name)

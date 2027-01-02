@@ -42,7 +42,7 @@
         <nav class="resources" aria-label="Project resources">
           <a class="primary" href="https://github.com/basaanithanaveenkumar/Helion">GitHub<small>Source code</small></a>
           <a href="https://docs.google.com/document/d/1J36v5OlIcsdCWuZdQMEieKGSAC13t55viilkngFRiYA/edit?usp=sharing">Playbook<small>Training guide</small></a>
-          <a href="./blog/">Blog<small>23 engineering posts</small></a>
+          <a href="./blog/">Blog<small>49 engineering posts</small></a>
           <a href="#data-mix">5B / 70B Mix<small>EN → Math → Code</small></a>
         </nav>
       </div>
@@ -110,13 +110,37 @@
 
     <section class="band" id="results" aria-labelledby="results-title">
       <div class="inner">
-        <p class="kicker">Measured Numbers · RTX 3060 12 GB</p>
-        <h2 id="results-title">Verified <em>Benchmarks</em></h2>
+        <p class="kicker">Measured Impacts · RTX PRO 6000 96 GB &amp; RTX 3060 12 GB</p>
+        <h2 id="results-title">Helion <em>Impact Showcase</em></h2>
+        <p class="lead">Every major Helion breakthrough has a silent 30s 1080p/60fps white-and-crimson showcase video (2.0s kinetic intro, ≥85% impact), a looping bar-comparison GIF, and a reproducible engineering post.</p>
+        <div class="controls">
+          <div class="tabs" role="group" aria-label="Helion impact videos">
+            <button type="button" aria-pressed="true" data-impact-src="./assets/blog/helion_7b_fp8_showcase.mp4" data-impact-gif="./assets/blog/fp8_7b_rtx6000_bars.gif" data-impact-blog="./blog/fp8_7b_rtx6000_speedup_deep_dive/" data-impact-alt="Helion 7B BF16 vs FP8 Showcase Video" data-impact-caption="1. 7B FP8 Speedup (RTX PRO 6000): 2,965 → 4,160 tok/s (+40.3%), 22.10s → 15.75s/step (1.40×), 85.9 → 71.7 GiB VRAM, 3,700-step loss 10.83 → 3.10.">7B FP8 Speedup</button>
+            <button type="button" aria-pressed="false" data-impact-src="./assets/blog/helion_impact_elr_mtp_moe.mp4" data-impact-gif="./assets/blog/helion_impact_elr_mtp_moe_bars.gif" data-impact-blog="./blog/deepseek_mtp_elr_looped_moe_7b/" data-impact-alt="Helion ELR and Looped MoE MTP Showcase Video" data-impact-caption="2. ELR + Looped MoE MTP: 56 → 252 effective layers, +3.98% params, 2.66× leaner active FFN, Stage 2 loss 4.32 → 3.09, MTP 11.35 → 3.74, 0 dead experts.">ELR + MoE MTP</button>
+            <button type="button" aria-pressed="false" data-impact-src="./assets/blog/helion_impact_memory_optimizers.mp4" data-impact-gif="./assets/blog/helion_impact_memory_optimizers_bars.gif" data-impact-blog="./blog/fitting_8k_pretrain_on_12gb/" data-impact-alt="Helion 12 GB Memory and Optimizer Showcase Video" data-impact-caption="3. 12 GB GPU Memory &amp; Optimizers: Tiled CE 4.00 GiB → 256 MiB (16×), Muon8Bit 4× smaller state (8.49 GB peak), tied-init loss 1,938.97 → 11.55.">12 GB Memory</button>
+            <button type="button" aria-pressed="false" data-impact-src="./assets/blog/helion_impact_data_tokenizer.mp4" data-impact-gif="./assets/blog/helion_impact_data_tokenizer_bars.gif" data-impact-blog="./blog/fast_rolling_data_pipeline_and_batch_tokenization/" data-impact-alt="Helion Data Pipeline and SuperBPE-64k Showcase Video" data-impact-caption="4. Data &amp; SuperBPE-64k: encode_batch() 5.50M tok/s (3.32×), PrefetchDocQueue 3.76×, EN 5.43 B/tok (+15.6%), wait = 0.00s, lookahead 192× → 8.6×.">Data &amp; Tokenizer</button>
+            <button type="button" aria-pressed="false" data-impact-src="./assets/blog/helion_impact_attention_kv.mp4" data-impact-gif="./assets/blog/helion_impact_attention_kv_bars.gif" data-impact-blog="./blog/attention_layers/" data-impact-alt="Helion Attention and KV-Cache Compression Showcase Video" data-impact-caption="5. Attention &amp; KV Compression: GQA 4.0× smaller KV state, MLA 7.1× smaller KV state vs MHA, palindrome 15+30+15 G/W/L, GEMMs 434 → 266.">Attention &amp; KV</button>
+            <button type="button" aria-pressed="false" data-impact-src="./assets/blog/helion_impact_progressive_layers.mp4" data-impact-gif="./assets/blog/helion_impact_progressive_layers_bars.gif" data-impact-blog="./blog/progressive_layer_training/" data-impact-alt="Helion Progressive Layer Training Showcase Video" data-impact-caption="6. Progressive Layer Training (300 steps, RTX 3060): −15.0% wall time, −472 MB peak VRAM, tied-embedding safe, checkpoint-resumable.">Progressive Layers</button>
+            <button type="button" aria-pressed="false" data-impact-src="./assets/blog/helion_impact_posttrain_rl.mp4" data-impact-gif="./assets/blog/helion_impact_posttrain_rl_bars.gif" data-impact-blog="./blog/ppo_and_grpo_from_scratch_pipelines/" data-impact-alt="Helion Post-Training and RL Showcase Video" data-impact-caption="7. Post-Training &amp; RL: 291 commercial-permissive YAMLs (138 SFT + 153 RL, 0 traps), 40/15/45 balance, pure-PyTorch PPO &amp; critic-free GRPO.">SFT &amp; RL (291)</button>
+          </div>
+        </div>
+        <figure class="card" style="margin-bottom:2rem">
+          <video id="impact-video" controls playsinline muted loop preload="metadata" aria-label="Helion 7B BF16 vs FP8 Showcase Video" style="width:100%;display:block;border-radius:10px;background:#ffffff">
+            <source id="impact-video-src" src="./assets/blog/helion_7b_fp8_showcase.mp4" type="video/mp4">
+          </video>
+          <figcaption style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0.75rem">
+            <span id="impact-video-caption">1. 7B FP8 Speedup (RTX PRO 6000): 2,965 → 4,160 tok/s (+40.3%), 22.10s → 15.75s/step (1.40×), 85.9 → 71.7 GiB VRAM, 3,700-step loss 10.83 → 3.10.</span>
+            <span style="white-space:nowrap;font-size:0.9em">
+              <a id="impact-gif-link" href="./assets/blog/fp8_7b_rtx6000_bars.gif" style="color:var(--accent);text-decoration:underline;margin-right:0.9rem">Looping bar GIF ↗</a>
+              <a id="impact-blog-link" href="./blog/fp8_7b_rtx6000_speedup_deep_dive/" style="color:var(--accent);text-decoration:underline">Read deep dive →</a>
+            </span>
+          </figcaption>
+        </figure>
         <div class="metric-row">
-          <div class="metric-pill"><small>Tied Init Fix</small><strong>11.55</strong><span>Initial CE loss down from <code>1,938.97</code> via <code>std=0.02</code></span></div>
-          <div class="metric-pill"><small>SuperBPE-64k</small><strong>5.43 B/tok</strong><span>English compression (<code>+15.6%</code> vs 15 GB baseline)</span></div>
-          <div class="metric-pill"><small>Progressive Macro</small><strong>−15.0%</strong><span>Wall time &amp; <code>−472 MB</code> VRAM over 300 steps</span></div>
-          <div class="metric-pill"><small>700M ELR Peak</small><strong>10.3 GB</strong><span><code>k=4</code>, <code>seq_len=4096</code> with loop checkpointing</span></div>
+          <div class="metric-pill"><small>7B FP8 (RTX PRO 6000)</small><strong>4,160 tok/s</strong><span><code>+40.3%</code> vs BF16 · <code>71.7 GiB</code> VRAM</span></div>
+          <div class="metric-pill"><small>ELR + MoE MTP</small><strong>252 Layers</strong><span><code>+3.98%</code> params · <code>0</code> dead experts</span></div>
+          <div class="metric-pill"><small>12 GB Memory Fix</small><strong>16× Smaller</strong><span>Tiled CE <code>4 GiB → 256 MiB</code> · <code>11.55</code> init</span></div>
+          <div class="metric-pill"><small>Post-Training Stack</small><strong>291 Datasets</strong><span><code>138</code> SFT + <code>153</code> RL · <code>0</code> license traps</span></div>
         </div>
         <p class="lead">Every number links directly to a reproducible experiment post in the <a href="./blog/" style="color:var(--accent);text-decoration:underline">Helion Engineering Blog</a>, including honest failures, OOM analyses, and open tradeoffs.</p>
       </div>

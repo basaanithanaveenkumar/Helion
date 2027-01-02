@@ -33,7 +33,8 @@ class HfTextDataset:
         "name", "hf_repo", "license", "domain", "subset", "data_dir", "split",
         "text_field", "builder", "data_files", "requires_hf_token", "license_field",
         "requires_attribution", "enabled", "compliance_tier", "sft_category",
-        "has_thinking", "message_format", "prompt_template", "filters",
+        "has_thinking", "message_format", "prompt_template", "chat_template",
+        "enable_thinking", "filters",
     })
     spec: DatasetSpec
     policy: LicensePolicy
@@ -61,6 +62,8 @@ class HfTextDataset:
             "text", "messages", "conversations", "prompt_response", "auto"
         ] = "text",
         prompt_template: str | None = None,
+        chat_template: str = "helion_chatml",
+        enable_thinking: bool | None = None,
         filters: dict[str, Any] | None = None,
         policy: LicensePolicy | None = None,
         max_bytes: int | None = None,
@@ -75,7 +78,8 @@ class HfTextDataset:
             license_field=license_field, requires_attribution=requires_attribution,
             enabled=enabled, compliance_tier=compliance_tier, sft_category=sft_category,
             has_thinking=has_thinking, message_format=message_format,
-            prompt_template=prompt_template, filters=dict(filters or {}),
+            prompt_template=prompt_template, chat_template=chat_template,
+            enable_thinking=enable_thinking, filters=dict(filters or {}),
         )
         self._validate_spec()
         if skip_rows < 0:
@@ -97,6 +101,8 @@ class HfTextDataset:
                 prompt_template=self.spec.prompt_template,
                 domain=self.spec.domain,
                 has_thinking=self.spec.has_thinking,
+                chat_template=self.spec.chat_template,
+                enable_thinking=self.spec.enable_thinking,
             )
             if self.spec.message_format != "text"
             else None

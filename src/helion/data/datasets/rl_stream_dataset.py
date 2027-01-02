@@ -37,6 +37,7 @@ class RlStreamDataset:
         "requires_attribution", "enabled", "filters", "compliance_tier",
         "rl_category", "rl_stream_type", "prompt_field", "target_field",
         "chosen_field", "rejected_field", "solve_rate_field", "prompt_template",
+        "chat_template", "enable_thinking",
     }
     spec: DatasetSpec
     policy: LicensePolicy
@@ -54,6 +55,7 @@ class RlStreamDataset:
         prompt_field: str | None = None, target_field: str | None = None,
         chosen_field: str | None = None, rejected_field: str | None = None,
         solve_rate_field: str | None = None, prompt_template: str | None = None,
+        chat_template: str = "helion_chatml", enable_thinking: bool | None = None,
         policy: LicensePolicy | None = None,
         max_records: int | None = None, skip_rows: int = 0, allow_teacher_tos: bool = False,
     ) -> None:
@@ -70,6 +72,7 @@ class RlStreamDataset:
             prompt_field=prompt_field, target_field=target_field,
             chosen_field=chosen_field, rejected_field=rejected_field,
             solve_rate_field=solve_rate_field, prompt_template=prompt_template,
+            chat_template=chat_template, enable_thinking=enable_thinking,
         )
         self._validate_compliance(allow_teacher_tos)
         self._validate_bounds(skip_rows, max_records)
@@ -79,7 +82,8 @@ class RlStreamDataset:
             target_field=target_field, chosen_field=chosen_field,
             rejected_field=rejected_field, solve_rate_field=solve_rate_field,
             license_field=license_field, filters=flt, policy=self.policy,
-            prompt_template=prompt_template,
+            prompt_template=prompt_template, chat_template=chat_template,
+            enable_thinking=enable_thinking,
         )
 
     @staticmethod

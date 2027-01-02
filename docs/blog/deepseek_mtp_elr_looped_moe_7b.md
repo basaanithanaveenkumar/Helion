@@ -19,7 +19,13 @@ At the same time, reusing one shared stage for four different prediction horizon
 - **Stage 2 continuation context:** designed for resuming the 3.5K-step `helion_7b_dense_looped_k1_8_fp8_rtx6000` checkpoint with **`new_param_warmup_steps: 500`** (trunk frozen for steps `1..500`), mixed trunk depths (`ensure_these_k_everystep: [1]`, `mixed_depth_loop_choices: [2, 4, 6, 8]`, no `k=1` warmup), dynamic-`k` **CE** (Cross-Entropy) loss weighting (`scale_mtp_loss: true`), and fresh-pod rolling dataloader resume.
 
 ![Variant D: ELR-Conditioned Looped MoE DeepSeek-V3 MTP](assets/deepseek_mtp_elr_looped_moe_diagram.jpg)
-*Notice the two-step flow: Step 1 (amber, left) concatenates normalized `prev_hidden`, `shifted_embed`, and the sinusoidal+MLP `offset_embed` once per offset (`6656 → 3072`), while sending a dashed zero-initialized `cond_proj` (`512 → 256`) into Step 2 (teal, right). Inside Step 2's loop, `28` layer passes reuse one shared `2L` **GQA** (Grouped-Query Attention) + `DeepSeekMoE` block whose active FFN width is `3072` (`2.66×` smaller than `8192`).*
+*Notice the two-step flow: Step 1 (left) concatenates normalized `prev_hidden`, `shifted_embed`, and the sinusoidal+MLP `offset_embed` once per offset (`6656 → 3072`), while sending a dashed zero-initialized `cond_proj` (`512 → 256`) into Step 2 (center). Inside Step 2's loop, `28` layer passes reuse one shared `2L` **GQA** (Grouped-Query Attention) + `DeepSeekMoE` block whose active FFN width is `3072` (`2.66×` smaller than `8192`).*
+
+![Helion ELR + Looped MoE MTP Impact Showcase](assets/helion_impact_elr_mtp_moe.mp4)
+*Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s measurable Stage 2 impact (`56 → 252` effective layers, `loss_ce 4.32 → 3.09`, `mtp/loss_ce 11.35 → 3.74`, MoE `entropy_norm = 0.9998`, `0` dead experts).*
+
+![Helion ELR + Looped MoE MTP Bar Comparison](assets/helion_impact_elr_mtp_moe_bars.gif)
+*Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).*
 
 ## A Tiny Worked Example (`t+2` vs `t+5`)
 

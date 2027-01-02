@@ -16,6 +16,28 @@ tabs.forEach((btn) => {
   });
 });
 
+// Interactive 7-impact showcase video tabs inside #results.
+const impactTabs = document.querySelectorAll('[data-impact-src]');
+const impactVideo = document.getElementById('impact-video');
+const impactSource = document.getElementById('impact-video-src');
+const impactCap = document.getElementById('impact-video-caption');
+const impactBlogLink = document.getElementById('impact-blog-link');
+const impactGifLink = document.getElementById('impact-gif-link');
+
+impactTabs.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    impactTabs.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+    if (impactSource && impactVideo) {
+      impactSource.src = btn.dataset.impactSrc;
+      impactVideo.setAttribute('aria-label', btn.dataset.impactAlt || '');
+      impactVideo.load();
+    }
+    if (impactCap) impactCap.textContent = btn.dataset.impactCaption || '';
+    if (impactBlogLink && btn.dataset.impactBlog) impactBlogLink.href = btn.dataset.impactBlog;
+    if (impactGifLink && btn.dataset.impactGif) impactGifLink.href = btn.dataset.impactGif;
+  });
+});
+
 // HALE-WAM-inspired flowing particle stream: dots, trails on every 3rd, halos on every 12th.
 const canvas = document.getElementById('hero-canvas');
 const pauseBtn = document.getElementById('pause');

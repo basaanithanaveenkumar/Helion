@@ -51,6 +51,8 @@ class GrpoConfig(StrictModel):
     use_8bit_optimizer: bool = False
     use_gradient_checkpointing: bool = False
     checkpoint_every_n_layers: int = Field(default=1, ge=1)
+    chat_template: str = "helion_chatml"
+    enable_thinking: bool | None = None
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "GrpoConfig":

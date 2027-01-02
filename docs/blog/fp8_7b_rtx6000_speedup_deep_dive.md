@@ -13,6 +13,12 @@ Without touching model math, reducing `seq_len`, or changing checkpoint keys, ou
 ![Helion 7B FP8 Single-GPU Speedup](assets/fp8_7b_rtx6000_speedup_diagram.jpg)
 *Notice how each number connects directly to one of the four cards on the right: parallel Rust-batched data prefetch pinned `wait = 0.00s`, fused SwiGLU/QKV + `rowwise` FP8 condensed the 7B model down to `266` FP8 **GEMM**s (General Matrix Multiplies), single-level checkpointing + detaching `796` `PortValidator` hooks slashed peak VRAM by `14.2 GiB` and eliminated Python overhead, and compiled `Muon8Bit` CUDA kernels + single-sync microbatch merging kept the GPU busy end to end.*
 
+![Helion 7B BF16 vs FP8 Showcase Video](assets/helion_7b_fp8_showcase.mp4)
+*Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic animated `HELION 7B` intro, then 26.0s (86.7%) pure impact — paired BF16 vs. FP8 horizontal bars per 65,536-token optimizer step with a live single-step race (`15.75 s` vs `22.10 s`), simplified Looped Transformer (`Prelude 14L → 28 Shared Layers × k → Coda 14L`, up to 252 effective layers), and the real 3,700-step Stage 1 FP8 convergence curve (`10.83 → 3.10`, min `2.85`).*
+
+![Helion 7B BF16 vs FP8 Animated Bar Comparison](assets/fp8_7b_rtx6000_bars.gif)
+*Looping standalone bar comparison (1280×720 @ 30fps): BF16 slate (`#64748B`) vs. FP8 rowwise crimson (`#DC2626`) per 65,536-token optimizer step (`+40.3%` throughput, `1.40×` faster step time, `+103M tok/day`, `−14.2 GiB` peak VRAM) with the animated single-step completion race.*
+
 ## Layer 1 — Keeping the GPU Fed (`wait = 0.00s`)
 
 Before optimizing a single GPU kernel, we noticed utilization gaps between steps. The streaming data pipeline was tokenizing one document at a time on Python's main thread and hammering the rolling shard manifest.

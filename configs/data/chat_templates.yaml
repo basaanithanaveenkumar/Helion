@@ -1,0 +1,107 @@
+# LLaMA-Factory-inspired declarative chat templates for Helion SFT, preference, and RL.
+# Templates use slot lists with `{{content}}` placeholders. Any literal token listed under
+# `special_tokens` (and present in the active tokenizer's special-token table) is encoded via
+# `encode_special()`, while user/assistant text is always encoded with `allow_special=False`
+# to guarantee prompt-injection safety.
+
+default_template: helion_chatml
+
+templates:
+  helion_chatml:
+    format_system:
+      parts: ["<|im_start|>", "system\n", "{{content}}", "<|im_end|>", "\n"]
+    format_user:
+      parts: ["<|im_start|>", "user\n", "{{content}}", "<|im_end|>", "\n"]
+    format_assistant_header:
+      parts: ["<|im_start|>", "assistant\n"]
+    format_assistant_tail:
+      parts: ["<|im_end|>", "\n"]
+    format_tool:
+      parts: ["<|im_start|>", "tool\n", "<tool_response>", "{{content}}", "</tool_response>", "<|im_end|>", "\n"]
+    stop_words: ["<|im_end|>", "<|endoftext|>"]
+    thought_words: ["<think>", "</think>"]
+    tool_words: ["<tool_call>", "</tool_call>"]
+    tool_response_words: ["<tool_response>", "</tool_response>"]
+    special_tokens:
+      - "<|im_start|>"
+      - "<|im_end|>"
+      - "<|endoftext|>"
+      - "<think>"
+      - "</think>"
+      - "<tool_call>"
+      - "</tool_call>"
+      - "<tool_response>"
+      - "</tool_response>"
+    enable_thinking: true
+    no_think_prefix: "<think>\n</think>\n"
+    strip_prior_thinking: true
+    default_system: null
+
+  helion_thinking:
+    base: helion_chatml
+    enable_thinking: true
+    strip_prior_thinking: true
+    default_system: >-
+      You are a careful, analytical assistant. Think step by step inside <think>...</think>
+      tags before presenting a clear, concise final answer.
+
+  helion_no_think:
+    base: helion_chatml
+    enable_thinking: false
+    strip_prior_thinking: true
+
+  qwen3:
+    base: helion_chatml
+    enable_thinking: true
+    no_think_prefix: "<think>\n\n</think>\n\n"
+    strip_prior_thinking: true
+
+  deepseek_r1:
+    base: helion_chatml
+    enable_thinking: true
+    strip_prior_thinking: true
+    default_system: >-
+      You are a helpful reasoning assistant. Always reason step by step inside
+      <think>...</think> tags before giving your final answer.
+
+  llama3:
+    format_system:
+      parts: ["<|start_header_id|>", "system", "<|end_header_id|>", "\n\n", "{{content}}", "<|eot_id|>"]
+    format_user:
+      parts: ["<|start_header_id|>", "user", "<|end_header_id|>", "\n\n", "{{content}}", "<|eot_id|>"]
+    format_assistant_header:
+      parts: ["<|start_header_id|>", "assistant", "<|end_header_id|>", "\n\n"]
+    format_assistant_tail:
+      parts: ["<|eot_id|>"]
+    format_tool:
+      parts: ["<|start_header_id|>", "ipython", "<|end_header_id|>", "\n\n", "{{content}}", "<|eot_id|>"]
+    stop_words: ["<|eot_id|>", "<|endoftext|>"]
+    thought_words: ["<think>", "</think>"]
+    tool_words: ["<tool_call>", "</tool_call>"]
+    tool_response_words: ["<tool_response>", "</tool_response>"]
+    special_tokens: ["<|eot_id|>", "<|endoftext|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"]
+    enable_thinking: true
+    no_think_prefix: ""
+    strip_prior_thinking: true
+    default_system: null
+
+  empty:
+    format_system:
+      parts: ["{{content}}", "\n"]
+    format_user:
+      parts: ["{{content}}", "\n"]
+    format_assistant_header:
+      parts: []
+    format_assistant_tail:
+      parts: ["<|endoftext|>"]
+    format_tool:
+      parts: ["{{content}}", "\n"]
+    stop_words: ["<|endoftext|>"]
+    thought_words: ["<think>", "</think>"]
+    tool_words: ["<tool_call>", "</tool_call>"]
+    tool_response_words: ["<tool_response>", "</tool_response>"]
+    special_tokens: ["<|endoftext|>"]
+    enable_thinking: true
+    no_think_prefix: ""
+    strip_prior_thinking: false
+    default_system: null
