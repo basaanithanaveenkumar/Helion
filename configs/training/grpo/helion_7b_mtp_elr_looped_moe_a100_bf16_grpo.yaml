@@ -6,7 +6,11 @@ tokenizer_path: artifacts/tokenizer/super_bpe_64k/tokenizer.json
 data_mix: configs/data/mixes/rlvr_commercial_clean.yaml
 metrics_config: configs/metrics/grpo.yaml
 output_dir: outputs/runs/grpo/helion_7b_mtp_elr_looped_moe_a100_bf16_grpo
-group_size: 4
+group_size: 8
+precision: bf16
+use_8bit_optimizer: true
+use_gradient_checkpointing: true
+checkpoint_every_n_layers: 7
 clip_eps: 0.2
 kl_coeff: 0.0
 adv_eps: 1.0e-6

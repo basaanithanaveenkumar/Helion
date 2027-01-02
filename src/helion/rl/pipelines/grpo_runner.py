@@ -1,6 +1,7 @@
 """End-to-end online GRPO/RLVR training loop extending ``RlvrStep`` with rollouts and logging."""
 
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -82,15 +83,55 @@ class GrpoRunner:
         logger.info("Resumed GRPO checkpoint from {} at step {}", ckpt_path, self.global_step)
         return self.global_step
 
+    def _autocast(self) -> Any:
+        """Return CUDA BF16 autocast context when enabled, else a no-op context."""
+        if (
+            self.config.precision == "bf16"
+            and self.device is not None
+            and self.device.type == "cuda"
+        ):
+            return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+        return nullcontext()
+
     def _compute_ref_logps(self, sequences: Tensor, response_mask: Tensor) -> Tensor | None:
         """Compute frozen reference log-probs ``(G, T-1)`` when KL regularization is active."""
         if self.ref_model is None or self.config.kl_coeff <= 0.0:
             return None
-        with torch.no_grad():
+        with torch.no_grad(), self._autocast():
             ref_out = self.ref_model(sequences)
             ref_logits = RolloutSampler.extract_logits(ref_out)  # (G, T, V)
             ref_logps = RolloutSampler.sequence_log_probs(ref_logits, sequences, response_mask)  # (G, T-1)  # noqa: E501
-        return ref_logps
+        return ref_logps.float()
+
+    def _run_single_step(self, step: int, item: dict[str, Any]) -> dict[str, float]:
+        """Sample rollouts, score rewards, and execute one GRPO update step."""
+        prompt_ids: Tensor = item["prompt_ids"]
+        if self.device is not None:
+            prompt_ids = prompt_ids.to(self.device)
+        prompt_id = str(item.get("prompt_id", f"prompt_{step}"))
+        target = str(item.get("target", ""))
+        with self._autocast():
+            rollout = self.sampler.sample(
+                self.model, prompt_ids, num_samples=self.config.group_size
+            )
+        sequences = rollout["sequences"]  # (G, T)
+        response_mask = rollout["response_mask"]  # (G, T-1)
+        old_log_probs = rollout["old_log_probs"]  # (G, T-1)
+        prompt_len = int(rollout["prompt_len"].item())
+        rewards = self.reward_fn(sequences, prompt_len, target).to(sequences.device)  # (G,)
+        self.model.train()
+        with self._autocast():
+            logits = RolloutSampler.extract_logits(self.model(sequences))  # (G, T, V)
+            log_probs = RolloutSampler.sequence_log_probs(logits, sequences, response_mask)  # (G, T-1)  # noqa: E501
+        ref_log_probs = self._compute_ref_logps(sequences, response_mask)
+        return self.step_runner.run_step(
+            prompt_id=prompt_id,
+            log_probs=log_probs.float(),
+            old_log_probs=old_log_probs.detach().float(),
+            rewards=rewards.float(),
+            ref_log_probs=ref_log_probs,
+            token_mask=response_mask,
+        )
 
     @staticmethod
     def _next_item(
@@ -118,31 +159,7 @@ class GrpoRunner:
         try:
             for step in range(self.global_step + 1, self.config.max_steps + 1):
                 item, item_iter = self._next_item(item_iter, prompt_items)
-                prompt_ids: Tensor = item["prompt_ids"]
-                if self.device is not None:
-                    prompt_ids = prompt_ids.to(self.device)
-                prompt_id = str(item.get("prompt_id", f"prompt_{step}"))
-                target = str(item.get("target", ""))
-                rollout = self.sampler.sample(
-                    self.model, prompt_ids, num_samples=self.config.group_size
-                )
-                sequences = rollout["sequences"]  # (G, T)
-                response_mask = rollout["response_mask"]  # (G, T-1)
-                old_log_probs = rollout["old_log_probs"]  # (G, T-1)
-                prompt_len = int(rollout["prompt_len"].item())
-                rewards = self.reward_fn(sequences, prompt_len, target).to(sequences.device)  # (G,)
-                self.model.train()
-                logits = RolloutSampler.extract_logits(self.model(sequences))  # (G, T, V)
-                log_probs = RolloutSampler.sequence_log_probs(logits, sequences, response_mask)  # (G, T-1)  # noqa: E501
-                ref_log_probs = self._compute_ref_logps(sequences, response_mask)
-                step_out = self.step_runner.run_step(
-                    prompt_id=prompt_id,
-                    log_probs=log_probs,
-                    old_log_probs=old_log_probs.detach(),
-                    rewards=rewards.float(),
-                    ref_log_probs=ref_log_probs,
-                    token_mask=response_mask,
-                )
+                step_out = self._run_single_step(step, item)
                 self.global_step = step
                 self.metrics.update(step_out)
                 if step == 1 or step % self.config.log_every_steps == 0 or step == self.config.max_steps:  # noqa: E501
