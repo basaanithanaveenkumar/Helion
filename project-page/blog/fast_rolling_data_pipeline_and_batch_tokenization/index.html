@@ -46,6 +46,10 @@
 <li><strong>Thread-safe <code>bisect</code> manifest cache:</strong> <code>RollingTokenDataset</code> keeps sorted ready-shard endpoints in memory (<code>1</code> manifest read instead of <code>10+</code> repeated disk scans).</li>
 <li><strong>Async H2D transfers &amp; telemetry:</strong> Switched <code>StepRunner._micro_step()</code> to <code>non_blocking=True</code> H2D copies, bumped <code>PretrainLoader</code> <code>prefetch_factor=4</code> and default <code>rolling_prefetch_batches=32</code>, and added <code>wait={wait_s:.2f}s</code> to <code>Fp8Diagnostics</code>.</li>
 </ul>
+<p><video controls playsinline muted loop preload="metadata" aria-label="Helion Data Pipeline &amp; SuperBPE-64k Impact Showcase" style="width:100%;border-radius:12px;border:1px solid #e2e8f0;background:#ffffff;display:block;margin:1.25rem 0"><source src="../../assets/blog/helion_impact_data_tokenizer.mp4" type="video/mp4"></video></p>
+<p><em>Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s impact (<code>encode_batch()</code> <code>3.32×</code>, <code>PrefetchDocQueue</code> <code>3.76×</code>, <code>SuperBPE-64k</code> <code>5.43 B/tok EN</code>, <code>wait = 0.00s</code>, lookahead <code>192× → 8.6×</code>).</em></p>
+<p><img src="../../assets/blog/helion_impact_data_tokenizer_bars.gif" alt="Helion Data Pipeline Bar Comparison" loading="lazy"></p>
+<p><em>Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).</em></p>
 <hr>
 <h2 id="how-the-data-pipeline-flows-before-vs-after">How the Data Pipeline Flows (Before vs After)</h2>
 <p>Think of training like a kitchen: the GPU is the chef cooking batches, and the CPU pipeline is the prep team fetching, chopping, and plating ingredients.</p>

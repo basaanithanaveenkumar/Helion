@@ -22,6 +22,12 @@ Measured on CPU (`B=2, T=128, D=256, H=8`, PyTorch 2.16.0+cpu, averaged over 30 
 
 Against the MHA baseline, **GQA cuts KV state by 4×** (512 → 128) and runs faster on CPU (1.74 ms → 1.43 ms). **MLA cuts KV state by 7.1×** (512 → 72) with slightly higher dense CPU latency (2.11 ms) because it up-projects the compressed latent tensor on every forward pass.
 
+![Helion Attention & KV-Cache Compression Showcase](assets/helion_impact_attention_kv.mp4)
+*Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s impact (`GQA 4.0×`, `MLA 7.1×` smaller KV cache, palindrome `15+30+15 G/W/L`, fused QKV `434 → 266` GEMMs).*
+
+![Helion Attention KV-Cache Bar Comparison](assets/helion_impact_attention_kv_bars.gif)
+*Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).*
+
 ## Ideas from Scratch
 
 ### 1. Grouped-Query Attention (GQA)

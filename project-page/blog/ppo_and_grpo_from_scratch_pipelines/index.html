@@ -42,6 +42,10 @@
 </ul>
 <p><img src="../../assets/blog/ppo_and_grpo_from_scratch_diagram.jpg" alt="Helion Online RL Pipelines: PPO vs GRPO" loading="lazy"></p>
 <p><em>Figure 1 — Helion&#x27;s two pure-PyTorch online RL pipelines side-by-side. Notice how PPO trains a learned <code>ValueHead</code> critic to compute per-token GAE advantages, whereas GRPO drops the critic completely and normalizes outcome rewards across a group of <code>G</code> completions per prompt.</em></p>
+<p><video controls playsinline muted loop preload="metadata" aria-label="Helion Commercial-Permissive Post-Training &amp; RL Showcase" style="width:100%;border-radius:12px;border:1px solid #e2e8f0;background:#ffffff;display:block;margin:1.25rem 0"><source src="../../assets/blog/helion_impact_posttrain_rl.mp4" type="video/mp4"></video></p>
+<p><em>Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s impact (<code>291</code> commercial-permissive YAMLs, <code>0</code> license traps, <code>40/15/45</code> balance, critic-free pure-PyTorch GRPO).</em></p>
+<p><img src="../../assets/blog/helion_impact_posttrain_rl_bars.gif" alt="Helion Post-Training &amp; RL Bar Comparison" loading="lazy"></p>
+<p><em>Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).</em></p>
 <hr>
 <h2 id="starting-from-scratch-tiny-worked-examples">Starting from Scratch: Tiny Worked Examples</h2>
 <h3>1. PPO + GAE (Generalized Advantage Estimation)</h3>

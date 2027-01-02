@@ -21,6 +21,12 @@ In [PR #124](https://github.com/basaanithanaveenkumar/Helion/pull/124), we sped 
 - **Thread-safe `bisect` manifest cache:** `RollingTokenDataset` keeps sorted ready-shard endpoints in memory (`1` manifest read instead of `10+` repeated disk scans).
 - **Async H2D transfers & telemetry:** Switched `StepRunner._micro_step()` to `non_blocking=True` H2D copies, bumped `PretrainLoader` `prefetch_factor=4` and default `rolling_prefetch_batches=32`, and added `wait={wait_s:.2f}s` to `Fp8Diagnostics`.
 
+![Helion Data Pipeline & SuperBPE-64k Impact Showcase](assets/helion_impact_data_tokenizer.mp4)
+*Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s impact (`encode_batch()` `3.32×`, `PrefetchDocQueue` `3.76×`, `SuperBPE-64k` `5.43 B/tok EN`, `wait = 0.00s`, lookahead `192× → 8.6×`).*
+
+![Helion Data Pipeline Bar Comparison](assets/helion_impact_data_tokenizer_bars.gif)
+*Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).*
+
 ---
 
 ## How the Data Pipeline Flows (Before vs After)

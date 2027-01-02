@@ -41,6 +41,8 @@ class DatasetSpec(StrictModel):
     has_thinking: bool = False
     message_format: MessageFormat = "text"
     prompt_template: str | None = None
+    chat_template: str = "helion_chatml"
+    enable_thinking: bool | None = None
     filters: dict[str, Any] = {}
     path: str | None = None
     rl_category: RlCategory | None = None

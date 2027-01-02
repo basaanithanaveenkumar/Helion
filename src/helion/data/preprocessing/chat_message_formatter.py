@@ -9,6 +9,8 @@ from helion.data.preprocessing.canonical_sample_validator import (
     CanonicalSampleValidator,
 )
 from helion.data.preprocessing.prompt_template_registry import PromptTemplateRegistry
+from helion.data.templates.chat_template import ChatTemplate
+from helion.data.templates.chat_template_registry import ChatTemplateRegistry
 
 _PROMPT_KEYS = ("prompt", "instruction", "question", "problem", "input", "adversarial", "vanilla")
 _RESPONSE_KEYS = ("response", "completion", "output", "answer", "solution")
@@ -17,7 +19,7 @@ _REASONING_KEYS = ("reasoning", "thinking", "thought", "reasoning_content")
 
 @PROCESSORS.register("chat_message_formatter")
 class ChatMessageFormatter:
-    """Normalizes and validates chat/instruction schemas to Helion ChatML."""
+    """Normalizes and validates chat/instruction schemas via ``ChatTemplate``."""
 
     def __init__(
         self,
@@ -30,8 +32,10 @@ class ChatMessageFormatter:
         domain: str = "english",
         has_thinking: bool = False,
         template_registry: PromptTemplateRegistry | None = None,
+        chat_template: str | ChatTemplate = "helion_chatml",
+        enable_thinking: bool | None = None,
     ) -> None:
-        """Configure turn delimiters, schema mode, validation, and optional prompt template."""
+        """Configure turn delimiters, schema mode, validation, and chat/system templates."""
         self.start_token = start_token
         self.end_token = end_token
         self.default_format = default_format
@@ -40,6 +44,12 @@ class ChatMessageFormatter:
         self.prompt_template = prompt_template
         self.domain = domain
         self.has_thinking = has_thinking
+        self.enable_thinking = enable_thinking
+        self.template: ChatTemplate = (
+            chat_template
+            if isinstance(chat_template, ChatTemplate)
+            else ChatTemplateRegistry.get_default().get(chat_template)
+        )
         if template_registry is not None:
             self.template_registry: PromptTemplateRegistry | None = template_registry
         elif prompt_template is not None:
@@ -50,7 +60,11 @@ class ChatMessageFormatter:
     def format_turn(self, role: str, content: str) -> str:
         """Render one canonical role/content turn with sentinel delimiters."""
         norm_role = self.validator.normalize_role(role) or "user"
-        rendered = self.validator.render_turn(norm_role, content.strip())
+        rendered = self.template.render_messages(
+            [{"role": norm_role, "content": content.strip()}],
+            add_generation_prompt=False,
+            enable_thinking=self.enable_thinking,
+        )
         if self.start_token != IM_START or self.end_token != IM_END:
             rendered = rendered.replace(IM_START, self.start_token).replace(IM_END, self.end_token)
         return rendered
@@ -135,7 +149,11 @@ class ChatMessageFormatter:
                 ok, _ = self.validator.validate_sft(messages)
                 if not ok:
                     return ""
-            rendered = self.validator.render_messages(messages, add_generation_prompt=False)
+            rendered = self.template.render_messages(
+                messages,
+                add_generation_prompt=False,
+                enable_thinking=self.enable_thinking,
+            )
             if self.start_token != IM_START or self.end_token != IM_END:
                 rendered = rendered.replace(IM_START, self.start_token).replace(
                     IM_END, self.end_token

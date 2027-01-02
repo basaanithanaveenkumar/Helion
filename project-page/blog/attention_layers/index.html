@@ -46,6 +46,10 @@
 <tr><td>SWA (<code>num_kv_heads=2, window_size=16</code>)</td><td>163,840</td><td>128</td><td>1.58 ms</td></tr>
 </tbody></table>
 <p>Against the MHA baseline, <strong>GQA cuts KV state by 4×</strong> (512 → 128) and runs faster on CPU (1.74 ms → 1.43 ms). <strong>MLA cuts KV state by 7.1×</strong> (512 → 72) with slightly higher dense CPU latency (2.11 ms) because it up-projects the compressed latent tensor on every forward pass.</p>
+<p><video controls playsinline muted loop preload="metadata" aria-label="Helion Attention &amp; KV-Cache Compression Showcase" style="width:100%;border-radius:12px;border:1px solid #e2e8f0;background:#ffffff;display:block;margin:1.25rem 0"><source src="../../assets/blog/helion_impact_attention_kv.mp4" type="video/mp4"></video></p>
+<p><em>Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s impact (<code>GQA 4.0×</code>, <code>MLA 7.1×</code> smaller KV cache, palindrome <code>15+30+15 G/W/L</code>, fused QKV <code>434 → 266</code> GEMMs).</em></p>
+<p><img src="../../assets/blog/helion_impact_attention_kv_bars.gif" alt="Helion Attention KV-Cache Bar Comparison" loading="lazy"></p>
+<p><em>Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).</em></p>
 <h2 id="ideas-from-scratch">Ideas from Scratch</h2>
 <h3>1. Grouped-Query Attention (GQA)</h3>
 <p>In <strong>MHA</strong>, if you have 8 query heads, you also compute 8 key heads and 8 value heads. In <strong>Multi-Query Attention (MQA)</strong>, all 8 query heads share just 1 key/value head. <strong>GQA</strong> sits in between: divide the 8 query heads into groups (for example, 2 groups of 4), and let each group share one key/value head.</p>

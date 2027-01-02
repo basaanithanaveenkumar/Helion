@@ -19,6 +19,12 @@ We built **two complete, pure-PyTorch online RL pipelines** — **PPO** (Proxima
 ![Helion Online RL Pipelines: PPO vs GRPO](assets/ppo_and_grpo_from_scratch_diagram.jpg)
 *Figure 1 — Helion's two pure-PyTorch online RL pipelines side-by-side. Notice how PPO trains a learned `ValueHead` critic to compute per-token GAE advantages, whereas GRPO drops the critic completely and normalizes outcome rewards across a group of `G` completions per prompt.*
 
+![Helion Commercial-Permissive Post-Training & RL Showcase](assets/helion_impact_posttrain_rl.mp4)
+*Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s impact (`291` commercial-permissive YAMLs, `0` license traps, `40/15/45` balance, critic-free pure-PyTorch GRPO).*
+
+![Helion Post-Training & RL Bar Comparison](assets/helion_impact_posttrain_rl_bars.gif)
+*Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).*
+
 ---
 
 ## Starting from Scratch: Tiny Worked Examples

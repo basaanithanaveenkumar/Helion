@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How Many Tokens Has Helion Actually Been Pretrained On? A Hugging Face &amp; TensorBoard Audit · Helion Blog</title>
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Geist:wght@400..700&family=Instrument+Serif:ital@1&display=swap">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="report-top">
+    <a href="../">← Helion Blog</a>
+    <nav aria-label="Links">
+      <a href="../../">Project Page</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion/blob/main/docs/blog/hf_pretraining_token_and_tensorboard_analysis.md">Markdown</a>
+      <a href="https://github.com/basaanithanaveenkumar/Helion">GitHub</a>
+    </nav>
+  </header>
+  <div class="cover">
+    <p class="kicker">Helion Engineering Blog · ELR</p>
+    <h1>How Many Tokens Has Helion Actually Been Pretrained On? A Hugging Face &amp; TensorBoard Audit</h1>
+  </div>
+  <main class="layout">
+    <article class="article">
+      <img src="../../assets/blog/helion_elr_architecture.jpg" alt="How Many Tokens Has Helion Actually Been Pretrained On? A Hugging Face &amp; TensorBoard Audit" loading="eager">
+      <nav class="toc" aria-label="On this page"><strong>On this page</strong><ol><li><a href="#why">Why</a></li><li><a href="#what">What</a></li><li><a href="#progression-on-hugging-face">Progression on Hugging Face</a></li><li><a href="#what-happened-inside-stage-2-elr-depth-mtp-moe">What Happened Inside Stage 2 (ELR Depth, MTP &amp; MoE)</a></li><li><a href="#why-dataloader-state-json-said-37-71b-tokens">Why dataloaderstate.json Said 37.71B Tokens</a></li><li><a href="#honest-assessment-open-limits">Honest Assessment &amp; Open Limits</a></li></ol></nav>
+      <h2 id="why">Why</h2>
+<p>Before spending hours of GPU compute on <strong>SFT</strong> (Supervised Fine-Tuning) and <strong>RL</strong> (Reinforcement Learning) post-training, you need to know one basic number with certainty: <strong>how many real tokens has the base model actually learned from?</strong></p>
+<p>That sounds trivial—just read the dataloader counter—until you use a rolling streaming producer. In Helion&#x27;s Stage 1 run, the Hugging Face <code>dataloader_state.json</code> reported <strong><code>37.71 billion</code> tokens emitted</strong> (<code>emitted_total = 37,708,000,000</code>), while the TensorBoard event file reported only <strong><code>242.5 million</code> tokens seen</strong> (<code>242,483,200</code>)! Without auditing the TensorBoard scalars, the exact optimizer batch math, and the dataloader state side by side, it is dangerously easy to overestimate your pretraining budget by <strong>more than 150×</strong>.</p>
+<h2 id="what">What</h2>
+<p>Auditing every metadata file, <code>resolved_config.yaml</code>, <code>dataloader_state.json</code>, and TensorBoard event stream in <a href="https://huggingface.co/basaanithanaveenkumar/helion"><code>basaanithanaveenkumar/helion</code></a> (without downloading the 66.1 GiB of <code>.pt</code> checkpoints) yields these exact, verified totals:</p>
+<ul>
+<li><strong>7B Stage 2 lineage (<code>latest.pt</code> → TB step <code>825</code>):</strong> <strong><code>250.68M</code> tokens (<code>0.251B</code>)</strong> (<code>196.61M</code> Stage 1 base through step <code>3,000</code> + <code>54.07M</code> Stage 2 across steps <code>1 → 825</code>).</li>
+<li><strong>All 7B TensorBoard compute logged (<code>3,700 + 825 = 4,525</code> steps):</strong> <strong><code>296.55M</code> tokens (<code>0.297B</code>)</strong>.</li>
+<li><strong>All runs on Hugging Face combined (including 700M ELR):</strong> <strong><code>410.42M</code> tokens (<code>0.410B</code>)</strong>.</li>
+<li><strong>Headline convergence:</strong> Stage 1 reached <strong><code>train/loss_ce = 3.1036</code></strong> (min <strong><code>2.8450</code></strong> @ step <code>3,550</code>, perplexity <strong><code>17.25</code></strong>) at <strong><code>4,089–4,106 tok/s</code></strong> with zero loss spikes. Stage 2 warm-started with <strong>MTP</strong> (Multi-Token Prediction) and <strong>MoE</strong> (Mixture of Experts), driving <code>train/loss_ce</code> from <strong><code>4.3199 → 3.0888</code></strong> (min <strong><code>2.8098</code></strong> @ step <code>775</code>), <strong>BPB</strong> (Bits Per Byte) from <strong><code>1.4300 → 1.0169</code></strong> (min <strong><code>0.9379</code></strong>), and <code>mtp/loss_ce</code> from <strong><code>11.3479 → 3.7431</code></strong> (<code>2.63× → 1.21×</code> vs. next-token loss) with <strong><code>0</code> dead experts</strong> (<code>entropy_norm = 0.99981</code>).</li>
+<li><strong>Chinchilla reality check:</strong> A <strong>6.79B</strong>-parameter model is Chinchilla-optimal at roughly <strong><code>135.7B</code> tokens</strong> (20 tokens per parameter). At <code>~251M–297M</code> tokens, the HF checkpoints have seen <strong><code>~0.18%–0.22%</code></strong> of that budget (<code>~0.04</code> tokens/parameter).</li>
+</ul>
+<p><img src="../../assets/blog/hf_pretrain_loss_and_perplexity.png" alt="Helion Pretraining Loss and Perplexity vs Actual Tokens Trained" loading="lazy"></p>
+<p><em>Notice why the 700M curve (slate) drops faster per million tokens than the 7B curve (amber): at <code>8,192</code> tokens/step, 700M took <strong><code>12,200</code> optimizer updates</strong> to reach <code>100M</code> tokens, whereas 7B at <code>65,536</code> tokens/step took only <strong><code>1,526</code> optimizer updates</strong> to see the same <code>100M</code> tokens. Once Stage 2 branches off the Stage 1 step-<code>3,000</code> checkpoint (<code>196.6M</code> tok), its loss briefly rises to <code>4.32</code> because of the newly initialized MTP and MoE weights, then catches right back up to Stage 1&#x27;s trajectory by <code>~245M</code> tokens.</em></p>
+<h2 id="progression-on-hugging-face">Progression on Hugging Face</h2>
+<div class="mermaid">flowchart LR
+  A[&quot;700M ELR BF16\n13,900 steps · 113.9M tok\nloss 11.19 → 3.38 (min 3.05)&quot;]
+  B[&quot;7B Stage 1 Dense NTP (k=1)\n3,700 TB steps · 242.5M tok\nckpt step 3,000 = 196.6M tok\nloss 10.83 → 3.10 (min 2.85)&quot;]
+  C[&quot;7B Stage 2 MTP + ELR Looped MoE\n825 TB steps · +54.1M tok\nckpt step 501 = 32.8M tok\nloss 4.32 → 3.09 (min 2.81)&quot;]
+  B --&gt;|&quot;warm-start\n(196.6M tok)&quot;| C</div>
+<h3>Complete Per-Run Audit Table</h3>
+<table><thead><tr><th>Run Folder (<code>basaanithanaveenkumar/helion</code>)</th><th>Steps (TB / Ckpt)</th><th>Tokens / Step</th><th>Actual Tokens (TB / Ckpt)</th><th>Wall Time</th><th><code>loss_ce</code> (start → end / min)</th><th>Perplexity (end / min)</th><th>Throughput</th></tr></thead><tbody>
+<tr><td><code>helion_700m_elr_looped_gqa_bf16_muon8bit_20261228_222140</code></td><td><code>50 → 13,900</code> / no <code>.pt</code></td><td><code>8,192</code></td><td><strong><code>113.87M</code></strong> / —</td><td><code>38.0 h</code></td><td><code>11.19 → 3.38</code> (<code>3.05</code>)</td><td><code>29.31</code> (<code>21.01</code>)</td><td><code>~832 tok/s</code></td></tr>
+<tr><td><code>helion_7b_dense_looped_k1_8_fp8_rtx6000</code> (Stage 1)</td><td><code>1 → 3,700</code> / <code>3,000</code> (<code>32.4 GiB</code>)</td><td><code>65,536</code></td><td><strong><code>242.48M</code></strong> / <strong><code>196.61M</code></strong></td><td><code>16.5 h</code></td><td><code>10.83 → 3.10</code> (<code>2.85</code>)</td><td><code>22.33</code> (<code>17.25</code>)</td><td><code>4,089–4,106 tok/s</code></td></tr>
+<tr><td><code>helion_7b_dense_looped_k1_8_fp8_rtx6000_mtp_elr_looped_moe</code> (Stage 2)</td><td><code>1 → 825</code> / <code>501</code> (<code>33.7 GiB</code>)</td><td><code>65,536</code></td><td><strong><code>54.07M</code></strong> / <strong><code>32.83M</code></strong></td><td><code>6.2 h</code></td><td><code>4.32 → 3.09</code> (<code>2.81</code>)</td><td><code>21.95</code> (<code>16.61</code>)</td><td><code>3,633 tok/s</code></td></tr>
+</tbody></table>
+<p><em>Exact math check:</em> In both 7B runs, <code>resolved_config.yaml</code> confirms <code>batch_size: 2</code>, <code>grad_accum_steps: 4</code>, and <code>seq_len: 8192</code>, so every optimizer step consumes <code>2 × 4 × 8,192 = 65,536</code> tokens. For Stage 1, <code>3,700 × 65,536 = 242,483,200</code> matches TensorBoard&#x27;s <code>tokens_seen</code> scalar to the single token.</p>
+<h2 id="what-happened-inside-stage-2-elr-depth-mtp-moe">What Happened Inside Stage 2 (ELR Depth, MTP &amp; MoE)</h2>
+<p>If you are new to these metrics:</p>
+<ul>
+<li><strong>Cross-entropy loss (<code>loss_ce</code>):</strong> How surprised the model is by the next token (measured in <em>nats</em>; lower is better). Perplexity is <code>e^{loss_ce}</code>—roughly how many equally likely choices the model feels it is guessing between.</li>
+<li><strong>Bits per byte (<code>bits_per_byte</code>):</strong> Cross-entropy converted into bits per raw UTF-8 byte so you can compare across tokenizers. Stage 2 dropped from <strong><code>1.4300 → 1.0169</code></strong> (min <strong><code>0.9379</code></strong> @ step <code>775</code>).</li>
+<li><strong>ELR (Elastic-Loop Recurrent) depth curves (<code>loss_ce/k1..k8</code>):</strong> Helion runs its shared 28-layer core <code>k</code> times (<code>k ∈ {1, 2, 4, 6, 8}</code>). All five depths converge together tightly from <code>4.1–4.7</code> down to <strong><code>2.83–3.63</code></strong>.</li>
+<li><strong>MTP (Multi-Token Prediction) offset losses (<code>+2..+5</code>):</strong> Extra lightweight heads predict 2 to 5 tokens into the future at the same time. Their losses dropped sharply from <strong><code>11.2–11.5 → 3.70–3.78</code></strong> (min <strong><code>3.43–3.51</code></strong> @ step <code>775</code>), shrinking the <code>mtp / ntp</code> loss ratio from <strong><code>2.63×</code> → <code>1.21×</code></strong>.</li>
+<li><strong>MoE (Mixture of Experts) load balance:</strong> With 1 shared + 8 routed experts (<code>top_k=2</code>), <em>normalized entropy</em> of <code>1.0</code> means every routed expert receives equal traffic, and <em>imbalance</em> of <code>1.0</code> means max load equals mean load.</li>
+</ul>
+<p><img src="../../assets/blog/hf_pretrain_elr_and_mtp_curves.png" alt="Stage 2 ELR Depth, MTP Offset Losses, and MoE Router Balance" loading="lazy"></p>
+<p><em>Notice three things: (1) all five ELR depths (<code>k=1, 2, 4, 6, 8</code>) improve in lockstep after warmup, (2) the MTP future-token heads (<code>+2</code> through <code>+5</code>) track tightly with only a small, expected offset gap from <code>+2</code> (3.70) to <code>+5</code> (3.78), and (3) after the restart at step <code>502</code> (vertical dashed line), MoE normalized entropy locks onto <strong><code>0.9995–0.9998</code></strong> with imbalance <strong><code>1.04</code></strong> and <strong><code>0</code> dead experts</strong>.</em></p>
+<h2 id="why-dataloader-state-json-said-37-71b-tokens">Why <code>dataloader_state.json</code> Said <code>37.71B</code> Tokens</h2>
+<p>When we opened <code>dataloader_state.json</code> for Stage 1 (saved at <code>latest_step: 3000</code>), we found:</p>
+<ul>
+<li><strong>Actually trained (<code>3,000 × 65,536</code>):</strong> <strong><code>196,608,000</code> tokens (<code>196.6M</code>)</strong></li>
+<li><strong>Producer <code>emitted_total</code>:</strong> <strong><code>37,708,000,000</code> tokens (<code>37.71B</code>)</strong> — <strong>192× ahead!</strong></li>
+</ul>
+<p>Because Stage 1 used <code>rolling_budget_gb: 70.0</code>, the background streaming producer kept tokenizing and overwriting rolling shards far faster than the GPU trainer consumed them—pulling <strong><code>29.0 million</code> documents</strong> across the 8 sources (<code>fineweb_edu</code> <code>22.7%</code>, <code>swallow_code_v2</code> <code>16.9%</code>, <code>ultradata_math</code> <code>15.9%</code>, <code>ultradata_code_l2_py</code> <code>13.9%</code>, <code>stackv2_edu_python</code> <code>11.9%</code>, <code>mixturevitae</code> <code>11.4%</code>, <code>cosmopedia</code> <code>6.9%</code>, <code>common_corpus</code> <code>0.2%</code>).</p>
+<p>In Stage 2, the repo added <code>consumer_accurate: true</code> and capped producer lookahead (<code>stage_init_loader.py</code>), bringing <code>emitted_total</code> down to <strong><code>281.79M</code> tokens</strong> (<code>8.6×</code> ahead of the step-<code>501</code> checkpoint&#x27;s <code>32.83M</code> consumed tokens).</p>
+<p><img src="../../assets/blog/hf_pretrain_tokens_and_mix.png" alt="Token Accounting Audit: Consumed vs Emitted Tokens and 8-Source Mix" loading="lazy"></p>
+<p><em>Notice the logarithmic Y-axis on the left: the amber bar for Stage 1&#x27;s <code>emitted_total</code> (<code>37.7B</code>) towers over the actual consumed tokens (<code>196.6M</code>) by more than two orders of magnitude. On the right, Stage 2 closely matches Stage 1&#x27;s realized 8-source mix while bringing <code>common_corpus</code> up from <code>0.2%</code> to <code>4.5%</code>.</em></p>
+<h2 id="honest-assessment-open-limits">Honest Assessment &amp; Open Limits</h2>
+<ol>
+<li><strong>Pretraining token budget is still very small:</strong> At <code>~251M–297M</code> tokens (<code>~0.04</code> tokens/param), the 7B model is only <code>~0.18%–0.22%</code> of the way to Chinchilla-optimal (<code>~135.7B</code> tokens). SFT and RL GRPO will successfully test the pipelines and alignment format, but strong downstream reasoning and coding capability will require orders of magnitude more pretraining tokens (<code>10B–100B+</code>).</li>
+<li><strong>TensorBoard <code>tokens_seen</code> reset on resume in Stage 2:</strong> On the restart at step <code>502</code>, TensorBoard logged <code>tokens_seen</code> starting from <code>0</code> again (<code>6.49M</code> @ step <code>600</code>, <code>19.60M</code> @ step <code>800</code>). Cumulative totals in this post use <code>step × 65,536</code> (<code>54.07M</code> through step <code>825</code>) rather than the reset scalar.</li>
+<li><strong>Single-GPU compute physics:</strong> At <code>4,090 tok/s</code> (<code>~353M tok/day</code>) on 1× RTX PRO 6000 Blackwell:</li>
+</ol>
+<ul>
+<li><code>1B</code> tokens takes <strong><code>~2.8</code> GPU-days</strong></li>
+<li><code>10B</code> tokens takes <strong><code>~28.3</code> GPU-days</strong> (<code>~3.5</code> days on 8 GPUs)</li>
+<li><code>136B</code> Chinchilla-optimal tokens takes <strong><code>~385</code> GPU-days</strong> (<code>~48</code> days on 8 GPUs)</li>
+</ul>
+<ol>
+<li><strong>Stage 1 &amp; 2 checkpoints trail the latest TB step:</strong> Stage 1&#x27;s uploaded <code>latest_pretrain_NTP_K1.pt</code> is from step <code>3,000</code> (TB went to <code>3,700</code>), and Stage 2&#x27;s uploaded <code>latest.pt</code> is from step <code>501</code> (TB went to <code>825</code>), because the pod stopped before the next <code>save_every_steps: 1000</code> push.</li>
+<li><strong>Config flag nuance (<code>use_fp8: false</code> in <code>resolved_config.yaml</code>):</strong> Both 7B runs&#x27; <code>resolved_config.yaml</code> show <code>precision: bf16, use_fp8: false</code> at the Trainer config layer because TorchTitan rowwise FP8 is enabled directly by the launch wrapper script outside the legacy TransformerEngine <code>use_fp8</code> field.</li>
+<li><strong>Zero-byte TB files on failed restarts:</strong> Stage 2&#x27;s <code>tb/</code> directory contains five empty/short restart files (<code>0</code> scalar steps) from launch debugging; only the two populated event streams (<code>1–500</code> and <code>502–825</code>) contribute metrics here.</li>
+</ol>
+      <nav class="post-nav" aria-label="Post navigation"><a href="../hf_auto_resume_dataloader_and_rlvr/">← Crash-Proof Resuming, Organized Runs &amp; Dory2.0 R</a><a href="../looped_helion_lm/">Looped Transformers in Helion: Prelude, Recurren →</a></nav>
+    </article>
+  </main>
+  <script type="module">import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";mermaid.initialize({startOnLoad:true,theme:"neutral"});</script>
+</body>
+</html>

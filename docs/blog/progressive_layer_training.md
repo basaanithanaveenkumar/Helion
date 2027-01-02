@@ -25,7 +25,13 @@ On the **RTX 3060 (`12 GiB`, Docker FlashAttention-2)** with **`helion_700m_elr_
 - **Data-repeat regularization (`steps 250–300`):** beat baseline by **`-0.34`** at step `250` (`7.1369` vs `7.4750`) and **`-0.26` to `-0.33`** at step `300` (`7.3245` vs `7.6497`)
 
 ![Progressive Layer-by-Layer Training (10-Block Example)](assets/progressive_layer_training_diagram.jpg)
-*Notice how every stage keeps the active block trainable (teal), permanently freezes earlier blocks (slate blue), and randomly samples a small fraction of whole upper blocks (amber) while leaving unsampled upper blocks frozen for that interval.*
+*Notice how every stage keeps the active block trainable (crimson), permanently freezes earlier blocks (slate), and preserves the tied embedding as always trainable.*
+
+![Helion Progressive Layer Training Showcase](assets/helion_impact_progressive_layers.mp4)
+*Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s impact (`−15.0%` wall time, `−472 MB` peak VRAM over 300 steps on RTX 3060 12 GB).*
+
+![Helion Progressive Layer Training Bar Comparison](assets/helion_impact_progressive_layers_bars.gif)
+*Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).*
 
 ---
 

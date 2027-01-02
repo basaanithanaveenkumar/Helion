@@ -13,6 +13,8 @@ from torch import Tensor
 from helion.cli.train import _load_model_from_yaml
 from helion.core.errors.config_schema_error import ConfigSchemaError
 from helion.data.mixing.rl_stream_mixer import RlStreamMixer
+from helion.data.templates.chat_template import ChatTemplate
+from helion.data.templates.chat_template_registry import ChatTemplateRegistry
 from helion.data.tokenization.helion_tokenizer import HelionTokenizer
 from helion.logging_utils.exception_handler import ExceptionHandler
 from helion.logging_utils.log_setup import configure_logging
@@ -79,10 +81,19 @@ def _load_ref_model(
 
 
 def _iter_prompt_items(
-    mixer: RlStreamMixer, tokenizer: HelionTokenizer
+    mixer: RlStreamMixer,
+    tokenizer: HelionTokenizer,
+    template: ChatTemplate,
+    enable_thinking: bool | None = None,
 ) -> Iterator[dict[str, Any]]:
     for idx, record in enumerate(mixer):
-        token_ids = tokenizer.encode(str(record["prompt"]), allow_special=True)
+        messages = record.get("messages")
+        if isinstance(messages, list) and messages:
+            token_ids = template.encode_prompt(
+                tokenizer, messages, enable_thinking=enable_thinking
+            )
+        else:
+            token_ids = tokenizer.encode(str(record["prompt"]), allow_special=True)
         yield {
             "prompt_id": f"{record.get('domain', 'rlvr')}_{idx}",
             "prompt_ids": torch.tensor([token_ids], dtype=torch.long),
@@ -124,19 +135,28 @@ def _run_grpo_cli(argv: Sequence[str] | None = None) -> int:
         refs = [target] * len(preds)
         return torch.tensor(rewarder.score_batch(preds, refs), dtype=torch.float32, device=sequences.device)  # noqa: E501
 
-    im_end = tokenizer.special_tokens.id_of("<|im_end|>")
+    template = ChatTemplateRegistry.get_default().get(cfg.chat_template)
+    stop_ids = template.stop_token_ids(tokenizer)
+    if tokenizer.special_tokens.eos_id not in stop_ids:
+        stop_ids = (*stop_ids, tokenizer.special_tokens.eos_id)
     sampler = RolloutSampler(
         max_new_tokens=cfg.max_new_tokens,
         temperature=cfg.temperature,
         top_p=cfg.top_p,
-        stop_token_ids=(im_end, tokenizer.special_tokens.eos_id),
+        stop_token_ids=stop_ids,
         pad_token_id=tokenizer.special_tokens.pad_id,
     )
     runner = GrpoRunner(
         cfg, model, optimizer, _reward_fn, sampler=sampler, ref_model=ref_model, device=device
     )
-    logger.info("Starting GRPO: G={} steps={} -> {}", cfg.group_size, cfg.max_steps, output_dir)
-    runner.train(_iter_prompt_items(mixer, tokenizer), resume_from=args.resume)
+    logger.info(
+        "Starting GRPO: template={} G={} steps={} -> {}",
+        template.name, cfg.group_size, cfg.max_steps, output_dir,
+    )
+    runner.train(
+        _iter_prompt_items(mixer, tokenizer, template, enable_thinking=cfg.enable_thinking),
+        resume_from=args.resume,
+    )
     return 0
 
 

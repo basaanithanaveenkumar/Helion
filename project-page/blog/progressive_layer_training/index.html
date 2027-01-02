@@ -50,7 +50,11 @@
 <li><strong>Data-repeat regularization (<code>steps 250–300</code>):</strong> beat baseline by <strong><code>-0.34</code></strong> at step <code>250</code> (<code>7.1369</code> vs <code>7.4750</code>) and <strong><code>-0.26</code> to <code>-0.33</code></strong> at step <code>300</code> (<code>7.3245</code> vs <code>7.6497</code>)</li>
 </ul>
 <p><img src="../../assets/blog/progressive_layer_training_diagram.jpg" alt="Progressive Layer-by-Layer Training (10-Block Example)" loading="lazy"></p>
-<p><em>Notice how every stage keeps the active block trainable (teal), permanently freezes earlier blocks (slate blue), and randomly samples a small fraction of whole upper blocks (amber) while leaving unsampled upper blocks frozen for that interval.</em></p>
+<p><em>Notice how every stage keeps the active block trainable (crimson), permanently freezes earlier blocks (slate), and preserves the tied embedding as always trainable.</em></p>
+<p><video controls playsinline muted loop preload="metadata" aria-label="Helion Progressive Layer Training Showcase" style="width:100%;border-radius:12px;border:1px solid #e2e8f0;background:#ffffff;display:block;margin:1.25rem 0"><source src="../../assets/blog/helion_impact_progressive_layers.mp4" type="video/mp4"></video></p>
+<p><em>Silent 30s showcase (1920×1080 @ 60fps): 2.0s kinetic intro + 26.0s impact (<code>−15.0%</code> wall time, <code>−472 MB</code> peak VRAM over 300 steps on RTX 3060 12 GB).</em></p>
+<p><img src="../../assets/blog/helion_impact_progressive_layers_bars.gif" alt="Helion Progressive Layer Training Bar Comparison" loading="lazy"></p>
+<p><em>Looping standalone bar comparison (1280×720 @ 30fps, white-and-crimson editorial standard).</em></p>
 <hr>
 <h2 id="a-tiny-worked-example-first">A tiny worked example first</h2>
 <p>Imagine a 3-stage looped model with <code>prelude</code>, <code>core</code>, and <code>coda</code>, <code>steps_per_stage = 10000</code>, <code>upper_sample_fraction = 0.1</code>, and <code>min_upper_sampled = 1</code>:</p>

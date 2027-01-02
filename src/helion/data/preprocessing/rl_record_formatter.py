@@ -10,6 +10,8 @@ from helion.data.licensing.license_filter import LicenseFilter
 from helion.data.licensing.license_policy import LicensePolicy
 from helion.data.preprocessing.canonical_sample_validator import CanonicalSampleValidator
 from helion.data.preprocessing.prompt_template_registry import PromptTemplateRegistry
+from helion.data.templates.chat_template import ChatTemplate
+from helion.data.templates.chat_template_registry import ChatTemplateRegistry
 
 VALID_RL_STREAM_TYPES: frozenset[str] = frozenset({"rlvr", "preference", "reward_model", "safety"})
 _RLVR_PROMPTS = ("prompt", "problem", "problem_statement", "question", "messages")
@@ -34,6 +36,8 @@ class RlRecordFormatter:
         validator: CanonicalSampleValidator | None = None,
         prompt_template: str | None = None,
         template_registry: PromptTemplateRegistry | None = None,
+        chat_template: str | ChatTemplate = "helion_chatml",
+        enable_thinking: bool | None = None,
     ) -> None:
         """Validate stream type, filter bounds, and optional record-level filters."""
         if rl_stream_type not in VALID_RL_STREAM_TYPES:
@@ -44,6 +48,12 @@ class RlRecordFormatter:
         self.solve_rate_field, self.filters = solve_rate_field, dict(filters or {})
         self.validator = validator if validator is not None else CanonicalSampleValidator()
         self.prompt_template = prompt_template
+        self.enable_thinking = enable_thinking
+        self.template: ChatTemplate = (
+            chat_template
+            if isinstance(chat_template, ChatTemplate)
+            else ChatTemplateRegistry.get_default().get(chat_template)
+        )
         if template_registry is not None:
             self.template_registry: PromptTemplateRegistry | None = template_registry
         elif prompt_template is not None:
@@ -189,7 +199,11 @@ class RlRecordFormatter:
                 domain=self.domain,
                 stream_type=self.rl_stream_type,
             )
-        rendered = self.validator.render_messages(messages, add_generation_prompt=True)
+        rendered = self.template.render_messages(
+            messages,
+            add_generation_prompt=True,
+            enable_thinking=self.enable_thinking,
+        )
         return {"domain": self.domain, "messages": messages, "prompt": rendered}
 
     def _format_non_rlvr(self, record: dict[str, Any]) -> dict[str, Any] | None:
