@@ -21,6 +21,7 @@ from helion.rl.pipelines.grpo_runner import GrpoRunner
 from helion.rl.policies.rollout_sampler import RolloutSampler
 from helion.rl.rewards.exact_match_reward import ExactMatchReward
 from helion.training.checkpointing.rng_state import RngState
+from helion.training.optimizers.adamw_8bit import AdamW8Bit
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -42,7 +43,18 @@ def _load_model(cfg: GrpoConfig, device: torch.device) -> torch.nn.Module:
         raw = torch.load(cfg.init_from, map_location=device, weights_only=True)
         state = raw["model"] if isinstance(raw, dict) and "model" in raw else raw
         model.load_state_dict(state)
-    return model.to(device)
+    if cfg.precision == "bf16" and device.type == "cuda":
+        model = model.to(device=device, dtype=torch.bfloat16)
+    else:
+        model = model.to(device)
+    if cfg.use_gradient_checkpointing:
+        if hasattr(model, "set_gradient_checkpointing"):
+            model.set_gradient_checkpointing(True, cfg.checkpoint_every_n_layers)  # type: ignore[operator]
+        else:
+            for mod in model.modules():
+                if hasattr(mod, "use_gradient_checkpointing"):
+                    mod.use_gradient_checkpointing = True  # type: ignore[assignment]
+    return model
 
 
 def _load_ref_model(
@@ -59,8 +71,11 @@ def _load_ref_model(
         raw = torch.load(cfg.ref_model_path, map_location=device, weights_only=True)
         state = raw["model"] if isinstance(raw, dict) and "model" in raw else raw
         ref.load_state_dict(state)
-        return ref.to(device).eval()
-    return copy.deepcopy(policy_model).to(device).eval()
+    else:
+        ref = copy.deepcopy(policy_model)
+    if cfg.precision == "bf16" and device.type == "cuda":
+        return ref.to(device=device, dtype=torch.bfloat16).eval()
+    return ref.to(device).eval()
 
 
 def _iter_prompt_items(
@@ -91,7 +106,17 @@ def _run_grpo_cli(argv: Sequence[str] | None = None) -> int:
     mixer = RlStreamMixer.from_yaml(cfg.data_mix, allow_teacher_tos=cfg.allow_teacher_tos)
     model = _load_model(cfg, device)
     ref_model = _load_ref_model(cfg, model, device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    if cfg.use_8bit_optimizer:
+        optimizer: torch.optim.Optimizer = AdamW8Bit(
+            model.parameters(),
+            lr=cfg.lr,
+            weight_decay=cfg.weight_decay,
+            use_kahan=(cfg.precision == "bf16"),
+        )
+    else:
+        optimizer = torch.optim.AdamW(
+            model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay
+        )
     rewarder = ExactMatchReward()
 
     def _reward_fn(sequences: Tensor, prompt_len: int, target: str) -> Tensor:

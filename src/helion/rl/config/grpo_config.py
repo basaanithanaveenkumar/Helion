@@ -1,6 +1,7 @@
 """Strict Pydantic configuration for Dory2.0-style RLVR/GRPO post-training."""
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import ConfigDict, Field, ValidationError, model_validator
@@ -46,6 +47,10 @@ class GrpoConfig(StrictModel):
     log_every_steps: int = Field(default=10, ge=1)
     save_every_steps: int = Field(default=100, ge=1)
     allow_teacher_tos: bool = False
+    precision: Literal["fp32", "bf16"] = "fp32"
+    use_8bit_optimizer: bool = False
+    use_gradient_checkpointing: bool = False
+    checkpoint_every_n_layers: int = Field(default=1, ge=1)
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> "GrpoConfig":

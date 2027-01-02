@@ -49,6 +49,11 @@ def test_a100_grpo_config_loads_commercial_clean_rlvr_mix() -> None:
     assert cfg.data_mix == "configs/data/mixes/rlvr_commercial_clean.yaml"
     assert cfg.allow_teacher_tos is False
     assert cfg.kl_coeff == 0.0
+    assert cfg.group_size == 8
+    assert cfg.precision == "bf16"
+    assert cfg.use_8bit_optimizer is True
+    assert cfg.use_gradient_checkpointing is True
+    assert cfg.checkpoint_every_n_layers == 7
     assert cfg.model_config_path == MODEL_CONFIG_REL
     assert (
         cfg.init_from
