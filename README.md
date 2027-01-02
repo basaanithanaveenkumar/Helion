@@ -1,12 +1,19 @@
-# Helion
+<div align="center">
 
-An open, Apache-2.0 PyTorch implementation of **Dense**, **Mixture-of-Experts (MoE 1+16 = 17 experts)**, and **Elastic-Loop Recurrent (ELR)** hybrid language models for pretraining and elastic test-time compute research.
+# HELION
 
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+**One checkpoint that scales depth from 56 to 252 effective layers.**
+
+An open, Apache-2.0-licensed PyTorch Elastic Latent Recurrence (ELR) LLM stack uniting looped transformer pretraining (`k = 1..8`), rowwise FP8 single-GPU acceleration, looped MoE multi-token prediction, and commercial-permissive SFT, PPO, and GRPO post-training.
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-helion-ffd21e.svg)](https://huggingface.co/basaanithanaveenkumar/helion)
-[![Project Page](https://img.shields.io/badge/Blog-Helion%20Solar-d97706.svg)](https://basaanithanaveenkumar.github.io/Helion/)
+[![Project Page](https://img.shields.io/badge/Project%20Page-Helion-dc2626.svg)](https://basaanithanaveenkumar.github.io/Helion/)
+[![Engineering Blog](https://img.shields.io/badge/Engineering%20Blog-49%20Posts-0f172a.svg)](https://basaanithanaveenkumar.github.io/Helion/blog/)
 
-![Helion Elastic Latent Recurrence LLM Stack Overview](docs/blog/assets/helion_hero_overview.jpg)
+<img src="docs/blog/assets/helion_elr_architecture.jpg" alt="Helion Elastic Latent Recurrence (ELR) Architecture" width="100%">
+
+</div>
 
 ## Overview
 
